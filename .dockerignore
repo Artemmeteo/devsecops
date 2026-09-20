@@ -1,0 +1,17 @@
+.git
+.github
+.idea
+.venv
+__pycache__
+*.py[codz]
+.env
+.env.*
+!.env.example
+.coverage
+coverage.xml
+htmlcov
+.pytest_cache
+.ruff_cache
+tests
+*.md
+!README.md

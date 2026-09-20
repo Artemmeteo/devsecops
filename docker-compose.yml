@@ -1,0 +1,91 @@
+name: agenticsec
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-agenticsec}
+      POSTGRES_USER: ${POSTGRES_USER:-agenticsec}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-local}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - backend
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      AGENTICSEC_ENVIRONMENT: ${AGENTICSEC_ENVIRONMENT:-development}
+      AGENTICSEC_LOG_LEVEL: ${AGENTICSEC_LOG_LEVEL:-INFO}
+      AGENTICSEC_DATABASE_DSN: postgresql://${POSTGRES_USER:-agenticsec}:${POSTGRES_PASSWORD:-local}@postgres:5432/${POSTGRES_DB:-agenticsec}
+      AGENTICSEC_DATABASE_POOL_MIN_SIZE: ${AGENTICSEC_DATABASE_POOL_MIN_SIZE:-0}
+      AGENTICSEC_DATABASE_POOL_MAX_SIZE: ${AGENTICSEC_DATABASE_POOL_MAX_SIZE:-10}
+      AGENTICSEC_DATABASE_COMMAND_TIMEOUT_SECONDS: ${AGENTICSEC_DATABASE_COMMAND_TIMEOUT_SECONDS:-5}
+      AGENTICSEC_HEALTH_CHECK_TIMEOUT_SECONDS: ${AGENTICSEC_HEALTH_CHECK_TIMEOUT_SECONDS:-3}
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+        restart: true
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:size=64M,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3)
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    networks:
+      - backend
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+
+volumes:
+  postgres-data:
+
+networks:
+  backend:
+    driver: bridge
