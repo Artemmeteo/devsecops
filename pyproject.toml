@@ -1,0 +1,91 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agenticsec"
+version = "0.1.0"
+description = "Асинхронный API для мультиагентной DevSecOps-системы"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "asyncpg>=0.30.0,<1.0.0",
+    "fastapi>=0.119.0,<1.0.0",
+    "pydantic-settings>=2.11.0,<3.0.0",
+    "uvicorn[standard]>=0.37.0,<1.0.0",
+]
+
+[dependency-groups]
+dev = [
+    "asgi-lifespan>=2.1.0,<3.0.0",
+    "httpx>=0.28.1,<1.0.0",
+    "pre-commit>=4.3.0,<5.0.0",
+    "pytest>=8.4.0,<10.0.0",
+    "pytest-asyncio>=1.2.0,<2.0.0",
+    "pytest-cov>=7.0.0,<8.0.0",
+    "ruff>=0.15.0,<0.16.0",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/agenticsec"]
+
+[tool.pytest.ini_options]
+addopts = [
+    "--strict-config",
+    "--strict-markers",
+    "--cov=agenticsec",
+    "--cov-branch",
+    "--cov-report=term-missing",
+    "--cov-report=xml",
+    "--cov-fail-under=90",
+]
+asyncio_mode = "auto"
+testpaths = ["tests"]
+
+[tool.coverage.run]
+branch = true
+source = ["agenticsec"]
+
+[tool.coverage.report]
+fail_under = 90
+show_missing = true
+skip_covered = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = [
+    "ANN",
+    "ASYNC",
+    "B",
+    "BLE",
+    "E",
+    "F",
+    "I",
+    "N",
+    "RUF",
+    "S",
+    "TRY",
+    "UP",
+    "W",
+]
+ignore = [
+    "RUF001",
+    "RUF002",
+    "RUF003",
+    "TRY003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = [
+    "S101",
+    "ANN"
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["agenticsec"]
+
+[tool.ruff.format]
+quote-style = "double"
