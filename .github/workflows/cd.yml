@@ -5,10 +5,7 @@ on:
     tags:
       - "v*.*.*"
 
-permissions:
-  actions: read
-  contents: read
-  packages: write
+permissions: {}
 
 concurrency:
   group: release-${{ github.ref }}
@@ -16,28 +13,13 @@ concurrency:
 
 jobs:
   ci-status:
-    name: Wait for CI on the tagged commit
+    name: Check tag and wait for CI
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    steps:
-      - name: Require a successful CI run
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          run_id="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --limit 1 --json databaseId --jq '.[0].databaseId')"
-          if [[ -z "$run_id" ]]; then
-            echo "CI did not run for $GITHUB_SHA" >&2
-            exit 1
-          fi
-          gh run watch "$run_id" --interval 30 --exit-status
-
-  publish:
-    name: Publish versioned image
-    needs: ci-status
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    permissions:
+      actions: read
+      checks: read
+      contents: read
     steps:
       - name: Check out source
         uses: actions/checkout@v4
@@ -58,10 +40,58 @@ jobs:
           package_version="$(uv run --no-project python -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("pyproject.toml").read_text())["project"]["version"])')"
           test "$tag_version" = "$package_version"
 
+      - name: Require a successful CI run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          for attempt in $(seq 20); do
+            run_id="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --event push --limit 1 --json databaseId --jq '.[0].databaseId')"
+            if [[ -n "$run_id" ]]; then
+              break
+            fi
+            sleep 15
+          done
+          if [[ -z "$run_id" ]]; then
+            echo "CI did not run for $GITHUB_SHA: tag a commit that CI checked on main" >&2
+            exit 1
+          fi
+          gh run watch "$run_id" --interval 30 --exit-status --compact
+
+  publish:
+    name: Publish versioned image
+    needs: ci-status
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
       - name: Normalize image name
         id: image
         shell: bash
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Check if this is the highest version
+        id: highest
+        shell: bash
+        run: |
+          versions="$(git ls-remote --tags --refs origin 'v*' | sed 's|.*refs/tags/||' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V)"
+          minor_prefix="${GITHUB_REF_NAME%.*}."
+          latest=false
+          minor=false
+          if [[ "$(tail -n 1 <<< "$versions")" == "$GITHUB_REF_NAME" ]]; then
+            latest=true
+          fi
+          if [[ "$(grep -F "$minor_prefix" <<< "$versions" | tail -n 1)" == "$GITHUB_REF_NAME" ]]; then
+            minor=true
+          fi
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "minor=$minor" >> "$GITHUB_OUTPUT"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -83,10 +113,10 @@ jobs:
           images: ${{ steps.image.outputs.name }}
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.highest.outputs.minor }}
             type=sha,prefix=sha-
           flavor: |
-            latest=auto
+            latest=${{ steps.highest.outputs.latest }}
 
       - name: Build and publish multi-platform image
         uses: docker/build-push-action@v6
