@@ -3,6 +3,7 @@
 from agenticsec.schemas import ComponentStatus, HealthStatus
 from agenticsec.services.health import build_health_report, check_postgres
 from tests.fakes import (
+    ClosedDatabasePool,
     HealthyDatabasePool,
     InvalidVersionDatabasePool,
     UnavailableDatabasePool,
@@ -24,6 +25,14 @@ async def test_check_postgres_hides_connection_error() -> None:
 
     assert result.status is ComponentStatus.unavailable
     assert result.version is None
+    assert result.message == "PostgreSQL недоступен"
+
+
+async def test_check_postgres_reports_unavailable_when_pool_closed() -> None:
+    """Проверить, что клиентская ошибка драйвера даёт статус недоступности."""
+    result = await check_postgres(ClosedDatabasePool(), timeout_seconds=1)
+
+    assert result.status is ComponentStatus.unavailable
     assert result.message == "PostgreSQL недоступен"
 
 

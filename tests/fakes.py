@@ -1,5 +1,7 @@
 """Определить изолированные реализации инфраструктурных контрактов."""
 
+import asyncpg
+
 from agenticsec.config import Settings
 from agenticsec.db import DatabasePool
 
@@ -29,6 +31,17 @@ class UnavailableDatabasePool:
     async def fetchval(self, query: str) -> object:
         """Выбросить сетевую ошибку при проверке."""
         raise OSError("connection refused")
+
+    async def close(self) -> None:
+        """Закрыть тестовый пул."""
+
+
+class ClosedDatabasePool:
+    """Имитировать обращение к уже закрытому пулу."""
+
+    async def fetchval(self, query: str) -> object:
+        """Выбросить клиентскую ошибку драйвера."""
+        raise asyncpg.InterfaceError("pool is closed")
 
     async def close(self) -> None:
         """Закрыть тестовый пул."""
