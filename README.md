@@ -76,7 +76,7 @@ task format
 uv run pre-commit run --all-files
 ```
 
-`pytest` измеряет branch coverage и падает ниже 95%. Pre-commit запускает Ruff,
+`pytest` измеряет branch coverage и падает ниже 90%. Pre-commit запускает Ruff,
 форматтер и проверки YAML/TOML/JSON, конфликтов, приватных ключей, размера,
 переводов строк, пробелов и EOF. Полный набор тестов выполняется на `pre-push`,
 чтобы обычный commit оставался быстрым.

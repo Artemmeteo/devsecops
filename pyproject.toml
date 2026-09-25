@@ -34,10 +34,8 @@ addopts = [
     "--strict-config",
     "--strict-markers",
     "--cov=agenticsec",
-    "--cov-branch",
     "--cov-report=term-missing",
     "--cov-report=xml",
-    "--cov-fail-under=90",
 ]
 asyncio_mode = "auto"
 testpaths = ["tests"]

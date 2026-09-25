@@ -20,9 +20,9 @@ def test_json_formatter_adds_request_context() -> None:
     token = REQUEST_ID.set("request-123")
     try:
         RequestIdFilter().filter(record)
-        payload = json.loads(JsonFormatter().format(record))
     finally:
         REQUEST_ID.reset(token)
+    payload = json.loads(JsonFormatter().format(record))
 
     assert payload["level"] == "INFO"
     assert payload["logger"] == "agenticsec.test"
