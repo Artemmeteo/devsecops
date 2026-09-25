@@ -1,5 +1,3 @@
-"""Проверить контракт настроек приложения."""
-
 import pytest
 from pydantic import ValidationError
 

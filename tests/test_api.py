@@ -1,5 +1,3 @@
-"""Проверить публичные HTTP-контракты приложения."""
-
 import re
 from importlib.metadata import version
 

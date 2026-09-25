@@ -1,5 +1,3 @@
-"""Проверить управление пулом PostgreSQL."""
-
 import asyncpg
 import pytest
 

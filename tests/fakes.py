@@ -1,5 +1,3 @@
-"""Определить изолированные реализации инфраструктурных контрактов."""
-
 import asyncpg
 
 from agenticsec.config import Settings

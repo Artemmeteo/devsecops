@@ -1,5 +1,3 @@
-"""Проверить сервис расширенного health-отчёта."""
-
 from agenticsec.schemas import ComponentStatus, HealthStatus
 from agenticsec.services.health import build_health_report, check_postgres
 from tests.fakes import (

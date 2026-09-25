@@ -1,5 +1,3 @@
-"""Инициализация AgenticSec"""
-
 from importlib.metadata import PackageNotFoundError, version
 
 try:
