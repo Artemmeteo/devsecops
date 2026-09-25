@@ -6,6 +6,7 @@ on:
       - "v*.*.*"
 
 permissions:
+  actions: read
   contents: read
   packages: write
 
@@ -14,13 +15,27 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  quality:
-    name: Quality gate
-    uses: ./.github/workflows/ci.yml
+  ci-status:
+    name: Wait for CI on the tagged commit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Require a successful CI run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          run_id="$(gh run list --workflow ci.yml --commit "$GITHUB_SHA" --limit 1 --json databaseId --jq '.[0].databaseId')"
+          if [[ -z "$run_id" ]]; then
+            echo "CI did not run for $GITHUB_SHA" >&2
+            exit 1
+          fi
+          gh run watch "$run_id" --interval 30 --exit-status
 
   publish:
     name: Publish versioned image
-    needs: quality
+    needs: ci-status
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
