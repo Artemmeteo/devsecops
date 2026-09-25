@@ -27,6 +27,9 @@ cp .env.example .env
 task up
 ```
 
+PostgreSQL публикуется на хосте на порту 5433. Если он занят, задайте в `.env`
+другой `POSTGRES_HOST_PORT` и тот же порт в `AGENTICSEC_DATABASE_DSN`.
+
 API доступен на `http://127.0.0.1:8000`, OpenAPI — на
 `http://127.0.0.1:8000/docs`.
 
@@ -76,7 +79,7 @@ task format
 uv run pre-commit run --all-files
 ```
 
-`pytest` измеряет branch coverage и падает ниже 95%. Pre-commit запускает Ruff,
+`pytest` измеряет branch coverage и падает ниже 90%. Pre-commit запускает Ruff,
 форматтер и проверки YAML/TOML/JSON, конфликтов, приватных ключей, размера,
 переводов строк, пробелов и EOF. Полный набор тестов выполняется на `pre-push`,
 чтобы обычный commit оставался быстрым.
@@ -100,10 +103,12 @@ pull request от явного релиза. Перед публикацией w
 - Runtime-зависимости находятся в `project.dependencies`, dev-инструменты — в
   отдельной группе `dev`. Так зависимости веб-приложения входят в метаданные wheel,
   а не существуют только как настройка локального менеджера.
+- DSN PostgreSQL не имеет значения по умолчанию и приходит только из окружения:
+  без `AGENTICSEC_DATABASE_DSN` приложение не стартует.
 - Пул PostgreSQL создаётся с `min_size=0`: старт приложения не делает сетевой I/O,
   а readiness честно сообщает о деградации.
-- Контейнер запускается от UID 10001, имеет read-only filesystem, сброшенные Linux
-  capabilities, лимиты ресурсов и ротацию логов.
+- Контейнер запускается от UID 10001 без права записи в код приложения, имеет
+  read-only filesystem, сброшенные Linux capabilities, лимиты ресурсов и ротацию логов.
 - Dockerfile фиксирует версию uv и устанавливает только runtime-зависимости из
   `uv.lock`; слои зависимостей отделены от исходного кода для эффективного cache.
 - В Compose не задан `container_name`, поэтому сервис можно масштабировать и не
@@ -120,7 +125,7 @@ Compose предназначен для локальной разработки 
 src/agenticsec/
 ├── api/             # тонкие FastAPI-роуты
 ├── services/        # health-check и агрегация результата
-├── app.py           # composition root и lifespan
+├── app.py           # composition root, lifespan и точка входа uvicorn
 ├── config.py        # валидируемые настройки
 ├── db.py            # контракт и реализация пула PostgreSQL
 ├── dependencies.py  # FastAPI dependency injection

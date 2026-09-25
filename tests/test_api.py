@@ -1,5 +1,3 @@
-"""Проверить публичные HTTP-контракты приложения."""
-
 import re
 from importlib.metadata import version
 
@@ -64,3 +62,22 @@ async def test_every_response_contains_request_id(client: AsyncClient) -> None:
     response = await client.get("/healthz")
 
     assert re.fullmatch(r"[0-9a-f]{32}", response.headers["X-Request-ID"])
+
+
+async def test_unhandled_error_returns_500_with_request_id(
+    failing_route_client: AsyncClient,
+) -> None:
+    """Проверить стабильный ответ без технических деталей при необработанной ошибке."""
+    response = await failing_route_client.get("/boom")
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Internal Server Error"}
+    assert re.fullmatch(r"[0-9a-f]{32}", response.headers["X-Request-ID"])
+
+
+async def test_openapi_documents_unavailable_health_response(client: AsyncClient) -> None:
+    """Проверить, что схема API описывает ответ 503 readiness-проверки."""
+    response = await client.get("/openapi.json")
+
+    responses = response.json()["paths"]["/api/v1/health"]["get"]["responses"]
+    assert set(responses) == {"200", "503"}

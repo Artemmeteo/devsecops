@@ -11,6 +11,7 @@ router = APIRouter(prefix="/api/v1", tags=["metadata"])
 SettingsDependency = Annotated[Settings, Depends(get_settings)]
 
 
-@router.get("/version", response_model=VersionResponse)
+@router.get("/version", response_model=VersionResponse, summary="Версия приложения")
 async def version(settings: SettingsDependency) -> VersionResponse:
+    """Вернуть название приложения и версию установленного пакета."""
     return VersionResponse(application=settings.app_name, version=__version__)

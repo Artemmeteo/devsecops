@@ -26,7 +26,7 @@ async def check_postgres(pool: DatabasePool, timeout_seconds: float) -> Componen
     started_at = time.perf_counter()
     try:
         version = await _fetch_postgres_version(pool, timeout_seconds)
-    except (OSError, TimeoutError, asyncpg.PostgresError):
+    except (OSError, TimeoutError, asyncpg.PostgresError, asyncpg.InterfaceError):
         log.warning("Проверка PostgreSQL завершилась ошибкой", exc_info=True)
         return ComponentHealth(
             status=ComponentStatus.unavailable,

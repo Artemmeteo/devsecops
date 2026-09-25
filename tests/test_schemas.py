@@ -1,5 +1,3 @@
-"""Проверить Pydantic-контракты API."""
-
 import pytest
 from pydantic import ValidationError
 

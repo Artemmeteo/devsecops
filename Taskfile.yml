@@ -38,7 +38,7 @@ tasks:
   run:
     desc: Запустить API локально с автоматической перезагрузкой
     cmds:
-      - uv run uvicorn agenticsec.app:app --reload --port 8000
+      - uv run uvicorn --factory agenticsec.app:get_app --reload --port 8000 --no-access-log
 
   up:
     desc: Собрать и запустить приложение с PostgreSQL
