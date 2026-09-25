@@ -55,19 +55,19 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = [
-    "ANN",
-    "ASYNC",
-    "B",
-    "BLE",
-    "E",
-    "F",
-    "I",
-    "N",
-    "RUF",
-    "S",
-    "TRY",
-    "UP",
-    "W",
+    "ANN", # flake8-annotations
+    "ASYNC", # flake8-async
+    "B", # flake8-bugbear
+    "BLE", # blind except
+    "E", # pycodestyle
+    "F", # Pyflakes imports, unused variables
+    "I", # impoet order
+    "N", # pep8-naming
+    "RUF", # ruff rules
+    "S", # flake8-bandit, security checks
+    "TRY", # exception handling
+    "UP", # modern syntax
+    "W", # pycodestyle warnings
 ]
 ignore = [
     "RUF001",
