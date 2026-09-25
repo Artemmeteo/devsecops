@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agenticsec"
-version = "0.1.0"
+version = "0.1.1"
 description = "Асинхронный API для мультиагентной DevSecOps-системы"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
