@@ -28,9 +28,6 @@ async def create_database_pool(settings: Settings) -> DatabasePool:
         )
     except (OSError, ValueError, asyncpg.PostgresError) as exc:
         raise DatabaseInitializationError("Не удалось создать пул PostgreSQL") from exc
-
-    if pool is None:
-        raise DatabaseInitializationError("Драйвер не создал пул PostgreSQL")
     return pool
 
 

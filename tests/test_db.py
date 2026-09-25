@@ -62,26 +62,6 @@ async def test_create_database_pool_wraps_driver_error(
         await db.create_database_pool(Settings(database_dsn=DATABASE_DSN))
 
 
-async def test_create_database_pool_rejects_empty_driver_result(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Проверить защиту от пустого результата драйвера."""
-
-    async def empty_create_pool(
-        *,
-        dsn: str,
-        min_size: int,
-        max_size: int,
-        command_timeout: float,
-    ) -> asyncpg.Pool | None:
-        return None
-
-    monkeypatch.setattr(db.asyncpg, "create_pool", empty_create_pool)
-
-    with pytest.raises(DatabaseInitializationError, match="Драйвер не создал пул PostgreSQL"):
-        await db.create_database_pool(Settings(database_dsn=DATABASE_DSN))
-
-
 async def test_close_database_pool_wraps_driver_error() -> None:
     """Проверить стабильное исключение при ошибке закрытия."""
     with pytest.raises(DatabaseShutdownError, match="Не удалось закрыть пул PostgreSQL"):
