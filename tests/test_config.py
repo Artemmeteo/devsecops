@@ -2,8 +2,7 @@ import pytest
 from pydantic import ValidationError
 
 from agenticsec.config import Environment, Settings
-
-DATABASE_DSN = "postgresql://user:password@localhost:5432/database"
+from tests.fakes import DATABASE_DSN
 
 
 def test_settings_read_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:

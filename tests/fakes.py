@@ -2,8 +2,19 @@ import asyncio
 
 import asyncpg
 
-from agenticsec.config import Settings
+from agenticsec.config import Environment, Settings
 from agenticsec.db import DatabasePool
+
+DATABASE_DSN = "postgresql://user:password@127.0.0.1:59999/database"
+
+
+def create_test_settings() -> Settings:
+    """Create test settings with an unreachable database."""
+    return Settings(
+        app_name="AgenticSec Test",
+        environment=Environment.test,
+        database_dsn=DATABASE_DSN,
+    )
 
 
 class HealthyDatabasePool:

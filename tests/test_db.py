@@ -4,9 +4,7 @@ import pytest
 from agenticsec import db
 from agenticsec.config import Settings
 from agenticsec.exceptions import DatabaseInitializationError, DatabaseShutdownError
-from tests.fakes import FailingCloseDatabasePool, HealthyDatabasePool
-
-DATABASE_DSN = "postgresql://user:password@localhost:5432/database"
+from tests.fakes import DATABASE_DSN, FailingCloseDatabasePool, HealthyDatabasePool
 
 
 async def test_create_database_pool_passes_validated_settings(

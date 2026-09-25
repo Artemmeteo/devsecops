@@ -4,9 +4,7 @@ from asgi_lifespan import LifespanManager
 from agenticsec.app import create_app, get_app
 from agenticsec.config import Settings
 from agenticsec.db import DatabasePool
-from tests.fakes import HealthyDatabasePool
-
-DATABASE_DSN = "postgresql://user:password@localhost:5432/database"
+from tests.fakes import DATABASE_DSN, HealthyDatabasePool, create_test_settings
 
 
 def test_get_app_reads_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -25,7 +23,7 @@ async def test_lifespan_closes_database_pool_on_shutdown() -> None:
     async def create_pool(settings: Settings) -> DatabasePool:
         return pool
 
-    application = create_app(Settings(database_dsn=DATABASE_DSN), create_pool)
+    application = create_app(create_test_settings(), create_pool)
     async with LifespanManager(application):
         assert not pool.closed
 
