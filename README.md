@@ -27,6 +27,9 @@ cp .env.example .env
 task up
 ```
 
+PostgreSQL публикуется на хосте на порту 5433. Если он занят, задайте в `.env`
+другой `POSTGRES_HOST_PORT` и тот же порт в `AGENTICSEC_DATABASE_DSN`.
+
 API доступен на `http://127.0.0.1:8000`, OpenAPI — на
 `http://127.0.0.1:8000/docs`.
 
@@ -104,8 +107,8 @@ pull request от явного релиза. Перед публикацией w
   без `AGENTICSEC_DATABASE_DSN` приложение не стартует.
 - Пул PostgreSQL создаётся с `min_size=0`: старт приложения не делает сетевой I/O,
   а readiness честно сообщает о деградации.
-- Контейнер запускается от UID 10001, имеет read-only filesystem, сброшенные Linux
-  capabilities, лимиты ресурсов и ротацию логов.
+- Контейнер запускается от UID 10001 без права записи в код приложения, имеет
+  read-only filesystem, сброшенные Linux capabilities, лимиты ресурсов и ротацию логов.
 - Dockerfile фиксирует версию uv и устанавливает только runtime-зависимости из
   `uv.lock`; слои зависимостей отделены от исходного кода для эффективного cache.
 - В Compose не задан `container_name`, поэтому сервис можно масштабировать и не

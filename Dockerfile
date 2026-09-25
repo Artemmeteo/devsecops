@@ -23,8 +23,7 @@ COPY src/ ./src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev \
     && groupadd --system --gid 10001 agenticsec \
-    && useradd --system --uid 10001 --gid agenticsec --home-dir /app agenticsec \
-    && chown -R agenticsec:agenticsec /app
+    && useradd --system --uid 10001 --gid agenticsec --home-dir /app agenticsec
 
 USER 10001:10001
 
