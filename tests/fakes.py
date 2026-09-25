@@ -1,3 +1,5 @@
+import asyncio
+
 import asyncpg
 
 from agenticsec.config import Settings
@@ -40,6 +42,29 @@ class ClosedDatabasePool:
     async def fetchval(self, query: str) -> object:
         """Raise a driver client error."""
         raise asyncpg.InterfaceError("pool is closed")
+
+    async def close(self) -> None:
+        """Close the test pool."""
+
+
+class ProtocolErrorDatabasePool:
+    """Simulate a broken exchange with PostgreSQL."""
+
+    async def fetchval(self, query: str) -> object:
+        """Raise an internal driver error."""
+        raise asyncpg.exceptions.ProtocolError("unexpected message")
+
+    async def close(self) -> None:
+        """Close the test pool."""
+
+
+class SlowDatabasePool:
+    """Simulate a PostgreSQL that does not answer in time."""
+
+    async def fetchval(self, query: str) -> object:
+        """Wait longer than the check timeout."""
+        await asyncio.sleep(10)
+        return "17.6"
 
     async def close(self) -> None:
         """Close the test pool."""

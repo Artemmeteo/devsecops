@@ -4,6 +4,8 @@ from tests.fakes import (
     ClosedDatabasePool,
     HealthyDatabasePool,
     InvalidVersionDatabasePool,
+    ProtocolErrorDatabasePool,
+    SlowDatabasePool,
     UnavailableDatabasePool,
 )
 
@@ -29,6 +31,22 @@ async def test_check_postgres_hides_connection_error() -> None:
 async def test_check_postgres_reports_unavailable_when_pool_closed() -> None:
     """Check that a driver client error gives the unavailable status."""
     result = await check_postgres(ClosedDatabasePool(), timeout_seconds=1)
+
+    assert result.status is ComponentStatus.unavailable
+    assert result.message == "PostgreSQL is unavailable"
+
+
+async def test_check_postgres_reports_unavailable_on_protocol_error() -> None:
+    """Check that an internal driver error gives the unavailable status."""
+    result = await check_postgres(ProtocolErrorDatabasePool(), timeout_seconds=1)
+
+    assert result.status is ComponentStatus.unavailable
+    assert result.message == "PostgreSQL is unavailable"
+
+
+async def test_check_postgres_reports_unavailable_on_timeout() -> None:
+    """Check that a slow PostgreSQL gives the unavailable status."""
+    result = await check_postgres(SlowDatabasePool(), timeout_seconds=0.01)
 
     assert result.status is ComponentStatus.unavailable
     assert result.message == "PostgreSQL is unavailable"
