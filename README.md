@@ -100,6 +100,8 @@ pull request от явного релиза. Перед публикацией w
 - Runtime-зависимости находятся в `project.dependencies`, dev-инструменты — в
   отдельной группе `dev`. Так зависимости веб-приложения входят в метаданные wheel,
   а не существуют только как настройка локального менеджера.
+- DSN PostgreSQL не имеет значения по умолчанию и приходит только из окружения:
+  без `AGENTICSEC_DATABASE_DSN` приложение не стартует.
 - Пул PostgreSQL создаётся с `min_size=0`: старт приложения не делает сетевой I/O,
   а readiness честно сообщает о деградации.
 - Контейнер запускается от UID 10001, имеет read-only filesystem, сброшенные Linux
@@ -120,7 +122,7 @@ Compose предназначен для локальной разработки 
 src/agenticsec/
 ├── api/             # тонкие FastAPI-роуты
 ├── services/        # health-check и агрегация результата
-├── app.py           # composition root и lifespan
+├── app.py           # composition root, lifespan и точка входа uvicorn
 ├── config.py        # валидируемые настройки
 ├── db.py            # контракт и реализация пула PostgreSQL
 ├── dependencies.py  # FastAPI dependency injection

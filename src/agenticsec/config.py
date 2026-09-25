@@ -32,9 +32,7 @@ class Settings(BaseSettings):
     app_name: str = "AgenticSec"
     environment: Environment = Environment.development
     log_level: LogLevel = LogLevel.info
-    database_dsn: PostgresDsn = PostgresDsn(
-        "postgresql://agenticsec:agenticsec@localhost:5432/agenticsec"
-    )
+    database_dsn: PostgresDsn
     database_pool_min_size: int = Field(default=0, ge=0)
     database_pool_max_size: int = Field(default=10, ge=1)
     database_command_timeout_seconds: float = Field(default=5.0, gt=0, le=30)

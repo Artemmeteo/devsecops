@@ -1,6 +1,6 @@
 import logging
-from collections.abc import AsyncIterator, Callable
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
@@ -19,10 +19,8 @@ from agenticsec.middleware import RequestContextMiddleware
 log = logging.getLogger(__name__)
 
 
-def create_lifespan(
-    settings: Settings,
-    pool_factory: DatabasePoolFactory,
-) -> Callable[[FastAPI], AbstractAsyncContextManager[None]]:
+def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI:
+    setup_logging(settings.log_level)
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
@@ -40,15 +38,10 @@ def create_lifespan(
             await close_database_pool(pool)
             log.info("Приложение остановлено")
 
-    return lifespan
-
-
-def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI:
-    setup_logging(settings.log_level)
     application = FastAPI(
         title=settings.app_name,
         version=__version__,
-        lifespan=create_lifespan(settings, pool_factory),
+        lifespan=lifespan,
     )
     application.state.settings = settings
     application.add_middleware(RequestContextMiddleware)
@@ -57,4 +50,6 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
     return application
 
 
-app = create_app(Settings(), create_database_pool)
+def get_app() -> FastAPI:
+    """Собрать приложение из переменных окружения для `uvicorn --factory`."""
+    return create_app(Settings(), create_database_pool)
