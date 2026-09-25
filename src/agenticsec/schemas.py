@@ -14,7 +14,7 @@ class LivenessResponse(ApiModel):
 
 class VersionResponse(ApiModel):
     application: str = Field(description="Application name", examples=["AgenticSec"])
-    version: str = Field(description="Installed package version", examples=["0.1.0"])
+    version: str = Field(description="Installed package version", examples=["1.2.3"])
 
 
 class ComponentStatus(StrEnum):
