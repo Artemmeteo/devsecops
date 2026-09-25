@@ -2,9 +2,9 @@ import logging
 import time
 import uuid
 
-from fastapi import Request
+from fastapi import Request, status
 from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoint
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 
 from agenticsec.logging_config import REQUEST_ID
 
@@ -27,7 +27,11 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
                 request.url.path,
                 elapsed_ms,
             )
-            raise
+            return JSONResponse(
+                {"detail": "Internal Server Error"},
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                headers={"X-Request-ID": request_id},
+            )
         else:
             elapsed_ms = (time.perf_counter() - started_at) * 1000
             response.headers["X-Request-ID"] = request_id

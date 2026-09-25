@@ -26,7 +26,6 @@ def create_lifespan(
 
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
-        setup_logging(settings.log_level)
         pool = await pool_factory(settings)
         application.state.database_pool = pool
         log.info(
@@ -45,6 +44,7 @@ def create_lifespan(
 
 
 def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI:
+    setup_logging(settings.log_level)
     application = FastAPI(
         title=settings.app_name,
         version=__version__,

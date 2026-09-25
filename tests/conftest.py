@@ -38,3 +38,18 @@ async def unavailable_database_client() -> AsyncIterator[AsyncClient]:
         transport = ASGITransport(app=application)
         async with AsyncClient(transport=transport, base_url="http://test") as http_client:
             yield http_client
+
+
+@pytest.fixture
+async def failing_route_client() -> AsyncIterator[AsyncClient]:
+    """Вернуть клиент приложения с роутом, падающим необработанной ошибкой."""
+    application = create_app(create_test_settings(), create_healthy_pool)
+
+    @application.get("/boom")
+    async def boom() -> None:
+        raise RuntimeError("boom")
+
+    async with LifespanManager(application):
+        transport = ASGITransport(app=application)
+        async with AsyncClient(transport=transport, base_url="http://test") as http_client:
+            yield http_client

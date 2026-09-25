@@ -46,7 +46,7 @@ def setup_logging(level: int | str) -> None:
     root_logger.handlers = [handler]
     root_logger.setLevel(level)
 
-    for logger_name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+    for logger_name in ("uvicorn", "uvicorn.error"):
         uvicorn_logger = logging.getLogger(logger_name)
         uvicorn_logger.handlers.clear()
         uvicorn_logger.propagate = True
