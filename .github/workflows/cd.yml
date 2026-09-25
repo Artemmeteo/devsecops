@@ -14,8 +14,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  quality:
+    name: Quality gate
+    uses: ./.github/workflows/ci.yml
+
   publish:
     name: Publish versioned image
+    needs: quality
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
