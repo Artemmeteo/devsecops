@@ -40,7 +40,12 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
 
     application = FastAPI(
         title=settings.app_name,
+        description="API мультиагентной DevSecOps-системы AgenticSec.",
         version=__version__,
+        openapi_tags=[
+            {"name": "health", "description": "Liveness и readiness для оркестратора"},
+            {"name": "metadata", "description": "Сведения о приложении"},
+        ],
         lifespan=lifespan,
     )
     application.state.settings = settings
