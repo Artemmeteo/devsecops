@@ -50,3 +50,4 @@ def setup_logging(level: int | str) -> None:
         uvicorn_logger = logging.getLogger(logger_name)
         uvicorn_logger.handlers.clear()
         uvicorn_logger.propagate = True
+    logging.getLogger("uvicorn.access").disabled = True

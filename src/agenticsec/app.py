@@ -20,8 +20,6 @@ log = logging.getLogger(__name__)
 
 
 def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI:
-    setup_logging(settings.log_level)
-
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncIterator[None]:
         pool = await pool_factory(settings)
@@ -57,4 +55,6 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
 
 def get_app() -> FastAPI:
     """Собрать приложение из переменных окружения для `uvicorn --factory`."""
-    return create_app(Settings(), create_database_pool)
+    settings = Settings()
+    setup_logging(settings.log_level)
+    return create_app(settings, create_database_pool)
