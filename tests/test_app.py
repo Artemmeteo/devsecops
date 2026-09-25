@@ -10,7 +10,7 @@ DATABASE_DSN = "postgresql://user:password@localhost:5432/database"
 
 
 def test_get_app_reads_settings_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Проверить, что точка входа uvicorn берёт настройки из переменных окружения."""
+    """Check that the uvicorn entry point reads settings from environment variables."""
     monkeypatch.setenv("AGENTICSEC_DATABASE_DSN", DATABASE_DSN)
 
     application = get_app()
@@ -19,7 +19,7 @@ def test_get_app_reads_settings_from_environment(monkeypatch: pytest.MonkeyPatch
 
 
 async def test_lifespan_closes_database_pool_on_shutdown() -> None:
-    """Проверить, что пул открыт во время работы и закрывается при остановке."""
+    """Check that the pool stays open while running and closes on shutdown."""
     pool = HealthyDatabasePool()
 
     async def create_pool(settings: Settings) -> DatabasePool:

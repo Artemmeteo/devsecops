@@ -17,22 +17,22 @@ SettingsDependency = Annotated[Settings, Depends(get_settings)]
 @router.get(
     "/healthz",
     response_model=LivenessResponse,
-    summary="Liveness: процесс жив",
+    summary="Liveness: the process is alive",
 )
 async def liveness() -> LivenessResponse:
-    """Вернуть статус процесса без обращения к внешним зависимостям."""
+    """Return the process status without calling external dependencies."""
     return LivenessResponse()
 
 
 @router.get(
     "/api/v1/health",
     response_model=HealthResponse,
-    summary="Readiness: проверка PostgreSQL",
-    response_description="PostgreSQL доступен",
+    summary="Readiness: PostgreSQL check",
+    response_description="PostgreSQL is available",
     responses={
         status.HTTP_503_SERVICE_UNAVAILABLE: {
             "model": HealthResponse,
-            "description": "PostgreSQL недоступен",
+            "description": "PostgreSQL is unavailable",
         },
     },
 )
@@ -41,7 +41,7 @@ async def health(
     pool: DatabasePoolDependency,
     settings: SettingsDependency,
 ) -> HealthResponse:
-    """Проверить доступность PostgreSQL и вернуть его версию и время ответа."""
+    """Check PostgreSQL availability and return its version and response time."""
     report = await build_health_report(pool, settings.health_check_timeout_seconds)
     if report.status is HealthStatus.degraded:
         response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE

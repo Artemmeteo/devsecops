@@ -5,70 +5,70 @@ from agenticsec.db import DatabasePool
 
 
 class HealthyDatabasePool:
-    """Вернуть успешный ответ PostgreSQL без сетевого доступа."""
+    """Return a successful PostgreSQL response without network access."""
 
     def __init__(self, version: str = "17.6") -> None:
-        """Сохранить тестовую версию PostgreSQL."""
+        """Store the test PostgreSQL version."""
         self.version = version
         self.closed = False
 
     async def fetchval(self, query: str) -> object:
-        """Вернуть настроенную версию PostgreSQL."""
+        """Return the configured PostgreSQL version."""
         if query != "SHOW server_version":
-            raise AssertionError(f"Неожиданный запрос: {query}")
+            raise AssertionError(f"Unexpected query: {query}")
         return self.version
 
     async def close(self) -> None:
-        """Зафиксировать закрытие пула."""
+        """Record that the pool was closed."""
         self.closed = True
 
 
 class UnavailableDatabasePool:
-    """Имитировать недоступный PostgreSQL."""
+    """Simulate an unavailable PostgreSQL."""
 
     async def fetchval(self, query: str) -> object:
-        """Выбросить сетевую ошибку при проверке."""
+        """Raise a network error on check."""
         raise OSError("connection refused")
 
     async def close(self) -> None:
-        """Закрыть тестовый пул."""
+        """Close the test pool."""
 
 
 class ClosedDatabasePool:
-    """Имитировать обращение к уже закрытому пулу."""
+    """Simulate a call to an already closed pool."""
 
     async def fetchval(self, query: str) -> object:
-        """Выбросить клиентскую ошибку драйвера."""
+        """Raise a driver client error."""
         raise asyncpg.InterfaceError("pool is closed")
 
     async def close(self) -> None:
-        """Закрыть тестовый пул."""
+        """Close the test pool."""
 
 
 class InvalidVersionDatabasePool:
-    """Имитировать некорректный ответ PostgreSQL."""
+    """Simulate an invalid PostgreSQL response."""
 
     async def fetchval(self, query: str) -> object:
-        """Вернуть значение неожиданного типа."""
+        """Return a value of an unexpected type."""
         return 17
 
     async def close(self) -> None:
-        """Закрыть тестовый пул."""
+        """Close the test pool."""
 
 
 class FailingCloseDatabasePool(HealthyDatabasePool):
-    """Имитировать ошибку закрытия пула."""
+    """Simulate a pool shutdown error."""
 
     async def close(self) -> None:
-        """Выбросить ошибку закрытия."""
+        """Raise a shutdown error."""
         raise OSError("close failed")
 
 
 async def create_healthy_pool(settings: Settings) -> DatabasePool:
-    """Создать доступный тестовый пул."""
+    """Create an available test pool."""
     return HealthyDatabasePool()
 
 
 async def create_unavailable_pool(settings: Settings) -> DatabasePool:
-    """Создать недоступный тестовый пул."""
+    """Create an unavailable test pool."""
     return UnavailableDatabasePool()

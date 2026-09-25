@@ -22,33 +22,33 @@ async def _fetch_postgres_version(pool: DatabasePool, timeout_seconds: float) ->
 
 
 async def check_postgres(pool: DatabasePool, timeout_seconds: float) -> ComponentHealth:
-    """Проверить доступность, версию и время ответа PostgreSQL."""
+    """Check PostgreSQL availability, version and response time."""
     started_at = time.perf_counter()
     try:
         version = await _fetch_postgres_version(pool, timeout_seconds)
     except (OSError, TimeoutError, asyncpg.PostgresError, asyncpg.InterfaceError):
-        log.warning("Проверка PostgreSQL завершилась ошибкой", exc_info=True)
+        log.warning("PostgreSQL check failed", exc_info=True)
         return ComponentHealth(
             status=ComponentStatus.unavailable,
             version=None,
             response_time_ms=_elapsed_ms(started_at),
-            message="PostgreSQL недоступен",
+            message="PostgreSQL is unavailable",
         )
 
     if not isinstance(version, str):
-        log.error("PostgreSQL вернул некорректный тип версии: %s", type(version).__name__)
+        log.error("PostgreSQL returned an unexpected version type: %s", type(version).__name__)
         return ComponentHealth(
             status=ComponentStatus.unavailable,
             version=None,
             response_time_ms=_elapsed_ms(started_at),
-            message="PostgreSQL вернул некорректный ответ",
+            message="PostgreSQL returned an invalid response",
         )
 
     return ComponentHealth(
         status=ComponentStatus.available,
         version=version,
         response_time_ms=_elapsed_ms(started_at),
-        message="PostgreSQL доступен",
+        message="PostgreSQL is available",
     )
 
 

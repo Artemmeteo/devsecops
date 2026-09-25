@@ -13,7 +13,7 @@ from tests.fakes import create_healthy_pool, create_unavailable_pool
 
 @pytest.fixture(autouse=True)
 def isolated_settings_source(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """Скрыть от настроек переменные `AGENTICSEC_*` и локальный `.env`."""
+    """Hide `AGENTICSEC_*` variables and the local `.env` from settings."""
     for name in tuple(os.environ):
         if name.upper().startswith("AGENTICSEC_"):
             monkeypatch.delenv(name)
@@ -21,7 +21,7 @@ def isolated_settings_source(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
 
 
 def create_test_settings() -> Settings:
-    """Создать настройки, не зависящие от локального `.env`."""
+    """Create settings that do not depend on the local `.env`."""
     return Settings(
         app_name="AgenticSec Test",
         environment=Environment.test,
@@ -31,7 +31,7 @@ def create_test_settings() -> Settings:
 
 @pytest.fixture
 async def client() -> AsyncIterator[AsyncClient]:
-    """Вернуть клиент приложения со здоровой тестовой БД."""
+    """Return an app client with a healthy test database."""
     application = create_app(create_test_settings(), create_healthy_pool)
     async with LifespanManager(application):
         transport = ASGITransport(app=application)
@@ -41,7 +41,7 @@ async def client() -> AsyncIterator[AsyncClient]:
 
 @pytest.fixture
 async def unavailable_database_client() -> AsyncIterator[AsyncClient]:
-    """Вернуть клиент приложения с недоступной тестовой БД."""
+    """Return an app client with an unavailable test database."""
     application = create_app(create_test_settings(), create_unavailable_pool)
     async with LifespanManager(application):
         transport = ASGITransport(app=application)
@@ -51,7 +51,7 @@ async def unavailable_database_client() -> AsyncIterator[AsyncClient]:
 
 @pytest.fixture
 async def failing_route_client() -> AsyncIterator[AsyncClient]:
-    """Вернуть клиент приложения с роутом, падающим необработанной ошибкой."""
+    """Return an app client with a route that raises an unhandled error."""
     application = create_app(create_test_settings(), create_healthy_pool)
 
     @application.get("/boom")

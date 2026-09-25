@@ -41,5 +41,5 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def validate_pool_bounds(self) -> Self:
         if self.database_pool_min_size > self.database_pool_max_size:
-            raise ValueError("Минимальный размер пула не может превышать максимальный")
+            raise ValueError("Minimum pool size cannot exceed maximum pool size")
         return self

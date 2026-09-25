@@ -2,55 +2,55 @@ version: "3"
 
 tasks:
   default:
-    desc: Показать доступные задачи
+    desc: List available tasks
     cmds:
       - task --list
     silent: true
 
   install:
-    desc: Установить зависимости строго из uv.lock
+    desc: Install dependencies strictly from uv.lock
     cmds:
       - uv sync --frozen
 
   lint:
-    desc: Проверить код и форматирование
+    desc: Check code and formatting
     cmds:
       - uv run ruff check .
       - uv run ruff format --check .
 
   format:
-    desc: Исправить lint-ошибки и отформатировать код
+    desc: Fix lint errors and format code
     cmds:
       - uv run ruff check . --fix
       - uv run ruff format .
 
   test:
-    desc: Запустить тесты с branch coverage
+    desc: Run tests with branch coverage
     cmds:
       - uv run pytest -q
 
   check:
-    desc: Выполнить все локальные проверки качества
+    desc: Run all local quality checks
     cmds:
       - task: lint
       - task: test
 
   run:
-    desc: Запустить API локально с автоматической перезагрузкой
+    desc: Run the API locally with auto-reload
     cmds:
       - uv run uvicorn --factory agenticsec.app:get_app --reload --port 8000
 
   up:
-    desc: Собрать и запустить приложение с PostgreSQL
+    desc: Build and start the app with PostgreSQL
     cmds:
       - docker compose up --build --detach
 
   down:
-    desc: Остановить Compose-стек, сохранив данные PostgreSQL
+    desc: Stop the Compose stack and keep PostgreSQL data
     cmds:
       - docker compose down
 
   logs:
-    desc: Следить за логами приложения
+    desc: Follow the app logs
     cmds:
       - docker compose logs --follow app

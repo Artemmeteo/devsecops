@@ -8,19 +8,19 @@ REQUEST_ID: contextvars.ContextVar[str | None] = contextvars.ContextVar("request
 
 
 class RequestIdFilter(logging.Filter):
-    """Добавить request_id к каждой записи лога."""
+    """Add request_id to every log record."""
 
     def filter(self, record: logging.LogRecord) -> bool:
-        """Заполнить request_id из контекста текущего запроса."""
+        """Fill request_id from the current request context."""
         record.request_id = REQUEST_ID.get() or "-"
         return True
 
 
 class JsonFormatter(logging.Formatter):
-    """Сформировать одну JSON-запись на событие."""
+    """Format one JSON record per event."""
 
     def format(self, record: logging.LogRecord) -> str:
-        """Вернуть стабильное JSON-представление записи."""
+        """Return a stable JSON representation of the record."""
         timestamp = datetime.fromtimestamp(record.created, tz=UTC).isoformat(
             timespec="milliseconds"
         )
@@ -37,7 +37,7 @@ class JsonFormatter(logging.Formatter):
 
 
 def setup_logging(level: int | str) -> None:
-    """Настроить корневой и uvicorn-логгеры единообразно."""
+    """Configure the root and uvicorn loggers uniformly."""
     handler = logging.StreamHandler(sys.stdout)
     handler.setFormatter(JsonFormatter())
     handler.addFilter(RequestIdFilter())

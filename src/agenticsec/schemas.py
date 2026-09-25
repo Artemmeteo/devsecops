@@ -9,12 +9,12 @@ class ApiModel(BaseModel):
 
 
 class LivenessResponse(ApiModel):
-    status: Literal["ok"] = Field(default="ok", description="Процесс принимает запросы")
+    status: Literal["ok"] = Field(default="ok", description="The process accepts requests")
 
 
 class VersionResponse(ApiModel):
-    application: str = Field(description="Название приложения", examples=["AgenticSec"])
-    version: str = Field(description="Версия установленного пакета", examples=["0.1.0"])
+    application: str = Field(description="Application name", examples=["AgenticSec"])
+    version: str = Field(description="Installed package version", examples=["0.1.0"])
 
 
 class ComponentStatus(StrEnum):
@@ -28,16 +28,16 @@ class HealthStatus(StrEnum):
 
 
 class ComponentHealth(ApiModel):
-    status: ComponentStatus = Field(description="Доступность компонента")
+    status: ComponentStatus = Field(description="Component availability")
     version: str | None = Field(
-        description="Версия компонента или null, если он недоступен", examples=["17.6"]
+        description="Component version, or null if it is unavailable", examples=["17.6"]
     )
-    response_time_ms: float = Field(ge=0, description="Время проверки, мс", examples=[1.247])
-    message: str = Field(description="Сообщение для человека", examples=["PostgreSQL доступен"])
+    response_time_ms: float = Field(ge=0, description="Check duration, ms", examples=[1.247])
+    message: str = Field(description="Human-readable message", examples=["PostgreSQL is available"])
 
 
 class HealthResponse(ApiModel):
     status: HealthStatus = Field(
-        description="healthy, если все компоненты доступны, иначе degraded"
+        description="healthy if all components are available, otherwise degraded"
     )
-    components: dict[str, ComponentHealth] = Field(description="Результаты проверки по компонентам")
+    components: dict[str, ComponentHealth] = Field(description="Check results per component")

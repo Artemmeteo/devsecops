@@ -12,7 +12,7 @@ DATABASE_DSN = "postgresql://user:password@localhost:5432/database"
 async def test_create_database_pool_passes_validated_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Проверить параметры создания ленивого пула."""
+    """Check the parameters of the lazy pool creation."""
     expected_pool = HealthyDatabasePool()
 
     async def fake_create_pool(
@@ -43,7 +43,7 @@ async def test_create_database_pool_passes_validated_settings(
 async def test_create_database_pool_wraps_driver_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Проверить стабильное исключение при ошибке драйвера."""
+    """Check a stable exception on a driver error."""
 
     async def failing_create_pool(
         *,
@@ -56,11 +56,11 @@ async def test_create_database_pool_wraps_driver_error(
 
     monkeypatch.setattr(db.asyncpg, "create_pool", failing_create_pool)
 
-    with pytest.raises(DatabaseInitializationError, match="Не удалось создать пул PostgreSQL"):
+    with pytest.raises(DatabaseInitializationError, match="Failed to create PostgreSQL pool"):
         await db.create_database_pool(Settings(database_dsn=DATABASE_DSN))
 
 
 async def test_close_database_pool_wraps_driver_error() -> None:
-    """Проверить стабильное исключение при ошибке закрытия."""
-    with pytest.raises(DatabaseShutdownError, match="Не удалось закрыть пул PostgreSQL"):
+    """Check a stable exception on a shutdown error."""
+    with pytest.raises(DatabaseShutdownError, match="Failed to close PostgreSQL pool"):
         await db.close_database_pool(FailingCloseDatabasePool())

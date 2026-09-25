@@ -1,5 +1,5 @@
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
@@ -21,11 +21,11 @@ log = logging.getLogger(__name__)
 
 def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI:
     @asynccontextmanager
-    async def lifespan(application: FastAPI) -> AsyncIterator[None]:
+    async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
         pool = await pool_factory(settings)
         application.state.database_pool = pool
         log.info(
-            "Приложение %s v%s запущено в окружении %s",
+            "Application %s v%s started in %s environment",
             settings.app_name,
             __version__,
             settings.environment.value,
@@ -34,15 +34,15 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
             yield
         finally:
             await close_database_pool(pool)
-            log.info("Приложение остановлено")
+            log.info("Application stopped")
 
     application = FastAPI(
         title=settings.app_name,
-        description="API мультиагентной DevSecOps-системы AgenticSec.",
+        description="API of the AgenticSec multi-agent DevSecOps system.",
         version=__version__,
         openapi_tags=[
-            {"name": "health", "description": "Liveness и readiness для оркестратора"},
-            {"name": "metadata", "description": "Сведения о приложении"},
+            {"name": "health", "description": "Liveness and readiness for the orchestrator"},
+            {"name": "metadata", "description": "Application information"},
         ],
         lifespan=lifespan,
     )
@@ -54,7 +54,7 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
 
 
 def get_app() -> FastAPI:
-    """Собрать приложение из переменных окружения для `uvicorn --factory`."""
+    """Build the app from environment variables for `uvicorn --factory`."""
     settings = Settings()
     setup_logging(settings.log_level)
     return create_app(settings, create_database_pool)

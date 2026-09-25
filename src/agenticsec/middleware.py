@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 class RequestContextMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
-        """Обработать запрос в изолированном logging-контексте."""
+        """Handle the request in an isolated logging context."""
         request_id = uuid.uuid4().hex
         token = REQUEST_ID.set(request_id)
         started_at = time.perf_counter()
@@ -22,7 +22,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
         except Exception:
             elapsed_ms = (time.perf_counter() - started_at) * 1000
             log.exception(
-                "%s %s завершился необработанной ошибкой за %.3f мс",
+                "%s %s failed with an unhandled error in %.3f ms",
                 request.method,
                 request.url.path,
                 elapsed_ms,
@@ -36,7 +36,7 @@ class RequestContextMiddleware(BaseHTTPMiddleware):
             elapsed_ms = (time.perf_counter() - started_at) * 1000
             response.headers["X-Request-ID"] = request_id
             log.info(
-                "%s %s -> %d за %.3f мс",
+                "%s %s -> %d in %.3f ms",
                 request.method,
                 request.url.path,
                 response.status_code,

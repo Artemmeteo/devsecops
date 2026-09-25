@@ -1,6 +1,6 @@
 class DatabaseInitializationError(RuntimeError):
-    """Ошибка создания пула PostgreSQL"""
+    """PostgreSQL pool creation error"""
 
 
 class DatabaseShutdownError(RuntimeError):
-    """Ошибка закрытия пула PostgreSQL"""
+    """PostgreSQL pool shutdown error"""

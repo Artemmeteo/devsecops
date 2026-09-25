@@ -9,10 +9,10 @@ from agenticsec.exceptions import DatabaseInitializationError, DatabaseShutdownE
 
 class DatabasePool(Protocol):
     async def fetchval(self, query: str) -> object:
-        """Выполнить запрос и вернуть первое значение"""
+        """Run a query and return the first value"""
 
     async def close(self) -> None:
-        """Закрыть пул"""
+        """Close the pool"""
 
 
 type DatabasePoolFactory = Callable[[Settings], Awaitable[DatabasePool]]
@@ -27,7 +27,7 @@ async def create_database_pool(settings: Settings) -> DatabasePool:
             command_timeout=settings.database_command_timeout_seconds,
         )
     except (OSError, ValueError, asyncpg.PostgresError) as exc:
-        raise DatabaseInitializationError("Не удалось создать пул PostgreSQL") from exc
+        raise DatabaseInitializationError("Failed to create PostgreSQL pool") from exc
     return pool
 
 
@@ -35,4 +35,4 @@ async def close_database_pool(pool: DatabasePool) -> None:
     try:
         await pool.close()
     except (OSError, asyncpg.PostgresError) as exc:
-        raise DatabaseShutdownError("Не удалось закрыть пул PostgreSQL") from exc
+        raise DatabaseShutdownError("Failed to close PostgreSQL pool") from exc

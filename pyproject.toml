@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "agenticsec"
 version = "0.1.1"
-description = "Асинхронный API для мультиагентной DevSecOps-системы"
+description = "Asynchronous API for a multi-agent DevSecOps system"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = [
@@ -61,7 +61,7 @@ select = [
     "BLE", # blind except
     "E", # pycodestyle
     "F", # Pyflakes imports, unused variables
-    "I", # impoet order
+    "I", # import order
     "N", # pep8-naming
     "RUF", # ruff rules
     "S", # flake8-bandit, security checks
@@ -70,9 +70,6 @@ select = [
     "W", # pycodestyle warnings
 ]
 ignore = [
-    "RUF001",
-    "RUF002",
-    "RUF003",
     "TRY003",
 ]
 
