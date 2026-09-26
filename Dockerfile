@@ -2,7 +2,7 @@
 
 FROM ghcr.io/astral-sh/uv:0.11.23 AS uv
 
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.14-slim-bookworm AS runtime
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
