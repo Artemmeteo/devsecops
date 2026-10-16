@@ -1,0 +1,541 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Secret Scanner future HTTP contract",
+    "version": "0.1.0",
+    "description": "Contract only; POST /process is not implemented in stage 1."
+  },
+  "paths": {
+    "/process": {
+      "post": {
+        "operationId": "process",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProcessRequestDTO"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Completed or partial; always inspect status and coverage",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProcessResponseDTO"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Failed scan or unavailable backend",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/ProcessResponseDTO"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorDTO"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Request exceeds limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDTO"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid input; no values or validation internals returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDTO"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Unexpected error; no exception text returned",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDTO"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "BackendIdentityDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "enum": [
+              "custom",
+              "credsweeper",
+              "betterleaks"
+            ],
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Version",
+            "type": "string"
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ModelIdentityDTO"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "rules_version": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rules Version"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "model",
+          "rules_version"
+        ],
+        "title": "BackendIdentityDTO",
+        "type": "object"
+      },
+      "CoverageDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/FileCoverageDTO"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "files"
+        ],
+        "title": "CoverageDTO",
+        "type": "object"
+      },
+      "ErrorDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "invalid_request",
+              "request_too_large",
+              "scan_unavailable",
+              "internal_error"
+            ],
+            "title": "Code",
+            "type": "string"
+          },
+          "message": {
+            "enum": [
+              "Request rejected",
+              "Scan unavailable",
+              "Internal error"
+            ],
+            "title": "Message",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code",
+          "message"
+        ],
+        "title": "ErrorDTO",
+        "type": "object"
+      },
+      "FileCoverageDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "scanned",
+              "skipped",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "enum": [
+                  "unsupported_type",
+                  "binary_content",
+                  "resource_limit",
+                  "backend_error",
+                  "timeout"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "required": [
+          "path",
+          "status",
+          "reason"
+        ],
+        "title": "FileCoverageDTO",
+        "type": "object"
+      },
+      "FindingDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "span": {
+            "$ref": "#/components/schemas/SpanDTO"
+          },
+          "secret_type": {
+            "enum": [
+              "password",
+              "api_token",
+              "private_key",
+              "other_secret"
+            ],
+            "title": "Secret Type",
+            "type": "string"
+          },
+          "decision_source": {
+            "enum": [
+              "model",
+              "rule",
+              "hybrid",
+              "external_scanner"
+            ],
+            "title": "Decision Source",
+            "type": "string"
+          },
+          "decision": {
+            "enum": [
+              "secret",
+              "needs_review"
+            ],
+            "title": "Decision",
+            "type": "string"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "maximum": 1,
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "reason_codes": {
+            "items": {
+              "enum": [
+                "rule_match",
+                "model_threshold",
+                "uncertain",
+                "placeholder",
+                "external_reference",
+                "public_identifier",
+                "hash_or_checksum"
+              ],
+              "type": "string"
+            },
+            "minItems": 1,
+            "title": "Reason Codes",
+            "type": "array"
+          },
+          "redacted_value": {
+            "const": "[REDACTED]",
+            "title": "Redacted Value",
+            "type": "string"
+          },
+          "fingerprint": {
+            "pattern": "^hmac-sha256:[A-Za-z0-9_.-]+:[a-f0-9]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "validity_status": {
+            "const": "not_checked",
+            "title": "Validity Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "span",
+          "secret_type",
+          "decision_source",
+          "decision",
+          "score",
+          "reason_codes",
+          "redacted_value",
+          "fingerprint",
+          "validity_status"
+        ],
+        "title": "FindingDTO",
+        "type": "object"
+      },
+      "ModelIdentityDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Name",
+            "type": "string"
+          },
+          "version": {
+            "pattern": "^[1-9][0-9]*$",
+            "title": "Version",
+            "type": "string"
+          },
+          "run_id": {
+            "pattern": "^[a-f0-9]{32}$",
+            "title": "Run Id",
+            "type": "string"
+          },
+          "bundle_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bundle Sha256"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "run_id"
+        ],
+        "title": "ModelIdentityDTO",
+        "type": "object"
+      },
+      "PositionDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "line": {
+            "minimum": 1,
+            "title": "Line",
+            "type": "integer"
+          },
+          "column": {
+            "minimum": 1,
+            "title": "Column",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "line",
+          "column"
+        ],
+        "title": "PositionDTO",
+        "type": "object"
+      },
+      "ProcessRequestDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Revision"
+          },
+          "files": {
+            "items": {
+              "$ref": "#/components/schemas/SourceFileDTO"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "title": "Files",
+            "type": "array"
+          }
+        },
+        "required": [
+          "request_id",
+          "files"
+        ],
+        "title": "ProcessRequestDTO",
+        "type": "object"
+      },
+      "ProcessResponseDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "request_id": {
+            "maxLength": 128,
+            "minLength": 1,
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "completed",
+              "partial",
+              "failed"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "findings": {
+            "items": {
+              "$ref": "#/components/schemas/FindingDTO"
+            },
+            "title": "Findings",
+            "type": "array"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/CoverageDTO"
+          },
+          "warnings": {
+            "items": {
+              "enum": [
+                "incomplete_scan",
+                "backend_unavailable",
+                "resource_limit"
+              ],
+              "type": "string"
+            },
+            "title": "Warnings",
+            "type": "array"
+          },
+          "duration_ms": {
+            "minimum": 0,
+            "title": "Duration Ms",
+            "type": "number"
+          },
+          "backend": {
+            "$ref": "#/components/schemas/BackendIdentityDTO"
+          }
+        },
+        "required": [
+          "request_id",
+          "status",
+          "findings",
+          "coverage",
+          "warnings",
+          "duration_ms",
+          "backend"
+        ],
+        "title": "ProcessResponseDTO",
+        "type": "object"
+      },
+      "SourceFileDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "title": "Path",
+            "type": "string"
+          },
+          "content": {
+            "format": "password",
+            "title": "Content",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ],
+        "title": "SourceFileDTO",
+        "type": "object"
+      },
+      "SpanDTO": {
+        "additionalProperties": false,
+        "properties": {
+          "start": {
+            "$ref": "#/components/schemas/PositionDTO"
+          },
+          "end": {
+            "$ref": "#/components/schemas/PositionDTO"
+          }
+        },
+        "required": [
+          "start",
+          "end"
+        ],
+        "title": "SpanDTO",
+        "type": "object"
+      }
+    }
+  }
+}

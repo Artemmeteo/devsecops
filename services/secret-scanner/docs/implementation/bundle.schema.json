@@ -1,0 +1,407 @@
+{
+  "$defs": {
+    "ClassMapping": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Label",
+          "type": "string"
+        },
+        "secret_type": {
+          "$ref": "#/$defs/SecretType"
+        }
+      },
+      "required": [
+        "label",
+        "secret_type"
+      ],
+      "title": "ClassMapping",
+      "type": "object"
+    },
+    "Component": {
+      "additionalProperties": false,
+      "properties": {
+        "role": {
+          "enum": [
+            "extractor",
+            "rules",
+            "features",
+            "scorer",
+            "encoder",
+            "tokenizer",
+            "calibration"
+          ],
+          "title": "Role",
+          "type": "string"
+        },
+        "path": {
+          "maxLength": 1024,
+          "minLength": 1,
+          "title": "Path",
+          "type": "string"
+        },
+        "sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Sha256",
+          "type": "string"
+        },
+        "format": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Format",
+          "type": "string"
+        }
+      },
+      "required": [
+        "role",
+        "path",
+        "sha256",
+        "format"
+      ],
+      "title": "Component",
+      "type": "object"
+    },
+    "Dependency": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "version": {
+          "maxLength": 64,
+          "minLength": 1,
+          "pattern": "^[0-9][A-Za-z0-9.+!-]*$",
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "version"
+      ],
+      "title": "Dependency",
+      "type": "object"
+    },
+    "EncoderIdentity": {
+      "additionalProperties": false,
+      "properties": {
+        "model_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Model Id",
+          "type": "string"
+        },
+        "revision": {
+          "pattern": "^[a-f0-9]{40}$",
+          "title": "Revision",
+          "type": "string"
+        },
+        "tokenizer_id": {
+          "maxLength": 256,
+          "minLength": 1,
+          "title": "Tokenizer Id",
+          "type": "string"
+        },
+        "tokenizer_revision": {
+          "pattern": "^[a-f0-9]{40}$",
+          "title": "Tokenizer Revision",
+          "type": "string"
+        },
+        "pooling": {
+          "enum": [
+            "cls",
+            "mean",
+            "none"
+          ],
+          "title": "Pooling",
+          "type": "string"
+        },
+        "embedding_dimension": {
+          "exclusiveMinimum": 0,
+          "title": "Embedding Dimension",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "model_id",
+        "revision",
+        "tokenizer_id",
+        "tokenizer_revision",
+        "pooling",
+        "embedding_dimension"
+      ],
+      "title": "EncoderIdentity",
+      "type": "object"
+    },
+    "Feature": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Name",
+          "type": "string"
+        },
+        "dtype": {
+          "enum": [
+            "float32",
+            "float64",
+            "int64",
+            "bool"
+          ],
+          "title": "Dtype",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "dtype"
+      ],
+      "title": "Feature",
+      "type": "object"
+    },
+    "Preprocessing": {
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "title": "Version",
+          "type": "string"
+        },
+        "unicode_normalization": {
+          "enum": [
+            "none",
+            "NFC"
+          ],
+          "title": "Unicode Normalization",
+          "type": "string"
+        },
+        "newline_normalization": {
+          "enum": [
+            "none",
+            "LF"
+          ],
+          "title": "Newline Normalization",
+          "type": "string"
+        },
+        "max_context_codepoints": {
+          "exclusiveMinimum": 0,
+          "maximum": 65536,
+          "title": "Max Context Codepoints",
+          "type": "integer"
+        },
+        "truncation": {
+          "enum": [
+            "center_candidate",
+            "head",
+            "none"
+          ],
+          "title": "Truncation",
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "unicode_normalization",
+        "newline_normalization",
+        "max_context_codepoints",
+        "truncation"
+      ],
+      "title": "Preprocessing",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "properties": {
+        "created_at": {
+          "format": "date-time",
+          "title": "Created At",
+          "type": "string"
+        },
+        "git_commit": {
+          "pattern": "^[a-f0-9]{40}$",
+          "title": "Git Commit",
+          "type": "string"
+        },
+        "training_run_id": {
+          "pattern": "^[a-f0-9]{32}$",
+          "title": "Training Run Id",
+          "type": "string"
+        },
+        "dataset_fingerprints": {
+          "items": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string"
+          },
+          "minItems": 1,
+          "title": "Dataset Fingerprints",
+          "type": "array"
+        },
+        "dependency_lock_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Dependency Lock Sha256",
+          "type": "string"
+        }
+      },
+      "required": [
+        "created_at",
+        "git_commit",
+        "training_run_id",
+        "dataset_fingerprints",
+        "dependency_lock_sha256"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "SecretType": {
+      "enum": [
+        "non_secret",
+        "password",
+        "api_token",
+        "private_key",
+        "other_secret"
+      ],
+      "title": "SecretType",
+      "type": "string"
+    },
+    "Thresholds": {
+      "additionalProperties": false,
+      "properties": {
+        "non_secret_max": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Non Secret Max",
+          "type": "number"
+        },
+        "secret_min": {
+          "maximum": 1,
+          "minimum": 0,
+          "title": "Secret Min",
+          "type": "number"
+        }
+      },
+      "required": [
+        "non_secret_max",
+        "secret_min"
+      ],
+      "title": "Thresholds",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {
+      "const": "1.0",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "pipeline_kind": {
+      "enum": [
+        "b0",
+        "hybrid"
+      ],
+      "title": "Pipeline Kind",
+      "type": "string"
+    },
+    "components": {
+      "items": {
+        "$ref": "#/$defs/Component"
+      },
+      "minItems": 1,
+      "title": "Components",
+      "type": "array"
+    },
+    "feature_schema_version": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+      "title": "Feature Schema Version",
+      "type": "string"
+    },
+    "feature_order": {
+      "items": {
+        "$ref": "#/$defs/Feature"
+      },
+      "title": "Feature Order",
+      "type": "array"
+    },
+    "class_order": {
+      "items": {
+        "$ref": "#/$defs/ClassMapping"
+      },
+      "maxItems": 5,
+      "minItems": 2,
+      "title": "Class Order",
+      "type": "array"
+    },
+    "thresholds": {
+      "$ref": "#/$defs/Thresholds"
+    },
+    "extractor_version": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+      "title": "Extractor Version",
+      "type": "string"
+    },
+    "rules_version": {
+      "maxLength": 128,
+      "minLength": 1,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+      "title": "Rules Version",
+      "type": "string"
+    },
+    "preprocessing": {
+      "$ref": "#/$defs/Preprocessing"
+    },
+    "encoder": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/EncoderIdentity"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "dependencies": {
+      "items": {
+        "$ref": "#/$defs/Dependency"
+      },
+      "minItems": 1,
+      "title": "Dependencies",
+      "type": "array"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    }
+  },
+  "required": [
+    "schema_version",
+    "pipeline_kind",
+    "components",
+    "feature_schema_version",
+    "feature_order",
+    "class_order",
+    "thresholds",
+    "extractor_version",
+    "rules_version",
+    "preprocessing",
+    "dependencies",
+    "provenance"
+  ],
+  "title": "BundleManifest",
+  "type": "object"
+}
