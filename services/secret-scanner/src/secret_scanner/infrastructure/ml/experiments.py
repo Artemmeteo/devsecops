@@ -1,0 +1,438 @@
+"""Explicit CPU experiments. Test inference is opt-in and never used by train."""
+
+import hashlib
+import importlib.metadata
+import json
+import os
+import resource
+import secrets
+import subprocess
+import time
+from collections import Counter, defaultdict
+from pathlib import Path
+from typing import Any
+
+from pydantic import SecretStr
+
+from secret_scanner.domain.bundle import ClassMapping, Thresholds
+from secret_scanner.domain.dataset import CanonicalSample
+from secret_scanner.domain.models import Candidate, Finding, ScanRequest, SecretType, SourceFile
+from secret_scanner.infrastructure.data.snapshot import log_inputs, read_snapshot
+from secret_scanner.infrastructure.extraction.candidates import (
+    EXTRACTOR_VERSION,
+    RULES_VERSION,
+    TextCandidateExtractor,
+    file_type,
+)
+from secret_scanner.infrastructure.extraction.features import (
+    FEATURE_VERSION,
+    HandcraftedFeatures,
+    entropy,
+)
+from secret_scanner.infrastructure.ml.b0 import B0Scorer, build_backend, load_bundle, save_bundle
+from secret_scanner.infrastructure.ml.evaluation import (
+    PROTOCOL,
+    candidate_metrics,
+    end_to_end,
+    match_label,
+)
+
+EXPERIMENT = "AgenticSec / Secret Detection"
+
+
+def start_tracking(uri: str) -> Any:  # noqa: ANN401 - optional MLflow module
+    import mlflow
+
+    from secret_scanner.infrastructure.registry.mlflow import validate_tracking_uri
+
+    mlflow.set_tracking_uri(validate_tracking_uri(uri))
+    mlflow.set_experiment(EXPERIMENT)
+    return mlflow
+
+
+def eda(
+    snapshot: Path, digest: str, snapshot_uri: str, tracking_uri: str, output: Path
+) -> dict[str, Any]:
+    import matplotlib
+
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+
+    records, files = read_snapshot(snapshot, digest)
+    output.mkdir(parents=True, exist_ok=True)
+    table = []
+    grouped: dict[tuple[str, str, str, str], list[CanonicalSample]] = defaultdict(list)
+    for r in records:
+        grouped[r.source, r.split, r.normalized_category, file_type(r.path)].append(r)
+    for (source, split, category, language), rows in sorted(grouped.items()):
+        table.append(
+            {
+                "source": source,
+                "split": split,
+                "category_suggestion": category,
+                "language": language,
+                "samples": len(rows),
+                "repositories": len({r.repository_id for r in rows}),
+                "binary_positive": sum(r.binary_label is True for r in rows),
+            }
+        )
+    support = {
+        category: {
+            "samples": sum(
+                r.normalized_category == category and r.binary_label is True for r in records
+            ),
+            "repositories": len(
+                {
+                    r.repository_id
+                    for r in records
+                    if r.normalized_category == category and r.binary_label is True
+                }
+            ),
+        }
+        for category in ("password", "api_token", "private_key", "unknown")
+    }
+    summary: dict[str, Any] = {
+        "files": len(files),
+        "annotations": len(records),
+        "repositories": len({r.repository_id for r in records if r.path in files}),
+        "original_labels": dict(Counter(r.original_label for r in records)),
+        "normalized_binary": dict(Counter(str(r.binary_label) for r in records)),
+        "context_status": dict(Counter(r.context_status for r in records)),
+        "splits": dict(Counter(r.split for r in records)),
+        "multiline": sum(
+            r.span is not None and r.span.end.line > r.span.start.line for r in records
+        ),
+        "class_suggestions": support,
+        "audit_reasons": dict(Counter(reason for r in records for reason in r.audit_reasons)),
+        "duplicate_file_contents": len(files)
+        - len({hashlib.sha256(text.encode()).hexdigest() for text in files.values()}),
+        "duplicate_annotation_values": sum(r.context_status == "available" for r in records)
+        - len({r.raw_value.get_secret_value() for r in records if r.context_status == "available"}),
+        "scope": (
+            "CredData obtained subset; source rule categories are not confirmed "
+            "multiclass labels; X/conflicting public identifiers excluded; positives "
+            "obfuscated by upstream, may contain residuals; no validity checks; "
+            "incomplete annotations"
+        ),
+    }
+    (output / "summary.json").write_text(json.dumps(summary, indent=2))
+    (output / "distribution.json").write_text(json.dumps(table, indent=2))
+    values = [r.raw_value.get_secret_value() for r in records if r.context_status == "available"]
+    figure, axes = plt.subplots(2, 2, figsize=(11, 7))
+    axes[0, 0].hist([min(len(v), 512) for v in values], bins=40)
+    axes[0, 0].set_title("Value length (capped at 512)")
+    axes[0, 1].hist([entropy(v) for v in values], bins=40)
+    axes[0, 1].set_title("Shannon entropy")
+    axes[1, 0].bar(list(summary["splits"]), list(summary["splits"].values()))
+    axes[1, 0].set_title("Annotations by split")
+    axes[1, 1].bar(list(summary["original_labels"]), list(summary["original_labels"].values()))
+    axes[1, 1].set_title("Original labels")
+    figure.tight_layout()
+    figure.savefig(output / "eda.png")
+    plt.close(figure)
+    lengths = sorted(len(v) for v in values)
+    summary["character_statistics"] = {
+        "mean_length": sum(lengths) / len(lengths),
+        "median_length": lengths[len(lengths) // 2],
+        "digit_only": sum(v.isdecimal() for v in values),
+        "contains_whitespace": sum(any(c.isspace() for c in v) for v in values),
+        "mean_entropy": sum(entropy(v) for v in values) / len(values),
+    }
+    (output / "summary.json").write_text(json.dumps(summary, indent=2))
+    mlflow = start_tracking(tracking_uri)
+    with mlflow.start_run(run_name="stage02-eda") as run:
+        log_inputs(records, snapshot_uri, digest)
+        mlflow.log_params(
+            {
+                "stage": "02",
+                "snapshot_sha256": digest,
+                "snapshot_uri": snapshot_uri,
+                "labels_version": "labels-2.1",
+            }
+        )
+        mlflow.log_metrics(
+            {
+                key: float(summary[key])
+                for key in (
+                    "files",
+                    "annotations",
+                    "repositories",
+                    "multiline",
+                    "duplicate_file_contents",
+                )
+            }
+        )
+        mlflow.log_artifacts(str(output), "eda")
+        result = {"run_id": run.info.run_id, "summary": summary}
+    return result
+
+
+def fixed_candidates(
+    records: list[CanonicalSample], files: dict[str, str], split: str
+) -> tuple[tuple[Candidate, ...], list[int], dict[str, int]]:
+    annotations: dict[str, list[CanonicalSample]] = defaultdict(list)
+    for row in records:
+        if row.split == split:
+            annotations[row.path].append(row)
+    extractor = TextCandidateExtractor()
+    result = []
+    labels = []
+    stats: Counter[str] = Counter()
+    for path, rows in sorted(annotations.items()):
+        if path not in files:
+            stats["missing_file"] += 1
+            continue
+        try:
+            source = SourceFile(path=path, content=SecretStr(files[path]))
+            candidates = extractor.extract(source)
+        except (ValueError, OverflowError):
+            stats["excluded_file_limits_or_encoding"] += 1
+            continue
+        stats["scanned_files"] += 1
+        for candidate in candidates:
+            label = match_label(candidate, rows)
+            if label is not None:
+                result.append(candidate)
+                labels.append(int(label))
+            else:
+                stats["unjudged_candidates"] += 1
+        stats["extracted_candidates"] += len(candidates)
+    stats["judged_candidates"] = len(result)
+    stats["positive_candidates"] = sum(labels)
+    return tuple(result), labels, dict(stats)
+
+
+def evaluate_files(
+    records: list[CanonicalSample],
+    files: dict[str, str],
+    split: str,
+    scorer: B0Scorer,
+    *,
+    bypass_enabled: bool = True,
+) -> dict[str, Any]:
+    key = SecretStr(secrets.token_hex(32))
+    backend = build_backend(scorer, key, bypass_enabled=bypass_enabled)
+    annotations = [r for r in records if r.split == split]
+    paths = sorted({r.path for r in annotations})
+    findings: list[Finding] = []
+    candidates: list[Candidate] = []
+    coverage: Counter[str] = Counter()
+    byte_count = 0
+    started = time.perf_counter()
+    for index, path in enumerate(paths):
+        text = files.get(path)
+        if text is None:
+            coverage["missing"] += 1
+            continue
+        byte_count += len(text.encode())
+        try:
+            source = SourceFile(path=path, content=SecretStr(text))
+        except ValueError:
+            coverage["resource_limit"] += 1
+            continue
+        result = backend.scan(ScanRequest(request_id=f"eval-{index}", files=(source,)))
+        findings.extend(result.findings)
+        coverage[result.coverage.files[0].status] += 1
+        if result.coverage.files[0].status == "scanned":
+            candidates.extend(backend.extractor.extract(source))
+    metrics = end_to_end(findings, candidates, annotations, len(paths), byte_count)
+    metrics["runtime_seconds"] = time.perf_counter() - started
+    metrics["peak_rss_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (
+        1048576 if os.uname().sysname == "Darwin" else 1024
+    )
+    metrics["needs_review_rate"] = (
+        sum(f.decision == "needs_review" for f in findings) / len(candidates) if candidates else 0.0
+    )
+    slices = {}
+    for kind in sorted({file_type(path) for path in paths}):
+        subset = {p for p in paths if file_type(p) == kind}
+        slices[kind] = end_to_end(
+            [f for f in findings if f.path in subset],
+            [c for c in candidates if c.path in subset],
+            [r for r in annotations if r.path in subset],
+            len(subset),
+            sum(len(files.get(p, "").encode()) for p in subset),
+        )
+    return {
+        "metrics": metrics,
+        "coverage": dict(coverage),
+        "slices": slices,
+        "bypass_enabled": bypass_enabled,
+    }
+
+
+def train(
+    snapshot: Path, digest: str, snapshot_uri: str, tracking_uri: str, output: Path, project: Path
+) -> dict[str, Any]:
+    from catboost import CatBoostClassifier
+
+    records, files = read_snapshot(snapshot, digest)
+    started = time.perf_counter()
+    train_c, train_y, train_stats = fixed_candidates(records, files, "train")
+    val_c, val_y, val_stats = fixed_candidates(records, files, "validation")
+    if set(train_y) != {0, 1} or set(val_y) != {0, 1}:
+        raise ValueError("insufficient_binary_support")
+    features = HandcraftedFeatures()
+    train_x = features.extract(train_c)
+    val_x = features.extract(val_c)
+    mlflow = start_tracking(tracking_uri)
+    output.mkdir(parents=True, exist_ok=True)
+    git_commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"],  # noqa: S607
+        cwd=project,
+        text=True,
+    ).strip()
+    dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=project, text=True))  # noqa: S607
+    params = {
+        "iterations": 250,
+        "depth": 6,
+        "learning_rate": 0.06,
+        "loss_function": "Logloss",
+        "random_seed": 20261016,
+        "task_type": "CPU",
+        "thread_count": 2,
+        "allow_writing_files": False,
+        "verbose": False,
+    }
+    with mlflow.start_run(run_name="stage02-b0-cpu") as run:
+        log_inputs(records, snapshot_uri, digest)
+        mlflow.log_params(
+            {
+                **params,
+                "snapshot_sha256": digest,
+                "snapshot_uri": snapshot_uri,
+                "git_revision": git_commit,
+                "git_dirty": dirty,
+                "runtime_device": "cpu",
+                "extractor_version": EXTRACTOR_VERSION,
+                "rules_version": RULES_VERSION,
+                "features_version": FEATURE_VERSION,
+                "labels_version": "labels-2.1",
+                "test_evaluated": False,
+                "class_order": "non_secret,other_secret",
+                "selection": (
+                    "validation F2; threshold grid 0.05..0.95 step 0.05; fixed hyperparameters"
+                ),
+            }
+        )
+        model = CatBoostClassifier(**params)
+        model.fit(list(train_x), train_y)
+        class_order = (
+            ClassMapping(label="0", secret_type=SecretType.non_secret),
+            ClassMapping(label="1", secret_type=SecretType.other_secret),
+        )
+        preliminary = B0Scorer(model, Thresholds(non_secret_max=0.25, secret_min=0.5), class_order)
+        scores = preliminary.probabilities(val_x)
+        trials = [(candidate_metrics(val_y, scores, t), t) for t in PROTOCOL["threshold_grid"]]
+        metrics, threshold = max(
+            trials, key=lambda pair: (pair[0]["f2"], pair[0]["precision"], pair[1])
+        )
+        scorer = B0Scorer(
+            model, Thresholds(non_secret_max=threshold / 2, secret_min=threshold), class_order
+        )
+        bundle = output / "bundle"
+        save_bundle(bundle, scorer, run.info.run_id, digest, git_commit, project / "uv.lock")
+        restored, _ = load_bundle(bundle)
+        parity = max(abs(a - b) for a, b in zip(scores, restored.probabilities(val_x), strict=True))
+        if parity > 1e-12:
+            raise ValueError("bundle_parity_failed")
+        e2e = evaluate_files(records, files, "validation", restored)
+        result = {
+            "run_id": run.info.run_id,
+            "bundle_uri": f"runs:/{run.info.run_id}/bundle",
+            "snapshot_uri": snapshot_uri,
+            "snapshot_sha256": digest,
+            "threshold": threshold,
+            "fixed_validation": metrics,
+            "end_to_end_validation": e2e,
+            "train": train_stats,
+            "validation": val_stats,
+            "roundtrip_max_abs_error": parity,
+            "test_evaluated": False,
+            "runtime_seconds": time.perf_counter() - started,
+        }
+        mlflow.log_metrics({"validation_" + k: v for k, v in metrics.items()})
+        mlflow.log_metrics({"e2e_validation_" + k: v for k, v in e2e["metrics"].items()})
+        mlflow.log_metric("roundtrip_max_abs_error", parity)
+        mlflow.log_dict(PROTOCOL, "evaluation/protocol.json")
+        mlflow.log_dict(result, "evaluation/results.json")
+        mlflow.log_dict(
+            {"train": train_stats, "validation": val_stats}, "evaluation/candidate_coverage.json"
+        )
+        mlflow.log_dict(
+            {
+                name: importlib.metadata.version(name)
+                for name in ("catboost", "mlflow", "numpy", "scikit-learn", "pydantic")
+            },
+            "environment/dependencies.json",
+        )
+        mlflow.log_artifacts(str(bundle), "bundle")
+        from mlflow.models import ModelSignature
+        from mlflow.types import ColSpec, Schema
+
+        from secret_scanner.infrastructure.ml.pyfunc import B0PythonModel
+
+        pyfunc_dir = output / "pyfunc"
+        mlflow.pyfunc.save_model(
+            path=str(pyfunc_dir),
+            python_model=B0PythonModel(),
+            artifacts={"bundle": str(bundle)},
+            signature=ModelSignature(inputs=Schema([ColSpec("string", "request_json")])),
+            pip_requirements=[
+                f"catboost=={importlib.metadata.version('catboost')}",
+                f"mlflow=={importlib.metadata.version('mlflow')}",
+                f"pydantic=={importlib.metadata.version('pydantic')}",
+                f"pydantic-settings=={importlib.metadata.version('pydantic-settings')}",
+                f"cryptography=={importlib.metadata.version('cryptography')}",
+                f"numpy=={importlib.metadata.version('numpy')}",
+            ],
+            code_paths=[str(project / "src" / "secret_scanner")],
+            uv_project_path=project,
+        )
+        # Same key only in the current process, never logged or bundled.
+        original_key = os.environ.get("SECRET_SCANNER_FINGERPRINT_KEY")
+        os.environ["SECRET_SCANNER_FINGERPRINT_KEY"] = secrets.token_hex(32)
+        try:
+            pyfunc = mlflow.pyfunc.load_model(str(pyfunc_dir))
+            request = json.dumps(
+                {
+                    "request_id": "parity",
+                    "files": [
+                        {"path": "fixture.env", "content": 'password="synthetic-roundtrip-value"'}
+                    ],
+                }
+            )
+            import pandas as pd
+
+            prediction = pyfunc.predict(pd.DataFrame({"request_json": [request]}))[0]
+            direct = (
+                build_backend(restored, SecretStr(os.environ["SECRET_SCANNER_FINGERPRINT_KEY"]))
+                .scan(
+                    ScanRequest.model_validate(
+                        {
+                            "request_id": "parity",
+                            "files": [
+                                {
+                                    "path": "fixture.env",
+                                    "content": 'password="synthetic-roundtrip-value"',
+                                }
+                            ],
+                        }
+                    )
+                )
+                .model_dump(mode="json")
+            )
+            prediction.pop("duration_ms")
+            direct.pop("duration_ms")
+            if prediction != direct:
+                raise ValueError("pyfunc_parity_failed")
+            result["pyfunc_parity"] = True
+        finally:
+            if original_key is None:
+                os.environ.pop("SECRET_SCANNER_FINGERPRINT_KEY", None)
+            else:
+                os.environ["SECRET_SCANNER_FINGERPRINT_KEY"] = original_key
+        mlflow.log_artifacts(str(pyfunc_dir), "pyfunc")
+        mlflow.log_dict(result, "evaluation/results.json")
+        (output / "results.json").write_text(json.dumps(result, indent=2))
+    return result

@@ -12,8 +12,18 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+b0 = [
+    { name = "catboost" },
+    { name = "cryptography" },
+    { name = "matplotlib" },
+    { name = "mlflow" },
+    { name = "scikit-learn" },
+]
 credsweeper = [
     { name = "credsweeper" },
+]
+data = [
+    { name = "pybase62" },
 ]
 http = [
     { name = "fastapi" },
@@ -40,18 +50,24 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "catboost", marker = "extra == 'b0'", specifier = ">=1.2.8,<2" },
     { name = "catboost", marker = "extra == 'training'", specifier = ">=1.2.8,<2" },
     { name = "credsweeper", marker = "extra == 'credsweeper'", specifier = ">=1.12,<2" },
+    { name = "cryptography", marker = "extra == 'b0'", specifier = ">=44" },
     { name = "fastapi", marker = "extra == 'http'", specifier = ">=0.119,<1" },
+    { name = "matplotlib", marker = "extra == 'b0'", specifier = ">=3.9,<4" },
+    { name = "mlflow", marker = "extra == 'b0'", specifier = "==3.14.0" },
     { name = "mlflow", marker = "extra == 'training'", specifier = "==3.14.0" },
     { name = "mlflow-skinny", marker = "extra == 'registry'", specifier = "==3.14.0" },
+    { name = "pybase62", marker = "extra == 'data'", specifier = "==1.0.0" },
     { name = "pydantic", specifier = ">=2.11,<3" },
     { name = "pydantic-settings", specifier = ">=2.11,<3" },
+    { name = "scikit-learn", marker = "extra == 'b0'", specifier = ">=1.6,<2" },
     { name = "torch", marker = "extra == 'training'", specifier = ">=2.6,<3" },
     { name = "transformers", marker = "extra == 'training'", specifier = ">=4.50,<5" },
     { name = "uvicorn", marker = "extra == 'http'", specifier = ">=0.37,<1" },
 ]
-provides-extras = ["http", "registry", "training", "credsweeper"]
+provides-extras = ["http", "registry", "data", "b0", "training", "credsweeper"]
 
 [package.metadata.requires-dev]
 dev = [

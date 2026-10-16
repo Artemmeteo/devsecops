@@ -10,9 +10,14 @@ readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = ["pydantic>=2.11,<3", "pydantic-settings>=2.11,<3"]
 
+[project.scripts]
+secret-scanner = "secret_scanner.bootstrap.cli:main"
+
 [project.optional-dependencies]
 http = ["fastapi>=0.119,<1", "uvicorn>=0.37,<1"]
 registry = ["mlflow-skinny==3.14.0"]
+data = ["pybase62==1.0.0"]
+b0 = ["mlflow==3.14.0", "catboost>=1.2.8,<2", "scikit-learn>=1.6,<2", "matplotlib>=3.9,<4", "cryptography>=44"]
 training = ["mlflow==3.14.0", "torch>=2.6,<3", "transformers>=4.50,<5", "catboost>=1.2.8,<2"]
 credsweeper = ["credsweeper>=1.12,<2"]
 # Betterleaks is an external executable; its adapter/version pin belongs to stage 2/3.
@@ -41,5 +46,5 @@ strict = true
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["mlflow.*", "torch.*"]
+module = ["mlflow.*", "torch.*", "catboost.*", "sklearn.*", "matplotlib.*", "pandas.*", "numpy.*"]
 ignore_missing_imports = true
