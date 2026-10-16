@@ -24,3 +24,5 @@ htmlcov/
 
 *.log
 logs/
+
+infra/mlflow/.smoke-state.json
