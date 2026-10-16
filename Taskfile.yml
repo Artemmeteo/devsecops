@@ -54,3 +54,27 @@ tasks:
     desc: Follow the app logs
     cmds:
       - docker compose logs --follow app
+
+  scanner:install:
+    desc: Установить изолированное окружение Secret Scanner
+    cmds:
+      - uv sync --project services/secret-scanner --frozen --extra http --extra registry
+
+  scanner:check:
+    desc: Контракты, архитектура и типы Secret Scanner
+    dir: services/secret-scanner
+    cmds:
+      - uv run --frozen --extra http --extra registry ruff check .
+      - uv run --frozen --extra http --extra registry ruff format --check .
+      - uv run --frozen --extra http --extra registry mypy
+      - uv run --frozen --extra http --extra registry pytest -q
+
+  mlflow:up:
+    desc: Запустить отдельный MLflow стек (сначала создайте infra/mlflow/.env)
+    cmds:
+      - docker compose --env-file infra/mlflow/.env -f infra/mlflow/compose.yml up --build --detach --wait
+
+  mlflow:down:
+    desc: Остановить MLflow, сохранив оба volumes
+    cmds:
+      - docker compose --env-file infra/mlflow/.env -f infra/mlflow/compose.yml down
