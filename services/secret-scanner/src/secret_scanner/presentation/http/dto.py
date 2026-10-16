@@ -65,6 +65,8 @@ class FindingDTO(ValueModel):
     redacted_value: Literal["[REDACTED]"]
     fingerprint: str = Field(pattern=r"^hmac-sha256:[A-Za-z0-9_.-]+:[a-f0-9]{64}$")
     validity_status: Literal["not_checked"]
+    rule_id: Identifier | None = None
+    rule_version: Identifier | None = None
 
 
 class ModelIdentityDTO(ValueModel):
@@ -79,9 +81,12 @@ class BackendIdentityDTO(ValueModel):
     version: Identifier
     model: ModelIdentityDTO | None
     rules_version: Identifier | None
+    bundle_sha256: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
+    training_run_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class FileCoverageDTO(ValueModel):
+    extraction_mode: Literal["syntax_and_text", "text_fallback"] | None = None
     path: RelativePath = Field(repr=False)
     status: Literal["scanned", "skipped", "failed"]
     reason: (

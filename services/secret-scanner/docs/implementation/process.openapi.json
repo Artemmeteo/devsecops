@@ -125,6 +125,32 @@
               }
             ],
             "title": "Rules Version"
+          },
+          "bundle_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Bundle Sha256"
+          },
+          "training_run_id": {
+            "anyOf": [
+              {
+                "pattern": "^[a-f0-9]{32}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Training Run Id"
           }
         },
         "required": [
@@ -188,6 +214,22 @@
       "FileCoverageDTO": {
         "additionalProperties": false,
         "properties": {
+          "extraction_mode": {
+            "anyOf": [
+              {
+                "enum": [
+                  "syntax_and_text",
+                  "text_fallback"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Extraction Mode"
+          },
           "path": {
             "maxLength": 1024,
             "minLength": 1,
@@ -314,6 +356,36 @@
             "const": "not_checked",
             "title": "Validity Status",
             "type": "string"
+          },
+          "rule_id": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Id"
+          },
+          "rule_version": {
+            "anyOf": [
+              {
+                "maxLength": 128,
+                "minLength": 1,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Rule Version"
           }
         },
         "required": [

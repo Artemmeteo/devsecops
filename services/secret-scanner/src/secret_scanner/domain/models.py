@@ -86,6 +86,13 @@ class Candidate(ValueModel):
     raw_value: SecretStr = Field(repr=False, exclude=True)
     context: SecretStr = Field(repr=False, exclude=True)
     extractor_version: Identifier
+    variable_name: SecretStr = Field(
+        default_factory=lambda: SecretStr(""), repr=False, exclude=True
+    )
+    language: Identifier = "text"
+    file_type: Identifier = "text"
+    rules: tuple[Identifier, ...] = ()
+    extraction_quality: Literal["syntax", "text_fallback", "structured"] = "text_fallback"
 
     @model_validator(mode="after")
     def nonempty(self) -> Self:
@@ -133,6 +140,8 @@ class BackendIdentity(ValueModel):
     version: Identifier
     model: ModelIdentity | None = None
     rules_version: Identifier | None = None
+    bundle_sha256: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")] | None = None
+    training_run_id: Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")] | None = None
 
     @model_validator(mode="after")
     def actual_identity(self) -> Self:
@@ -152,6 +161,8 @@ class Finding(ValueModel):
     redacted_value: Literal["[REDACTED]"] = "[REDACTED]"
     fingerprint: str = Field(pattern=r"^hmac-sha256:[A-Za-z0-9_.-]+:[a-f0-9]{64}$")
     validity_status: Literal["not_checked"] = "not_checked"
+    rule_id: Identifier | None = None
+    rule_version: Identifier | None = None
 
     @model_validator(mode="after")
     def positive_type(self) -> Self:
@@ -161,6 +172,7 @@ class Finding(ValueModel):
 
 
 class FileCoverage(ValueModel):
+    extraction_mode: Literal["syntax_and_text", "text_fallback"] | None = None
     path: RelativePath = Field(repr=False)
     status: Literal["scanned", "skipped", "failed"]
     reason: (
