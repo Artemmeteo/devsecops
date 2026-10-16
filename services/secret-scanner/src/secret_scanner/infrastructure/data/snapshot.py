@@ -1,0 +1,160 @@
+"""Content-addressed snapshots in the stage-1 artifact proxy; explicit lineage."""
+
+import gzip
+import hashlib
+import json
+import os
+import re
+import tempfile
+from pathlib import Path
+from typing import Any
+
+from secret_scanner.domain.dataset import CanonicalSample
+from secret_scanner.infrastructure.data.labels import LABEL_POLICY
+from secret_scanner.infrastructure.registry.mlflow import validate_tracking_uri
+
+
+def json_bytes(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def sha(path: Path) -> str:
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def write_snapshot(
+    root: Path,
+    records: list[CanonicalSample],
+    files: dict[str, str],
+    split: dict[str, Any],
+    metadata: dict[str, Any],
+) -> tuple[Path, str]:
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    staging = Path(tempfile.mkdtemp(dir=root, prefix="pending-"))
+    payload = []
+    for r in records:
+        row = r.model_dump(mode="json")
+        row.update(raw_value=r.raw_value.get_secret_value(), context=r.context.get_secret_value())
+        payload.append(json_bytes(row))
+    (staging / "records.jsonl.gz").write_bytes(gzip.compress(b"\n".join(payload), mtime=0))
+    (staging / "files.jsonl.gz").write_bytes(
+        gzip.compress(
+            b"\n".join(
+                json_bytes({"path": path, "content": text}) for path, text in sorted(files.items())
+            ),
+            mtime=0,
+        )
+    )
+    for name, value in [
+        ("split.json", split),
+        ("metadata.json", metadata),
+        ("labels.json", LABEL_POLICY),
+    ]:
+        (staging / name).write_bytes(json_bytes(value))
+    manifest = {
+        "schema": "snapshot-2.1",
+        "name": "agenticsec-secret-detection",
+        "files": {p.name: sha(p) for p in sorted(staging.iterdir())},
+        "lineage": metadata["lineage"],
+    }
+    (staging / "manifest.json").write_bytes(json_bytes(manifest))
+    digest = sha(staging / "manifest.json")
+    destination = root / digest
+    if destination.exists():
+        import shutil
+
+        shutil.rmtree(staging)
+        verify_snapshot(destination, digest)
+    else:
+        staging.rename(destination)
+        for path in destination.iterdir():
+            path.chmod(0o400)
+        destination.chmod(0o500)
+    return destination, digest
+
+
+def verify_snapshot(path: Path, expected: str) -> dict[str, Any]:
+    if (
+        path.is_symlink()
+        or (path / "manifest.json").is_symlink()
+        or sha(path / "manifest.json") != expected
+    ):
+        raise ValueError("snapshot_digest_mismatch")
+    manifest: dict[str, Any] = json.loads((path / "manifest.json").read_text())
+    if manifest["schema"] != "snapshot-2.1" or set(manifest["files"]) != {
+        "records.jsonl.gz",
+        "files.jsonl.gz",
+        "split.json",
+        "metadata.json",
+        "labels.json",
+    }:
+        raise ValueError("snapshot_schema")
+    if {p.name for p in path.iterdir()} != set(manifest["files"]) | {"manifest.json"}:
+        raise ValueError("snapshot_extra_files")
+    for name, checksum in manifest["files"].items():
+        entry = path / name
+        if entry.is_symlink() or sha(entry) != checksum:
+            raise ValueError("snapshot_component_mismatch")
+    return manifest
+
+
+def read_snapshot(path: Path, expected: str) -> tuple[list[CanonicalSample], dict[str, str]]:
+    verify_snapshot(path, expected)
+    records = [
+        CanonicalSample.model_validate_json(line)
+        for line in gzip.decompress((path / "records.jsonl.gz").read_bytes()).splitlines()
+    ]
+    files = {
+        row["path"]: row["content"]
+        for row in (
+            json.loads(line)
+            for line in gzip.decompress((path / "files.jsonl.gz").read_bytes()).splitlines()
+        )
+    }
+    return records, files
+
+
+def fetch_snapshot(uri: str, expected: str, cache: Path, tracking_uri: str) -> Path:
+    from mlflow import MlflowClient
+
+    match = re.fullmatch(r"runs:/([a-f0-9]{32})/snapshot-([a-f0-9]{64})", uri)
+    if not match or match.group(2) != expected:
+        raise ValueError("invalid_snapshot_uri")
+    client = MlflowClient(tracking_uri=validate_tracking_uri(tracking_uri))
+    if not client.get_run(match.group(1)).info.artifact_uri.startswith("mlflow-artifacts:/"):
+        raise ValueError("snapshot_requires_proxy")
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    directory = Path(tempfile.mkdtemp(dir=cache, prefix="download-"))
+    os.chmod(directory, 0o700)
+    result = Path(client.download_artifacts(match.group(1), "snapshot-" + expected, str(directory)))
+    if result.is_symlink() or not result.resolve().is_relative_to(directory.resolve()):
+        raise ValueError("snapshot_download_path")
+    verify_snapshot(result, expected)
+    return result
+
+
+def log_inputs(records: list[CanonicalSample], snapshot_uri: str, digest: str) -> None:
+    import mlflow
+    import pandas as pd
+
+    from secret_scanner.infrastructure.data.mlflow_source import SnapshotSource
+
+    for split, context in [
+        ("train", "training"),
+        ("validation", "validation"),
+        ("test", "testing"),
+    ]:
+        rows = [{"sample_id": r.sample_id, "split": r.split} for r in records if r.split == split]
+        # Metadata/reference only. Raw snapshot is a separately uploaded controlled artifact.
+        data = mlflow.data.from_pandas(  # type: ignore[attr-defined]
+            pd.DataFrame(rows),
+            source=SnapshotSource(snapshot_uri, digest, mlflow.get_tracking_uri()),
+            name="agenticsec-secret-detection-" + split,
+            digest=hashlib.sha256((digest + ":" + split).encode()).hexdigest()[:32],
+        )
+        mlflow.log_input(
+            data,
+            context=context,
+            tags={"snapshot_sha256": digest, "lineage": "explicit metadata.json"},
+        )

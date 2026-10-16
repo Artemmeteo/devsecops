@@ -1,0 +1,21 @@
+{
+  "version": "labels-2.1",
+  "classes": {
+    "non_secret": "reviewed binary negative",
+    "password": "positive with password evidence",
+    "api_token": "positive with token evidence",
+    "private_key": "positive with private key evidence",
+    "other_secret": "binary positive; unknown type retained explicitly"
+  },
+  "precedence": [
+    "F/False is negative regardless of rule",
+    "X is uncertain, excluded",
+    "public identifiers/username/public key conflict requires review",
+    "private key structure",
+    "password and token rule evidence",
+    "overlapping incompatible types require review",
+    "unknown positive is other_secret for binary task only"
+  ],
+  "multiclass_training": false,
+  "reason": "source categories are rule matches; type suggestions need independent adjudication"
+}
