@@ -93,7 +93,7 @@ def test_unknown_and_public_identifier_policy_is_explicit():
         ("c.toml", 'password = "a"\n', "a"),
         ("c.ini", "password=a\n", "a"),
         ("c.txt", "https://user:short@synthetic.invalid/a", "short"),
-        ("c.py", 'password = """α\nβ"""', "α\nβ"),
+        ("c.py", 'password = """\u03b1\n\u03b2"""', "\u03b1\n\u03b2"),
     ],
 )
 def test_extractor_unicode_formats_and_short_passwords(path, content, expected):
