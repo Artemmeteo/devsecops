@@ -30,7 +30,7 @@ jobs:
           python-version: "3.14"
 
       - name: Install locked dependencies
-        run: uv sync --frozen --all-groups
+        run: uv sync --frozen --all-groups --extra secret-scan
 
       - name: Lint
         run: uv run ruff check .

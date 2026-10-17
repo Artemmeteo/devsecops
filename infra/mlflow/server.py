@@ -24,7 +24,7 @@ def main() -> None:
             "--artifacts-destination",
             "s3://mlflow-artifacts",
             "--allowed-hosts",
-            "localhost:*,127.0.0.1:*,mlflow:5000",
+            "localhost:*,127.0.0.1:*,mlflow:5000,host.docker.internal:5001",
             "--cors-allowed-origins",
             "http://localhost:5001,http://127.0.0.1:5001",
         ],

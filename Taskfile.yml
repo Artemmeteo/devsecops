@@ -10,7 +10,7 @@ tasks:
   install:
     desc: Install dependencies strictly from uv.lock
     cmds:
-      - uv sync --frozen
+      - uv sync --frozen --extra secret-scan
 
   lint:
     desc: Check code and formatting
@@ -27,7 +27,7 @@ tasks:
   test:
     desc: Run tests with branch coverage
     cmds:
-      - uv run pytest -q
+      - uv run --extra secret-scan pytest -q
 
   check:
     desc: Run all local quality checks
@@ -58,7 +58,7 @@ tasks:
   scanner:install:
     desc: Установить изолированное окружение Secret Scanner
     cmds:
-      - uv sync --project services/secret-scanner --frozen --extra http --extra registry
+      - uv sync --project services/secret-scanner --frozen --extra http --extra registry --extra b0
 
   scanner:check:
     desc: Контракты, архитектура и типы Secret Scanner
