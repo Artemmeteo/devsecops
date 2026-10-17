@@ -1,5 +1,3 @@
-"""MLflow adapters download inert, checksummed files; never load pickle/pyfunc."""
-
 import hashlib
 from pathlib import Path
 from tempfile import mkdtemp
@@ -84,7 +82,12 @@ class MlflowModelRegistry:
         else:
             raise RegistryError
         return ResolvedModel(
-            identity=ModelIdentity(name=name, version=str(record.version), run_id=record.run_id),
+            identity=ModelIdentity(
+                name=name,
+                version=str(record.version),
+                run_id=record.run_id,
+                bundle_sha256=getattr(record, "tags", {}).get("manifest_sha256"),
+            ),
             artifact_path=path,
         )
 
@@ -132,20 +135,10 @@ class MlflowModelLoader:
         if model.identity.bundle_sha256 is not None and model.identity.bundle_sha256 != checksum:
             raise RegistryError
         manifest = BundleManifest.model_validate_json(payload)
-        declared = {component.path for component in manifest.components} | {"manifest.json"}
-        for entry in directory.rglob("*"):
-            if entry.is_symlink() or (
-                entry.is_file() and entry.relative_to(directory).as_posix() not in declared
-            ):
-                raise RegistryError
-        for component in manifest.components:
-            path = directory / component.path
-            if any(
-                p.is_symlink() for p in (path, *path.parents)
-            ) or not path.resolve().is_relative_to(directory.resolve()):
-                raise RegistryError
-            with path.open("rb") as stream:
-                if hashlib.file_digest(stream, "sha256").hexdigest() != component.sha256:
-                    raise RegistryError
+        if manifest.provenance.training_run_id != model.identity.run_id:
+            raise RegistryError
+        from secret_scanner.infrastructure.ml.integrity import verify_files
+
+        verify_files(directory, manifest)
         identity = ModelIdentity(**{**model.identity.model_dump(), "bundle_sha256": checksum})
         return DownloadedBundle(identity=identity, directory=directory, manifest=manifest)

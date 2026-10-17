@@ -1,5 +1,3 @@
-"""Offline stage-2 commands; fixed error messages and private local outputs."""
-
 import argparse
 import hashlib
 import json
@@ -9,7 +7,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from secret_scanner.infrastructure.data.importers import import_creddata, import_secretbench
+from secret_scanner.infrastructure.data.importers import import_creddata
 from secret_scanner.infrastructure.data.snapshot import (
     fetch_snapshot,
     log_inputs,
@@ -27,12 +25,6 @@ def parser() -> argparse.ArgumentParser:
     commands = result.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare")
     prepare.add_argument("--creddata", type=Path, required=True)
-    prepare.add_argument("--secretbench-export", type=Path)
-    prepare.add_argument("--secretbench-files", type=Path)
-    prepare.add_argument("--secretbench-revision")
-    prepare.add_argument("--column-base", type=int, choices=(0, 1))
-    prepare.add_argument("--end-inclusive", action="store_true")
-    prepare.add_argument("--bracket-wrapped", action="store_true")
     prepare.add_argument("--output", type=Path, required=True)
     prepare.add_argument("--seed", type=int, default=20261016)
     for name in ("eda", "train", "evaluate", "split"):
@@ -72,30 +64,6 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
                 ),
             }
         ]
-        if args.secretbench_export:
-            if (
-                args.column_base is None
-                or not args.secretbench_files
-                or not args.secretbench_revision
-            ):
-                raise ValueError("secretbench_explicit_coordinates_and_revision_required")
-            extra, extra_files = import_secretbench(
-                args.secretbench_export,
-                args.secretbench_files,
-                args.secretbench_revision,
-                column_base=args.column_base,
-                end_inclusive=args.end_inclusive,
-                bracket_wrapped=args.bracket_wrapped,
-            )
-            records.extend(extra)
-            files.update(extra_files)
-            sources.append(
-                {
-                    "source": "secretbench",
-                    "revision": args.secretbench_revision,
-                    "export_sha256": sha(args.secretbench_export),
-                }
-            )
         records, split = split_records(records, files, args.seed)
         metadata = {
             "sources": sources,
@@ -103,20 +71,18 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
                 {"step": "upstream_source", "revisions": [s["revision"] for s in sources]},
                 {"step": "upstream_obfuscation", "version": revision, "noise": 0},
                 {"step": "canonicalize", "version": "canonical-2.1"},
-                {"step": "label_mapping", "version": "labels-2.1"},
+                {"step": "label_mapping", "version": "labels-3.1"},
                 {"step": "repository_dedup_split", "version": split["version"], "seed": args.seed},
             ],
             "source_policy": (
                 "incomplete annotation; obfuscated positives; X uncertain; public identifier "
                 "conflicts excluded; types unconfirmed"
             ),
-            "secretbench": (
-                "requires authorized BigQuery JSONL and Files export; GitHub alone insufficient"
-            ),
+            "dataset_policy": "CredData only; other dataset sources disabled",
         }
         path, digest = write_snapshot(args.output / "snapshots", records, files, split, metadata)
         mlflow = start_tracking(args.tracking_uri)
-        with mlflow.start_run(run_name="stage02-dataset") as run:
+        with mlflow.start_run(run_name="dataset-dataset") as run:
             mlflow.log_artifacts(str(path), "snapshot-" + digest)
             uri = f"runs:/{run.info.run_id}/snapshot-{digest}"
             mlflow.log_dict(
@@ -172,14 +138,14 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
         return {"split_reproduced": True, "group_leakage": 0, "digest": args.digest}
     from secret_scanner.infrastructure.extraction.features import HandcraftedFeatures
     from secret_scanner.infrastructure.ml.b0 import load_bundle
-    from secret_scanner.infrastructure.ml.evaluation import PROTOCOL, candidate_metrics
+    from secret_scanner.infrastructure.ml.evaluation import FULL_SCAN_PROTOCOL, candidate_metrics
     from secret_scanner.infrastructure.ml.experiments import evaluate_files, fixed_candidates
 
     scorer, manifest = load_bundle(args.bundle)
     if args.digest not in manifest.provenance.dataset_fingerprints:
         raise ValueError("evaluation_snapshot_mismatch")
     mlflow = start_tracking(args.tracking_uri)
-    with mlflow.start_run(run_name="stage02-evaluate-" + args.split) as run:
+    with mlflow.start_run(run_name="dataset-evaluate-" + args.split) as run:
         log_inputs(records, args.snapshot_uri, args.digest)
         mlflow.log_params(
             {
@@ -201,7 +167,7 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             "split": args.split,
             "test_evaluated": args.split == "test",
         }
-        mlflow.log_dict(PROTOCOL, "evaluation/protocol.json")
+        mlflow.log_dict(FULL_SCAN_PROTOCOL, "evaluation/protocol.json")
         mlflow.log_dict(result, "evaluation/results.json")
         mlflow.log_metrics(result["fixed"])
         result["run_id"] = run.info.run_id
@@ -212,11 +178,24 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
 
 def main() -> None:
     os.umask(0o077)
+    if set(sys.argv[1:]) & {
+        "train-hybrid",
+        "benchmark",
+        "register",
+        "promote",
+        "load-version",
+        "freeze",
+        "comparison",
+    }:
+        from secret_scanner.bootstrap.model_cli import main as model_main
+
+        model_main()
+        return
     args = parser().parse_args()
     try:
         result = execute(args)
     except Exception:  # noqa: BLE001 - never print input, ctx, path, third-party exception or traceback
-        print(json.dumps({"error": "stage02_operation_failed"}), file=sys.stderr)
+        print(json.dumps({"error": "dataset_operation_failed"}), file=sys.stderr)
         raise SystemExit(1) from None
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

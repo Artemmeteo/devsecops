@@ -1,5 +1,3 @@
-"""Versioned inference bundle metadata; no executable deserialization."""
-
 from datetime import datetime
 from typing import Literal, Self
 
@@ -50,8 +48,9 @@ class EncoderIdentity(ValueModel):
     revision: str = Field(pattern=r"^[a-f0-9]{40}$")
     tokenizer_id: str = Field(min_length=1, max_length=256)
     tokenizer_revision: str = Field(pattern=r"^[a-f0-9]{40}$")
-    pooling: Literal["cls", "mean", "none"]
+    pooling: Literal["cls", "mean", "none", "first_project_normalize"]
     embedding_dimension: int = Field(gt=0)
+    license: Literal["MIT", "BSD-3-Clause", "BigCode-OpenRAIL-M"] | None = None
 
 
 class Dependency(ValueModel):
@@ -65,6 +64,7 @@ class Provenance(ValueModel):
     training_run_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     dataset_fingerprints: tuple[Sha256, ...] = Field(min_length=1)
     dependency_lock_sha256: Sha256
+    git_dirty: bool | None = None
 
     @model_validator(mode="after")
     def timezone_required(self) -> Self:
@@ -75,6 +75,8 @@ class Provenance(ValueModel):
 
 class BundleManifest(ValueModel):
     schema_version: Literal["1.0"]
+    variant: Literal["B0", "E0", "E1"] | None = None
+    label_schema: Literal["binary-credential-v1"] | None = None
     pipeline_kind: Literal["b0", "hybrid"]
     components: tuple[Component, ...] = Field(min_length=1)
     feature_schema_version: Identifier
@@ -90,6 +92,14 @@ class BundleManifest(ValueModel):
 
     @model_validator(mode="after")
     def coherent(self) -> Self:
+        if self.variant is not None:
+            if self.label_schema != "binary-credential-v1" or self.class_order != (
+                ClassMapping(label="0", secret_type=SecretType.non_secret),
+                ClassMapping(label="1", secret_type=SecretType.credential),
+            ):
+                raise ValueError("binary_class_order_required")
+            if (self.variant == "B0") != (self.pipeline_kind == "b0"):
+                raise ValueError("variant_pipeline_mismatch")
         roles = [c.role for c in self.components]
         if len({c.path for c in self.components}) != len(self.components):
             raise ValueError("duplicate_component")

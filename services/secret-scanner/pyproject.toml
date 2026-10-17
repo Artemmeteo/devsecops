@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "agenticsec-secret-scanner"
-version = "0.1.0"
-description = "Secret scanning contracts and service foundation for AgenticSec"
+version = "0.4.0"
+description = "Secret detection inference API, clients and reproducible training"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"
 dependencies = ["pydantic>=2.11,<3", "pydantic-settings>=2.11,<3"]
@@ -14,16 +14,21 @@ dependencies = ["pydantic>=2.11,<3", "pydantic-settings>=2.11,<3"]
 secret-scanner = "secret_scanner.bootstrap.cli:main"
 
 [project.optional-dependencies]
-http = ["fastapi>=0.119,<1", "uvicorn>=0.37,<1"]
+client = ["httpx>=0.28,<1"]
+http = ["httpx>=0.28,<1", "fastapi>=0.119,<1", "uvicorn>=0.37,<1"]
 registry = ["mlflow-skinny==3.14.0"]
 data = ["pybase62==1.0.0"]
-b0 = ["mlflow==3.14.0", "catboost>=1.2.8,<2", "scikit-learn>=1.6,<2", "matplotlib>=3.9,<4", "cryptography>=44"]
-training = ["mlflow==3.14.0", "torch>=2.6,<3", "transformers>=4.50,<5", "catboost>=1.2.8,<2"]
-credsweeper = ["credsweeper>=1.12,<2"]
-# Betterleaks is an external executable; its adapter/version pin belongs to stage 2/3.
+b0 = ["mlflow==3.14.0", "catboost==1.2.10", "cryptography>=44"]
+hybrid = ["torch==2.14.1", "transformers==4.57.6"]
+training = ["mlflow==3.14.0", "torch==2.14.1", "transformers==4.57.6", "catboost==1.2.10"]
+evaluation = ["matplotlib>=3.8", "pandas>=2.0", "numpy>=1.26", "scikit-learn>=1.4"]
+# Native scanners have isolated pinned environments in scanners/.
 
 [dependency-groups]
 dev = ["pytest>=8.4,<10", "pytest-asyncio>=1.2,<2", "httpx>=0.28,<1", "ruff>=0.15,<0.16", "mypy>=1.15,<2"]
+
+[tool.hatch.build]
+exclude = ["/.local", "/.venv", "/dist", "/build", "/.env", "/.env.*"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/secret_scanner"]
@@ -46,5 +51,9 @@ strict = true
 files = ["src"]
 
 [[tool.mypy.overrides]]
-module = ["mlflow.*", "torch.*", "catboost.*", "sklearn.*", "matplotlib.*", "pandas.*", "numpy.*"]
+module = ["mlflow.*", "catboost.*", "sklearn.*", "matplotlib.*", "pandas.*", "numpy.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["torch.*", "transformers.*"]
+follow_imports = "skip"

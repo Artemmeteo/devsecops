@@ -19,6 +19,9 @@ def test_real_registry_alias_version_and_proxy_download(tmp_path, manifest):
     name = "stage01-contract-fixture-" + uuid4().hex
     experiment = client.create_experiment(name)
     run_id = client.create_run(experiment).info.run_id
+    manifest = manifest.model_copy(
+        update={"provenance": manifest.provenance.model_copy(update={"training_run_id": run_id})}
+    )
     bundle_dir = tmp_path / "fixture"
     bundle_dir.mkdir()
     (bundle_dir / "manifest.json").write_text(manifest.model_dump_json())

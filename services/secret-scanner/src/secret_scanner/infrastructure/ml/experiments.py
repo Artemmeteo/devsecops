@@ -1,5 +1,3 @@
-"""Explicit CPU experiments. Test inference is opt-in and never used by train."""
-
 import hashlib
 import importlib.metadata
 import json
@@ -31,6 +29,7 @@ from secret_scanner.infrastructure.extraction.features import (
 )
 from secret_scanner.infrastructure.ml.b0 import B0Scorer, build_backend, load_bundle, save_bundle
 from secret_scanner.infrastructure.ml.evaluation import (
+    FULL_SCAN_PROTOCOL,
     PROTOCOL,
     candidate_metrics,
     end_to_end,
@@ -140,14 +139,14 @@ def eda(
     }
     (output / "summary.json").write_text(json.dumps(summary, indent=2))
     mlflow = start_tracking(tracking_uri)
-    with mlflow.start_run(run_name="stage02-eda") as run:
+    with mlflow.start_run(run_name="dataset-eda") as run:
         log_inputs(records, snapshot_uri, digest)
         mlflow.log_params(
             {
                 "stage": "02",
                 "snapshot_sha256": digest,
                 "snapshot_uri": snapshot_uri,
-                "labels_version": "labels-2.1",
+                "labels_version": "labels-3.1",
             }
         )
         mlflow.log_metrics(
@@ -206,7 +205,7 @@ def evaluate_files(
     records: list[CanonicalSample],
     files: dict[str, str],
     split: str,
-    scorer: B0Scorer,
+    scorer: Any,  # noqa: ANN401
     *,
     bypass_enabled: bool = True,
 ) -> dict[str, Any]:
@@ -234,12 +233,30 @@ def evaluate_files(
         findings.extend(result.findings)
         coverage[result.coverage.files[0].status] += 1
         if result.coverage.files[0].status == "scanned":
-            candidates.extend(backend.extractor.extract(source))
+            candidates.extend(
+                c.model_copy(
+                    update={
+                        "raw_value": SecretStr("x"),
+                        "context": SecretStr(""),
+                        "variable_name": SecretStr(""),
+                    }
+                )
+                for c in backend.extractor.extract(source)
+            )
     metrics = end_to_end(findings, candidates, annotations, len(paths), byte_count)
     metrics["runtime_seconds"] = time.perf_counter() - started
     metrics["peak_rss_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (
         1048576 if os.uname().sysname == "Darwin" else 1024
     )
+    metrics["files_per_second"] = coverage["scanned"] / metrics["runtime_seconds"]
+    metrics["candidates_per_second"] = len(candidates) / metrics["runtime_seconds"]
+    metrics["average_file_latency_ms"] = (
+        1000 * metrics["runtime_seconds"] / max(1, coverage["scanned"])
+    )
+    if hasattr(scorer, "encoder"):
+        metrics["encoder_peak_mps_mib"] = scorer.encoder.peak_mps_bytes / 1048576
+        metrics["encoder_cache_hits"] = float(scorer.encoder.hits)
+        metrics["encoder_encoded_contexts"] = float(scorer.encoder.misses)
     metrics["needs_review_rate"] = (
         sum(f.decision == "needs_review" for f in findings) / len(candidates) if candidates else 0.0
     )
@@ -294,7 +311,7 @@ def train(
         "allow_writing_files": False,
         "verbose": False,
     }
-    with mlflow.start_run(run_name="stage02-b0-cpu") as run:
+    with mlflow.start_run(run_name="dataset-b0-cpu") as run:
         log_inputs(records, snapshot_uri, digest)
         mlflow.log_params(
             {
@@ -307,9 +324,9 @@ def train(
                 "extractor_version": EXTRACTOR_VERSION,
                 "rules_version": RULES_VERSION,
                 "features_version": FEATURE_VERSION,
-                "labels_version": "labels-2.1",
+                "labels_version": "labels-3.1",
                 "test_evaluated": False,
-                "class_order": "non_secret,other_secret",
+                "class_order": "non_secret=0,credential=1",
                 "selection": (
                     "validation F2; threshold grid 0.05..0.95 step 0.05; fixed hyperparameters"
                 ),
@@ -319,7 +336,7 @@ def train(
         model.fit(list(train_x), train_y)
         class_order = (
             ClassMapping(label="0", secret_type=SecretType.non_secret),
-            ClassMapping(label="1", secret_type=SecretType.other_secret),
+            ClassMapping(label="1", secret_type=SecretType.credential),
         )
         preliminary = B0Scorer(model, Thresholds(non_secret_max=0.25, secret_min=0.5), class_order)
         scores = preliminary.probabilities(val_x)
@@ -354,7 +371,7 @@ def train(
         mlflow.log_metrics({"validation_" + k: v for k, v in metrics.items()})
         mlflow.log_metrics({"e2e_validation_" + k: v for k, v in e2e["metrics"].items()})
         mlflow.log_metric("roundtrip_max_abs_error", parity)
-        mlflow.log_dict(PROTOCOL, "evaluation/protocol.json")
+        mlflow.log_dict(FULL_SCAN_PROTOCOL, "evaluation/protocol.json")
         mlflow.log_dict(result, "evaluation/results.json")
         mlflow.log_dict(
             {"train": train_stats, "validation": val_stats}, "evaluation/candidate_coverage.json"
@@ -367,28 +384,10 @@ def train(
             "environment/dependencies.json",
         )
         mlflow.log_artifacts(str(bundle), "bundle")
-        from mlflow.models import ModelSignature
-        from mlflow.types import ColSpec, Schema
-
-        from secret_scanner.infrastructure.ml.pyfunc import B0PythonModel
+        from secret_scanner.infrastructure.ml.pyfunc import save_pyfunc
 
         pyfunc_dir = output / "pyfunc"
-        mlflow.pyfunc.save_model(
-            path=str(pyfunc_dir),
-            python_model=B0PythonModel(),
-            artifacts={"bundle": str(bundle)},
-            signature=ModelSignature(inputs=Schema([ColSpec("string", "request_json")])),
-            pip_requirements=[
-                f"catboost=={importlib.metadata.version('catboost')}",
-                f"mlflow=={importlib.metadata.version('mlflow')}",
-                f"pydantic=={importlib.metadata.version('pydantic')}",
-                f"pydantic-settings=={importlib.metadata.version('pydantic-settings')}",
-                f"cryptography=={importlib.metadata.version('cryptography')}",
-                f"numpy=={importlib.metadata.version('numpy')}",
-            ],
-            code_paths=[str(project / "src" / "secret_scanner")],
-            uv_project_path=project,
-        )
+        save_pyfunc(bundle, pyfunc_dir, project)
         # Same key only in the current process, never logged or bundled.
         original_key = os.environ.get("SECRET_SCANNER_FINGERPRINT_KEY")
         os.environ["SECRET_SCANNER_FINGERPRINT_KEY"] = secrets.token_hex(32)

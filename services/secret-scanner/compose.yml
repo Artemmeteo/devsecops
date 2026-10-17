@@ -1,0 +1,31 @@
+name: agenticsec-secret-scanner
+services:
+  api:
+    build:
+      context: .
+      args:
+        BACKEND_EXTRAS: ${SECRET_SCANNER_BUILD_EXTRAS:---extra registry --extra b0}
+    ports: ["127.0.0.1:8001:8001"]
+    environment:
+      SECRET_SCANNER_BACKEND: ${SECRET_SCANNER_BACKEND:-custom}
+      SECRET_SCANNER_FINGERPRINT_KEY: ${SECRET_SCANNER_FINGERPRINT_KEY:-}
+      SECRET_SCANNER_FINGERPRINT_KEY_ID: ${SECRET_SCANNER_FINGERPRINT_KEY_ID:-local-v1}
+      SECRET_SCANNER_MODEL_NAME: ${SECRET_SCANNER_MODEL_NAME:-agenticsec-secret-detector}
+      SECRET_SCANNER_REQUEST_TIMEOUT: ${SECRET_SCANNER_REQUEST_TIMEOUT:-120}
+      SECRET_SCANNER_BODY_TIMEOUT: ${SECRET_SCANNER_BODY_TIMEOUT:-10}
+      SECRET_SCANNER_MAX_HTTP_REQUESTS: ${SECRET_SCANNER_MAX_HTTP_REQUESTS:-4}
+      SECRET_SCANNER_MAX_CANDIDATES_PER_FILE: ${SECRET_SCANNER_MAX_CANDIDATES_PER_FILE:-2000}
+      SECRET_SCANNER_MAX_CANDIDATES: ${SECRET_SCANNER_MAX_CANDIDATES:-4000}
+      SECRET_SCANNER_MAX_BATCH_SIZE: ${SECRET_SCANNER_MAX_BATCH_SIZE:-8}
+      SECRET_SCANNER_SCANNER_SERVICE_TIMEOUT: ${SECRET_SCANNER_SCANNER_SERVICE_TIMEOUT:-100}
+      SECRET_SCANNER_MLFLOW_TRACKING_URI: ${SECRET_SCANNER_MLFLOW_TRACKING_URI:-http://host.docker.internal:5001}
+      SECRET_SCANNER_SCANNER_SERVICE_URL: ${SECRET_SCANNER_SCANNER_SERVICE_URL:-http://host.docker.internal:8011}
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    mem_limit: 3g
+    cpus: 2
+    pids_limit: 128
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,size=1536m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    stop_grace_period: 150s

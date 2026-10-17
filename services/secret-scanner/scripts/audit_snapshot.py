@@ -1,5 +1,3 @@
-"""Aggregate audits only; no values, paths, repository identities or contexts in reports."""
-
 import argparse
 import json
 from collections import Counter, defaultdict

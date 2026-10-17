@@ -1,5 +1,3 @@
-"""Shared value types; no framework or I/O dependencies."""
-
 import unicodedata
 from typing import Annotated
 

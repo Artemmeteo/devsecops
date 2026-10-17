@@ -1,15 +1,13 @@
-"""Canonical annotations: ground truth is separate from inference candidates."""
-
 from typing import Literal
 
 from pydantic import Field, SecretStr
 
-from secret_scanner.domain.base import ValueModel
+from secret_scanner.domain.base import RelativePath, Sha256, ValueModel
 from secret_scanner.domain.models import SecretType, Span
 
 
 class CanonicalSample(ValueModel):
-    source: Literal["creddata", "secretbench"]
+    source: Literal["creddata"]
     source_revision: str
     sample_id: str
     repository_id: str
@@ -37,7 +35,7 @@ class CanonicalSample(ValueModel):
     split: Literal["train", "validation", "test", "excluded"] = "excluded"
     dedup_group: str = "unassigned"
     preprocessing_version: str = "canonical-2.1"
-    label_mapping_version: str = "labels-2.1"
+    label_mapping_version: str = "labels-3.1"
 
 
 class LabelDecision(ValueModel):
@@ -46,3 +44,10 @@ class LabelDecision(ValueModel):
     category: str
     quality: Literal["binary_reviewed", "type_supported", "needs_review"]
     reasons: tuple[str, ...] = ()
+
+
+class SnapshotManifest(ValueModel):
+    schema_version: Literal["snapshot-2.1"] = Field(alias="schema")
+    name: Literal["agenticsec-secret-detection"]
+    files: dict[RelativePath, Sha256]
+    lineage: tuple[dict[str, object], ...]

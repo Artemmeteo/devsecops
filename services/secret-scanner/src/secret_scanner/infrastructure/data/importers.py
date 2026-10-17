@@ -1,5 +1,3 @@
-"""Read local exports only; raw contents never enter diagnostics or feature metadata."""
-
 import binascii
 import csv
 import hashlib
@@ -7,11 +5,10 @@ import json
 from functools import lru_cache
 from itertools import accumulate
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal
 
 from pydantic import SecretStr
 
-from secret_scanner.domain.coordinates import span_offsets
 from secret_scanner.domain.dataset import CanonicalSample
 from secret_scanner.domain.models import Position, Span
 from secret_scanner.infrastructure.data.labels import map_label
@@ -139,80 +136,4 @@ def import_creddata(root: Path, revision: str) -> tuple[list[CanonicalSample], d
             )
             if status in {"available", "line_annotation"} and path not in files:
                 files[path] = read_source(safe_file(root, path))[0]
-    return records, files
-
-
-def import_secretbench(
-    export: Path,
-    file_root: Path,
-    revision: str,
-    *,
-    column_base: int,
-    end_inclusive: bool,
-    bracket_wrapped: bool,
-) -> tuple[list[CanonicalSample], dict[str, str]]:
-    """JSONL BigQuery export plus content-relative file_identifier; no guessed coordinates.
-
-    Export must include content_path when file_identifier alone is not a relative file.
-    Secret wrapping is explicitly selected by caller, never stripped heuristically.
-    """
-    records = []
-    files = {}
-    for line in export.read_text().splitlines():
-        row: dict[str, Any] = json.loads(line)
-        relative = row.get("content_path", row["file_identifier"])
-        raw = safe_file(file_root, relative).read_bytes().decode("utf-8")
-        path = "secretbench/" + str(row["repo_identifier"]) + "/" + str(row["file_identifier"])
-        span = Span(
-            start=Position(
-                line=int(row["start_line"]), column=int(row["start_column"]) - column_base + 1
-            ),
-            end=Position(
-                line=int(row["end_line"]),
-                column=int(row["end_column"]) - column_base + 1 + int(end_inclusive),
-            ),
-        )
-        start, end = span_offsets(SecretStr(raw), span)
-        expected = row["secret"]
-        if bracket_wrapped:
-            if not (expected.startswith("[") and expected.endswith("]")):
-                raise ValueError("invalid_secret_wrapping")
-            expected = expected[1:-1]
-        if raw[start:end] != expected:
-            raise ValueError("export_span_value_mismatch")
-        label = map_label("secretbench", str(row["label"]), row["category"])
-        origin = "https://github.com/" + row["repo_name"].lower().removesuffix(".git")
-        records.append(
-            CanonicalSample(
-                source="secretbench",
-                source_revision=revision,
-                sample_id="secretbench-" + str(row["id"]),
-                repository_id="secretbench-" + str(row["repo_identifier"]),
-                repository_group=hashlib.sha256(origin.encode()).hexdigest(),
-                commit=row.get("commit_id"),
-                original_coordinates=(
-                    int(row["start_line"]),
-                    int(row["end_line"]),
-                    int(row["start_column"]),
-                    int(row["end_column"]),
-                ),
-                path=path,
-                span=span,
-                raw_value=SecretStr(expected),
-                context=SecretStr(raw[max(0, start - 128) : end + 128][:2048]),
-                original_label=str(row["label"]),
-                original_binary_label=str(row["label"]).lower() == "true",
-                binary_label=label.binary,
-                normalized_label=label.label,
-                original_category=row["category"],
-                normalized_category=label.category,
-                label_provenance=(
-                    "SecretBench manual binary review; source policy may include public identifiers"
-                ),
-                label_quality=label.quality,
-                audit_reasons=label.reasons,
-                context_status="available",
-            )
-        )
-        files[path] = raw
     return records, files

@@ -1,20 +1,13 @@
-"""Conservative versioned mapping. Rule names are evidence, not confirmed types."""
-
 import re
 
 from secret_scanner.domain.dataset import LabelDecision
 from secret_scanner.domain.models import SecretType
 
-LABEL_VERSION = "labels-2.1"
+LABEL_VERSION = "labels-3.1"
 LABEL_POLICY = {
     "version": LABEL_VERSION,
-    "classes": {
-        "non_secret": "reviewed binary negative",
-        "password": "positive with password evidence",
-        "api_token": "positive with token evidence",
-        "private_key": "positive with private key evidence",
-        "other_secret": "binary positive; unknown type retained explicitly",
-    },
+    "classes": {"non_secret": 0, "credential": 1},
+    "schema": "binary-credential-v1",
     "precedence": [
         "F/False is negative regardless of rule",
         "X is uncertain, excluded",
@@ -22,7 +15,7 @@ LABEL_POLICY = {
         "private key structure",
         "password and token rule evidence",
         "overlapping incompatible types require review",
-        "unknown positive is other_secret for binary task only",
+        "all retained T positives are credential; category is audit evidence only",
     ],
     "multiclass_training": False,
     "reason": "source categories are rule matches; type suggestions need independent adjudication",
@@ -66,16 +59,16 @@ def map_label(source: str, original: str, category: str, crypto: str = "") -> La
     if len(kinds) > 1:
         return LabelDecision(
             binary=True,
-            label=SecretType.other_secret,
+            label=SecretType.credential,
             category="unknown",
             quality="needs_review",
             reasons=("overlapping_type_rules",),
         )
     suggestion = next(iter(kinds)) if kinds else "unknown"
-    # Do not convert inferred types into trusted multiclass labels.
+
     return LabelDecision(
         binary=True,
-        label=SecretType.other_secret,
+        label=SecretType.credential,
         category=suggestion,
         quality="binary_reviewed",
         reasons=("type_rule_only" if kinds else "unknown_positive_type",),

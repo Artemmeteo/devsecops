@@ -1,5 +1,3 @@
-"""Fixed protocol shared by B0 and future scanners; no invented external scores."""
-
 from collections import defaultdict
 from typing import Any
 
@@ -7,12 +5,33 @@ from secret_scanner.domain.dataset import CanonicalSample
 from secret_scanner.domain.models import Candidate, Finding, Span
 
 PROTOCOL: dict[str, Any] = {
-    "version": "evaluation-2.1",
+    "version": "evaluation-3.1",
     "primary": "binary_f2",
+    "quality_scope": (
+        "every evaluated original file and judged annotation; full extractor; "
+        "score every candidate touching a judged span"
+    ),
+    "quality_equivalence": (
+        "other findings cannot affect judged one-to-one TP/FP/FN; no synthetic probabilities"
+    ),
+    "profile_scope": (
+        "default 64 eligible full files per split; reduced test uses explicit subset profile; "
+        "complete pipeline, no embedding cache"
+    ),
+    "test_subset_policy": (
+        "optional explicit fraction of test files, all annotations per file; "
+        "seeded label-independent manifest shared by models; original split/groups unchanged"
+    ),
+    "unjudged_and_review_scope": (
+        "complete-file profile only; exhaustive unjudged model findings not computed"
+    ),
+    "runtime_scope": (
+        "complete-file profile; already loaded components, "
+        "original extraction, features and ML included"
+    ),
     "split_seed": 20261016,
     "test_policy": (
-        "sealed until stage 3 configurations frozen; explicit evaluate --split test "
-        "records every use"
+        "sealed until configurations frozen; explicit evaluate --split test records every use"
     ),
     "match": (
         "same path; half-open span overlap; one-to-one, positive precedence then "
@@ -27,6 +46,17 @@ PROTOCOL: dict[str, Any] = {
         "fixed extracted candidates with unambiguous T/F span overlap; unknown/X/conflicts excluded"
     ),
     "type_evaluation": "disabled until independently adjudicated labels exist",
+}
+
+
+FULL_SCAN_PROTOCOL: dict[str, Any] = {
+    **PROTOCOL,
+    "version": "evaluation-full-scan-3.1",
+    "quality_scope": "every original file and judged annotation; score every extracted candidate",
+    "quality_equivalence": "direct full-pipeline scan",
+    "profile_scope": "all eligible original files in the evaluated split",
+    "unjudged_and_review_scope": "all scanned original files",
+    "runtime_scope": "full evaluated split; loaded pipeline; extraction, features and ML included",
 }
 
 
@@ -85,7 +115,6 @@ def end_to_end(
     file_count: int,
     byte_count: int,
 ) -> dict[str, float]:
-    # Collapse duplicate annotations at identical spans. Conflicting labels become unjudged.
     grouped: dict[tuple[str, Span], list[CanonicalSample]] = defaultdict(list)
     for row in annotations:
         if row.span is not None:
@@ -137,7 +166,7 @@ def end_to_end(
                 fp += 1
                 bypass_fp += finding.decision_source == "rule"
         elif any(key[0] == finding.path and overlap(key[1], finding.span) for key in judged):
-            continue  # repeated rules/spans never add TP or penalize twice
+            continue
         else:
             unjudged += 1
             bypass_unjudged += finding.decision_source == "rule"

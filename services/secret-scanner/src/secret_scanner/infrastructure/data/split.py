@@ -1,5 +1,3 @@
-"""Repository-connected splits, preserving duplicate meaning without giant placeholder groups."""
-
 import hashlib
 import re
 from collections import defaultdict
@@ -39,7 +37,6 @@ def split_records(
         groups["origin:" + r.repository_group].add(r.repository_id)
         file_repos[r.path].add(r.repository_id)
         value = r.raw_value.get_secret_value()
-        # Common literals are not identity evidence; audit them separately.
         if len(value) >= 12 and entropy(value) >= 3.0:
             values[digest(value)].add(r.repository_id)
         context = r.context.get_secret_value()
@@ -50,7 +47,6 @@ def split_records(
             contexts[digest(normalized)].add(r.repository_id)
     for path, text in files.items():
         groups["file:" + digest(text)].update(file_repos[path])
-        # Long whitespace-normalized files catch common formatting variants / probable forks.
         normalized = re.sub(r"\s+", " ", text).strip()
         if len(normalized) >= 200:
             groups["file-normalized:" + digest(normalized)].update(file_repos[path])
@@ -60,7 +56,6 @@ def split_records(
     for key, repos in contexts.items():
         if len(repos) <= 10:
             groups["context:" + key].update(repos)
-    # Near-context comparison: 5-token shingles; inverted anchor buckets then exact Jaccard.
     sketches: dict[str, list[tuple[set[str], str]]] = defaultdict(list)
     near_edges = 0
     for r in records:
@@ -73,7 +68,7 @@ def split_records(
         anchors = sorted(shingles)[:3]
         for anchor in anchors:
             if len(sketches[anchor]) >= 100:
-                continue  # common templates are not identity evidence
+                continue
             for other, repo in sketches[anchor]:
                 if (
                     repo != r.repository_id

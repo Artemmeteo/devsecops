@@ -1,15 +1,12 @@
-"""Content-addressed snapshots in the stage-1 artifact proxy; explicit lineage."""
-
 import gzip
 import hashlib
 import json
-import os
 import re
 import tempfile
 from pathlib import Path
 from typing import Any
 
-from secret_scanner.domain.dataset import CanonicalSample
+from secret_scanner.domain.dataset import CanonicalSample, SnapshotManifest
 from secret_scanner.infrastructure.data.labels import LABEL_POLICY
 from secret_scanner.infrastructure.registry.mlflow import validate_tracking_uri
 
@@ -82,6 +79,7 @@ def verify_snapshot(path: Path, expected: str) -> dict[str, Any]:
     ):
         raise ValueError("snapshot_digest_mismatch")
     manifest: dict[str, Any] = json.loads((path / "manifest.json").read_text())
+    SnapshotManifest.model_validate(manifest)
     if manifest["schema"] != "snapshot-2.1" or set(manifest["files"]) != {
         "records.jsonl.gz",
         "files.jsonl.gz",
@@ -101,10 +99,15 @@ def verify_snapshot(path: Path, expected: str) -> dict[str, Any]:
 
 def read_snapshot(path: Path, expected: str) -> tuple[list[CanonicalSample], dict[str, str]]:
     verify_snapshot(path, expected)
+    metadata = json.loads((path / "metadata.json").read_text())
+    if metadata.get("sources") and {s["source"] for s in metadata["sources"]} != {"creddata"}:
+        raise ValueError("creddata_only_required")
     records = [
         CanonicalSample.model_validate_json(line)
         for line in gzip.decompress((path / "records.jsonl.gz").read_bytes()).splitlines()
     ]
+    if any(r.source != "creddata" for r in records):
+        raise ValueError("creddata_only_required")
     files = {
         row["path"]: row["content"]
         for row in (
@@ -125,13 +128,18 @@ def fetch_snapshot(uri: str, expected: str, cache: Path, tracking_uri: str) -> P
     if not client.get_run(match.group(1)).info.artifact_uri.startswith("mlflow-artifacts:/"):
         raise ValueError("snapshot_requires_proxy")
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
-    directory = Path(tempfile.mkdtemp(dir=cache, prefix="download-"))
-    os.chmod(directory, 0o700)
-    result = Path(client.download_artifacts(match.group(1), "snapshot-" + expected, str(directory)))
-    if result.is_symlink() or not result.resolve().is_relative_to(directory.resolve()):
-        raise ValueError("snapshot_download_path")
-    verify_snapshot(result, expected)
-    return result
+    destination = cache / expected
+    if destination.exists():
+        verify_snapshot(destination, expected)
+        return destination
+    with tempfile.TemporaryDirectory(dir=cache, prefix="download-") as temporary:
+        directory = Path(temporary)
+        result = Path(client.download_artifacts(match.group(1), "snapshot-" + expected, temporary))
+        if result.is_symlink() or not result.resolve().is_relative_to(directory.resolve()):
+            raise ValueError("snapshot_download_path")
+        verify_snapshot(result, expected)
+        result.rename(destination)
+    return destination
 
 
 def log_inputs(records: list[CanonicalSample], snapshot_uri: str, digest: str) -> None:
@@ -158,3 +166,11 @@ def log_inputs(records: list[CanonicalSample], snapshot_uri: str, digest: str) -
             context=context,
             tags={"snapshot_sha256": digest, "lineage": "explicit metadata.json"},
         )
+
+
+def experiment_snapshot(root: Path, tracking_uri: str) -> tuple[dict[str, Any], Path]:
+    reference = json.loads((root / "dataset-reference.json").read_text())
+    directory = fetch_snapshot(
+        reference["snapshot_uri"], reference["digest"], root / "snapshot-cache", tracking_uri
+    )
+    return reference, directory

@@ -1,7 +1,5 @@
-"""Shared, synchronous extraction/rule/model cascade with safe result construction."""
-
 from time import perf_counter
-from typing import Literal, Protocol
+from typing import Protocol
 
 from secret_scanner.application.policies.redaction import Fingerprinter
 from secret_scanner.application.ports.scanning import (
@@ -9,13 +7,13 @@ from secret_scanner.application.ports.scanning import (
     CandidateScorer,
     FeatureExtractor,
 )
+from secret_scanner.application.results import scan_result
 from secret_scanner.domain.models import (
     BackendIdentity,
     Candidate,
     FileCoverage,
     Finding,
     ReasonCode,
-    ScanCoverage,
     ScanRequest,
     ScanResult,
     SecretType,
@@ -37,6 +35,7 @@ class CascadeBackend:
         identity: BackendIdentity,
         *,
         bypass_enabled: bool = True,
+        max_candidates: int = 1000000,
     ) -> None:
         self.extractor = extractor
         self.features = features
@@ -45,11 +44,13 @@ class CascadeBackend:
         self.fingerprinter = fingerprinter
         self.identity = identity
         self.bypass_enabled = bypass_enabled
+        self.max_candidates = max_candidates
 
     def scan(self, request: ScanRequest) -> ScanResult:
         started = perf_counter()
         coverage = []
         findings = []
+        candidate_count = 0
         for source in request.files:
             current = []
             if "\x00" in source.content.get_secret_value():
@@ -58,7 +59,12 @@ class CascadeBackend:
                 )
                 continue
             try:
+                if candidate_count >= self.max_candidates:
+                    raise OverflowError("candidate_limit")  # noqa: TRY301 - scrubbed boundary
                 candidates = self.extractor.extract(source)
+                candidate_count += len(candidates)
+                if candidate_count > self.max_candidates:
+                    raise OverflowError("candidate_limit")  # noqa: TRY301 - scrubbed boundary
                 remaining = []
                 for candidate in candidates:
                     match = self.bypass.match(candidate) if self.bypass_enabled else None
@@ -131,18 +137,11 @@ class CascadeBackend:
                 coverage.append(
                     FileCoverage(path=source.path, status="failed", reason="backend_error")
                 )
-        scanned = sum(c.status == "scanned" for c in coverage)
-        status: Literal["completed", "partial", "failed"] = (
-            "completed" if scanned == len(coverage) else "partial" if scanned else "failed"
-        )
-        # Same span cannot be counted twice when multiple rules match.
         unique = {(f.path, f.span): f for f in reversed(findings)}
-        return ScanResult(
-            request_id=request.request_id,
-            status=status,
-            findings=tuple(unique.values()),
-            coverage=ScanCoverage(files=tuple(coverage)),
-            warnings=() if status == "completed" else ("incomplete_scan",),
-            duration_ms=(perf_counter() - started) * 1000,
-            backend=self.identity,
+        return scan_result(
+            request.request_id,
+            tuple(coverage),
+            tuple(unique.values()),
+            self.identity,
+            (perf_counter() - started) * 1000,
         )

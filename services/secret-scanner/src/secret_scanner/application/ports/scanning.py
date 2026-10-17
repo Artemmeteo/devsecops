@@ -1,5 +1,3 @@
-"""Async boundary for callers; all pipeline ports are synchronous/blocking."""
-
 from typing import Protocol
 
 from secret_scanner.domain.models import (

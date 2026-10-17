@@ -1,5 +1,3 @@
-"""Inference-only handcrafted features. No paths, annotations or reviewer metadata."""
-
 import math
 import re
 from collections import Counter

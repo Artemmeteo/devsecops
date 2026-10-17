@@ -55,13 +55,16 @@ def test_health_never_claims_inference_ready_and_validation_never_echoes():
     async def test_route(body: ProcessRequestDTO):
         return {"request_id": body.request_id}
 
-    with TestClient(app, raise_server_exceptions=False) as client:
-        assert client.get("/healthz").json() == {"status": "alive"}
-        assert client.get("/readyz").status_code == 503
-        assert client.post("/process", json={}).status_code == 404
-        response = client.post("/test-only", json={"files": "sensitive-sentinel"})
-        assert response.status_code == 422
-        assert response.json() == {"code": "invalid_request", "message": "Request rejected"}
+    # Without lifespan, liveness remains available but no inference is ready.
+    client = TestClient(app, raise_server_exceptions=False)
+    assert client.get("/healthz").json() == {"status": "alive"}
+    assert client.get("/readyz").status_code == 503
+    response = client.post("/test-only", json={"files": "sensitive-sentinel"})
+    assert response.status_code == 422
+    assert response.json() == {"code": "invalid_request", "message": "Request rejected"}
+    with pytest.raises(RuntimeError, match="selected_backend_startup_failed"):
+        with TestClient(app):
+            pass
 
 
 async def test_blocking_backend_is_offloaded_and_failure_is_not_empty_result():

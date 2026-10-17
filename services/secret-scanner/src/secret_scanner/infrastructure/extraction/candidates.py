@@ -1,5 +1,3 @@
-"""Bounded source extraction; offsets always index the original Unicode text."""
-
 import ast
 import hashlib
 import re
@@ -78,7 +76,6 @@ def make_candidate(
         rules.append("pem-private-key")
     if TOKEN.fullmatch(value):
         rules.append("token-format")
-    # All properties are available at inference; source paths and dataset IDs are not features.
     identity = hashlib.sha256(f"{source.path}:{start}:{end}".encode()).hexdigest()[:24]
     kind = file_type(source.path)
     return Candidate(
@@ -87,6 +84,7 @@ def make_candidate(
         span=offsets_span(text, start, end, line_starts),
         raw_value=SecretStr(value),
         context=SecretStr(text[max(0, start - 128) : min(len(text), end + 128)][:2048]),
+        context_value_start=min(start, 128),
         variable_name=SecretStr(variable),
         language={"py": "python", "js": "javascript", "ts": "typescript"}.get(kind, kind),
         file_type=kind,
@@ -97,11 +95,8 @@ def make_candidate(
 
 
 class TextCandidateExtractor:
-    """Python AST literals plus explicit generic text fallback for all text formats.
-
-    JSON/YAML/TOML/INI/.env use original-text assignments/literals; no reserialization.
-    Fallback coverage is exposed in candidate quality and FileCoverage.extraction_mode.
-    """
+    def __init__(self, max_candidates: int = 10000) -> None:
+        self.max_candidates = max_candidates
 
     def extract(self, source: SourceFile) -> tuple[Candidate, ...]:
         text = source.content.get_secret_value()
@@ -150,8 +145,8 @@ class TextCandidateExtractor:
                         if quoted and quoted.group(2):
                             spans[start + quoted.start(2), start + quoted.end(2)] = ("", "syntax")
             except (SyntaxError, ValueError, RecursionError):
-                pass  # Explicit text_fallback candidates remain; no file disappears.
-        if len(spans) > 10000:
+                pass
+        if len(spans) > self.max_candidates:
             raise OverflowError("candidate_limit")
         result = []
         for (start, end), (variable, quality) in sorted(spans.items()):
@@ -162,6 +157,6 @@ class TextCandidateExtractor:
                     source, start, end, variable=variable, quality=quality, line_starts=line_starts
                 )
             )
-        if len(result) > 10000:
+        if len(result) > self.max_candidates:
             raise OverflowError("candidate_limit")
         return tuple(result)

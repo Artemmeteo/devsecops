@@ -232,7 +232,7 @@ def test_openapi_snapshot_tracks_dto():
 
     from secret_scanner.presentation.http.contract import openapi_contract
 
-    path = Path(__file__).parents[1] / "docs/implementation/process.openapi.json"
+    path = Path(__file__).parent / "fixtures/process.openapi.json"
     assert json.loads(path.read_text()) == openapi_contract()
 
 
@@ -261,3 +261,10 @@ def test_complete_hybrid_manifest_can_list_multiple_encoder_files(manifest_data)
         ],
     ]
     assert BundleManifest.model_validate(data).pipeline_kind == "hybrid"
+
+
+def test_bundle_schema_fixture_tracks_domain():
+    from pathlib import Path
+
+    fixture = Path(__file__).parent / "fixtures/bundle.schema.json"
+    assert json.loads(fixture.read_text()) == BundleManifest.model_json_schema()

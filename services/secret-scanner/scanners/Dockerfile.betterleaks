@@ -1,0 +1,17 @@
+FROM golang:1.25.12-bookworm AS build
+ARG BETTERLEAKS_REV=81aff7a638638aae3a659845d089043e1d8fe9ac
+RUN git init /source && cd /source && git remote add origin https://github.com/betterleaks/betterleaks.git && git fetch --depth 1 origin ${BETTERLEAKS_REV} && git checkout FETCH_HEAD
+WORKDIR /source
+RUN go build -p 2 -ldflags '-X github.com/betterleaks/betterleaks/version.Version=1.9.0' -o /betterleaks .
+FROM python:3.12.13-slim-bookworm
+WORKDIR /app
+RUN pip install --no-cache-dir fastapi==0.135.3 uvicorn==0.42.0 pydantic==2.14.1 pydantic-settings==2.16.0
+COPY --from=build /betterleaks /usr/local/bin/betterleaks
+COPY src /app/src
+COPY scanners/betterleaks.toml /app/betterleaks.toml
+COPY scanners/betterleaks-catalog.json /app/catalog.json
+COPY scanners/Betterleaks-LICENSE /app/Betterleaks-LICENSE
+ENV PYTHONPATH=/app/src GOMAXPROCS=2
+USER 10001:10001
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8012/readyz', timeout=3)"]
+ENTRYPOINT ["python", "-m", "secret_scanner.presentation.http.scanner_service", "--backend", "betterleaks", "--executable", "/usr/local/bin/betterleaks", "--catalog", "/app/catalog.json", "--rules", "/app/betterleaks.toml", "--host", "0.0.0.0", "--port", "8012"]

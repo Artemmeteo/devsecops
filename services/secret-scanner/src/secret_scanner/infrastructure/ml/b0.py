@@ -1,5 +1,4 @@
 # ruff: noqa: TRY301
-"""Native CatBoost bundle and scorer. Heavy imports occur only on explicit loading."""
 
 import importlib.metadata
 import json
@@ -102,7 +101,7 @@ class B0Scorer:
                 else "needs_review",
                 probabilities=(
                     ClassProbability(secret_type=SecretType.non_secret, probability=1 - p),
-                    ClassProbability(secret_type=SecretType.other_secret, probability=p),
+                    ClassProbability(secret_type=self.class_order[1].secret_type, probability=p),
                 ),
                 reason_codes=(
                     ReasonCode.uncertain
@@ -130,7 +129,7 @@ def save_bundle(
             "bypass_enabled": True,
             "allowlist": list(BYPASS_ALLOWLIST),
         },
-        "labels.json": {"version": "labels-2.1", "task": "binary", "unknown_positive_type": True},
+        "labels.json": {"version": "labels-3.1", "task": "binary", "unknown_positive_type": True},
     }
     for name, value in configs.items():
         (directory / name).write_text(json.dumps(value, sort_keys=True))
@@ -145,6 +144,8 @@ def save_bundle(
     }
     manifest = BundleManifest(
         schema_version="1.0",
+        variant="B0",
+        label_schema="binary-credential-v1",
         pipeline_kind="b0",
         components=tuple(
             Component(
@@ -190,6 +191,11 @@ def save_bundle(
 
 def load_bundle(directory: Path) -> tuple[B0Scorer, BundleManifest]:
     try:
+        metadata = json.loads((directory / "manifest.json").read_bytes())
+        if metadata.get("variant"):
+            from secret_scanner.infrastructure.ml.bundles import load
+
+            return load(directory)
         manifest = BundleManifest.model_validate_json((directory / "manifest.json").read_bytes())
         allowed = {c.path for c in manifest.components} | {"manifest.json"}
         if allowed != {
@@ -202,19 +208,9 @@ def load_bundle(directory: Path) -> tuple[B0Scorer, BundleManifest]:
             "manifest.json",
         }:
             raise ValueError("bundle_component_set")
-        if directory.is_symlink() or (directory / "manifest.json").is_symlink():
-            raise ValueError("bundle_symlink")
-        if any(
-            p.is_symlink() or (p.is_file() and p.relative_to(directory).as_posix() not in allowed)
-            for p in directory.rglob("*")
-        ):
-            raise ValueError("invalid_bundle_files")
-        for component in manifest.components:
-            if (
-                not (directory / component.path).resolve().is_relative_to(directory.resolve())
-                or sha(directory / component.path) != component.sha256
-            ):
-                raise ValueError("bundle_checksum")
+        from secret_scanner.infrastructure.ml.integrity import verify_files
+
+        verify_files(directory, manifest)
         expected_order = (
             ClassMapping(label="0", secret_type=SecretType.non_secret),
             ClassMapping(label="1", secret_type=SecretType.other_secret),
@@ -273,20 +269,29 @@ def load_bundle(directory: Path) -> tuple[B0Scorer, BundleManifest]:
 
 
 def build_backend(
-    scorer: B0Scorer, key: SecretStr, *, bypass_enabled: bool = True
+    scorer: Any,  # noqa: ANN401
+    key: SecretStr,
+    *,
+    bypass_enabled: bool = True,
+    key_id: str = "b0-v1",
+    identity: BackendIdentity | None = None,
+    max_candidates_per_file: int = 10000,
+    max_candidates: int = 1000000,
 ) -> CascadeBackend:
     return CascadeBackend(
-        TextCandidateExtractor(),
+        TextCandidateExtractor(max_candidates_per_file),
         HandcraftedFeatures(),
         scorer,
         StructuralBypass(),
-        Fingerprinter(key, "b0-v1"),
-        BackendIdentity(
+        Fingerprinter(key, key_id),
+        identity
+        or BackendIdentity(
             name="custom",
-            version="b0-2.1",
+            version="binary-3.1",
             rules_version=RULES_VERSION,
             bundle_sha256=scorer.bundle_sha256,
             training_run_id=scorer.training_run_id,
         ),
         bypass_enabled=bypass_enabled,
+        max_candidates=max_candidates,
     )

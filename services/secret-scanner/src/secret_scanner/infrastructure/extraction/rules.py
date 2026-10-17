@@ -1,5 +1,3 @@
-"""Tiny versioned bypass allowlist. Structural validation only; never network I/O."""
-
 from secret_scanner.domain.models import Candidate, SecretType
 
 BYPASS_ALLOWLIST = ("pem-private-key-der",)
@@ -15,4 +13,4 @@ class StructuralBypass:
             load_pem_private_key(candidate.raw_value.get_secret_value().encode(), password=None)
         except (ValueError, TypeError, ImportError):
             return None
-        return ("pem-private-key-der", SecretType.private_key)
+        return ("pem-private-key-der", SecretType.credential)

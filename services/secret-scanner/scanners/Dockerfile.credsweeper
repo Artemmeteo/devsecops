@@ -1,0 +1,15 @@
+FROM python:3.12.13-slim-bookworm AS dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends build-essential && rm -rf /var/lib/apt/lists/*
+COPY scanners/credsweeper-requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir --prefix=/install -r /app/requirements.txt
+
+FROM python:3.12.13-slim-bookworm
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends git libgomp1 libstdc++6 && rm -rf /var/lib/apt/lists/*
+COPY --from=dependencies /install /usr/local
+COPY src /app/src
+COPY scanners/credsweeper-catalog.json /app/catalog.json
+ENV PYTHONPATH=/app/src OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2
+USER 10001:10001
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8011/readyz', timeout=3)"]
+ENTRYPOINT ["python", "-m", "secret_scanner.presentation.http.scanner_service", "--backend", "credsweeper", "--executable", "/usr/local/bin/python", "--catalog", "/app/catalog.json", "--host", "0.0.0.0", "--port", "8011"]

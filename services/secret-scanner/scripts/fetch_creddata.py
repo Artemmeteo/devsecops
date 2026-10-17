@@ -1,9 +1,4 @@
 # ruff: noqa: TRY301
-"""Fetch pinned repository archives, select annotated files, run upstream obfuscation.
-
-Run in a private, Git-ignored checkout. Never execute corpus source files.
-Archive/member limits protect the 8 GB workstation; exclusions are recorded.
-"""
 
 import argparse
 import binascii
@@ -99,7 +94,6 @@ def fetch(item: tuple[str, str], root: Path, cap: int) -> dict[str, Any]:
             )
             status.update(status="available", files=len(files), archive_bytes=total)
     except Exception as exc:  # noqa: BLE001 - sanitized acquisition status only
-        # Exception type is safe; exception text/tracebacks may contain raw source values.
         status.update(status="excluded", reason=type(exc).__name__)
         import shutil
 

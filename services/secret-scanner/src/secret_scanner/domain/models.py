@@ -1,5 +1,3 @@
-"""Canonical scan contracts. SecretStr values must never cross the result boundary."""
-
 from enum import StrEnum
 from math import isclose
 from typing import Annotated, Literal, Self
@@ -15,6 +13,7 @@ MAX_TOTAL_BYTES = 2_097_152
 
 class SecretType(StrEnum):
     non_secret = "non_secret"  # noqa: S105 - taxonomy label
+    credential = "credential"
     password = "password"  # noqa: S105 - taxonomy label
     api_token = "api_token"  # noqa: S105 - taxonomy label
     private_key = "private_key"
@@ -93,6 +92,7 @@ class Candidate(ValueModel):
     file_type: Identifier = "text"
     rules: tuple[Identifier, ...] = ()
     extraction_quality: Literal["syntax", "text_fallback", "structured"] = "text_fallback"
+    context_value_start: int | None = Field(default=None, ge=0, exclude=True, repr=False)
 
     @model_validator(mode="after")
     def nonempty(self) -> Self:
@@ -145,15 +145,30 @@ class BackendIdentity(ValueModel):
 
     @model_validator(mode="after")
     def actual_identity(self) -> Self:
+        if self.name != "custom" and any(
+            v is not None for v in (self.model, self.bundle_sha256, self.training_run_id)
+        ):
+            raise ValueError("external_backend_has_model_metadata")
         if self.model is None and self.rules_version is None:
             raise ValueError("missing_model_or_rules_identity")
         return self
 
 
+class NativeEvidence(ValueModel):
+    backend: Literal["credsweeper", "betterleaks"]
+    rule_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_. /:+()-]+$")
+    category: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_. /:+()-]+$")
+    severity: Literal["low", "medium", "high", "critical", "info", "unknown"] | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    confidence_level: Literal["weak", "moderate", "strong", "low", "medium", "high"] | None = None
+    ml_probability: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    entropy: float | None = Field(default=None, ge=0, le=64, allow_inf_nan=False)
+
+
 class Finding(ValueModel):
     path: RelativePath = Field(repr=False)
     span: Span
-    secret_type: SecretType
+    secret_type: SecretType | None
     decision_source: Literal["model", "rule", "hybrid", "external_scanner"]
     decision: Literal["secret", "needs_review"] = "secret"
     score: Probability | None = None
@@ -163,9 +178,15 @@ class Finding(ValueModel):
     validity_status: Literal["not_checked"] = "not_checked"
     rule_id: Identifier | None = None
     rule_version: Identifier | None = None
+    native: NativeEvidence | None = None
 
     @model_validator(mode="after")
     def positive_type(self) -> Self:
+        if self.decision_source == "external_scanner":
+            if self.secret_type is not None or self.score is not None or self.native is None:
+                raise ValueError("native_finding_semantics")
+        elif self.secret_type is None or self.native is not None:
+            raise ValueError("custom_finding_semantics")
         if self.secret_type == SecretType.non_secret:
             raise ValueError("finding_cannot_be_non_secret")
         return self

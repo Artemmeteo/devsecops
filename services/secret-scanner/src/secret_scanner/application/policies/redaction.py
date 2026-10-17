@@ -1,5 +1,3 @@
-"""Full redaction and keyed correlation; no prefix/suffix or unkeyed hashes."""
-
 import hashlib
 import hmac
 

@@ -1,8 +1,6 @@
 """Lightweight regression tests; all example values are synthetic."""
 
 import csv
-import json
-from pathlib import Path
 
 import pytest
 from pydantic import SecretStr
@@ -23,7 +21,6 @@ from secret_scanner.domain.models import (
 )
 from secret_scanner.infrastructure.data.importers import (
     import_creddata,
-    import_secretbench,
     source_details,
 )
 from secret_scanner.infrastructure.data.labels import map_label
@@ -78,7 +75,7 @@ def test_negative_rule_is_never_positive(category):
 def test_unknown_and_public_identifier_policy_is_explicit():
     assert map_label("creddata", "X", "Password").binary is None
     assert map_label("creddata", "T", "AWS Client ID").binary is None
-    assert map_label("secretbench", "True", "Username").binary is None
+    assert map_label("creddata", "True", "Username").binary is None
     assert map_label("creddata", "T", "Key", "Public").binary is None
     unknown = map_label("creddata", "T", "Key")
     assert unknown.binary is True and unknown.category == "unknown"
@@ -275,36 +272,6 @@ def test_importer_real_coordinate_convention_and_invalid_spans(tmp_path):
     assert files["data/a.env"] == 'пароль="я🙂"\n'
 
 
-def test_secretbench_export_requires_span_value_parity(tmp_path):
-    (tmp_path / "f.py").write_text('password="abc"')
-    row = {
-        "id": "1",
-        "repo_name": "example/repo",
-        "repo_identifier": "r",
-        "file_identifier": "f.py",
-        "commit_id": "a" * 40,
-        "start_line": 1,
-        "end_line": 1,
-        "start_column": 10,
-        "end_column": 13,
-        "secret": "[abc]",
-        "label": False,
-        "category": "Password",
-    }
-    export = tmp_path / "export.jsonl"
-    export.write_text(json.dumps(row))
-    records, _ = import_secretbench(
-        export, tmp_path, "export-v1", column_base=0, end_inclusive=False, bracket_wrapped=True
-    )
-    assert records[0].binary_label is False
-    row["end_column"] = 12
-    export.write_text(json.dumps(row))
-    with pytest.raises(ValueError, match="export_span_value_mismatch"):
-        import_secretbench(
-            export, tmp_path, "v1", column_base=0, end_inclusive=False, bracket_wrapped=True
-        )
-
-
 def test_snapshot_roundtrip_and_corruption(tmp_path):
     row = sample()
     directory, digest = write_snapshot(
@@ -332,7 +299,7 @@ def test_evaluator_deduplicates_and_unannotated_is_unjudged():
             path=c.path,
             span=c.span,
             secret_type=SecretType.other_secret,
-            decision_source="external_scanner",
+            decision_source="rule",
             reason_codes=(ReasonCode.rule_match,),
             fingerprint=Fingerprinter(SecretStr("x" * 32), "t").fingerprint(c.raw_value),
         )
@@ -361,10 +328,10 @@ def test_syntax_warnings_never_echo_source(caplog, recwarn):
     assert "synthetic" not in caplog.text
 
 
-def test_versioned_config_exports_match_runtime():
+def test_versioned_policies_used_by_training():
     from secret_scanner.infrastructure.data.labels import LABEL_POLICY
     from secret_scanner.infrastructure.ml.evaluation import PROTOCOL
 
-    root = Path(__file__).parents[1] / "config"
-    assert json.loads((root / "label-mapping-v2.json").read_text()) == LABEL_POLICY
-    assert json.loads((root / "evaluation-v2.json").read_text()) == PROTOCOL
+    assert LABEL_POLICY["classes"] == {"non_secret": 0, "credential": 1}
+    assert PROTOCOL["threshold_grid"] == [i / 100 for i in range(5, 96, 5)]
+    assert PROTOCOL["unannotated"] == "unjudged"

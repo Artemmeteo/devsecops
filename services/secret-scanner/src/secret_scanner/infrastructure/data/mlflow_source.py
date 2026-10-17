@@ -1,5 +1,3 @@
-"""MLflow reference with a verified custom loader, not an automatic lineage claim."""
-
 from pathlib import Path
 from tempfile import mkdtemp
 from typing import Any

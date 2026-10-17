@@ -1,5 +1,3 @@
-"""Registry resolves mutable aliases once; loader accepts only pinned versions."""
-
 from pathlib import Path
 from typing import Protocol
 

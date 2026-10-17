@@ -1,13 +1,16 @@
-"""Wire models are distinct from domain models. /process is reserved for stage 4."""
-
 from typing import Literal
 
 from pydantic import Field, SecretStr, ValidationError, model_validator
 
 from secret_scanner.domain.base import Identifier, Probability, RelativePath, ValueModel
-from secret_scanner.domain.models import MAX_FILES, ScanRequest, ScanResult, SourceFile
+from secret_scanner.domain.models import (
+    MAX_FILES,
+    ScanRequest,
+    ScanResult,
+    SourceFile,
+)
 
-MAX_BODY_BYTES = 13_000_000  # JSON may escape each source code point as six bytes.
+MAX_BODY_BYTES = 13_000_000
 
 
 class SourceFileDTO(ValueModel):
@@ -43,10 +46,23 @@ class SpanDTO(ValueModel):
     end: PositionDTO
 
 
+class NativeEvidenceDTO(ValueModel):
+    backend: Literal["credsweeper", "betterleaks"]
+    rule_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_. /:+()-]+$")
+    category: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_. /:+()-]+$")
+    severity: Literal["low", "medium", "high", "critical", "info", "unknown"] | None = None
+    confidence: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    confidence_level: Literal["weak", "moderate", "strong", "low", "medium", "high"] | None = None
+    ml_probability: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
+    entropy: float | None = Field(default=None, ge=0, le=64, allow_inf_nan=False)
+
+
 class FindingDTO(ValueModel):
     path: RelativePath = Field(repr=False)
     span: SpanDTO
-    secret_type: Literal["password", "api_token", "private_key", "other_secret"]
+    secret_type: (
+        Literal["credential", "password", "api_token", "private_key", "other_secret"] | None
+    )
     decision_source: Literal["model", "rule", "hybrid", "external_scanner"]
     decision: Literal["secret", "needs_review"]
     score: Probability | None
@@ -67,6 +83,7 @@ class FindingDTO(ValueModel):
     validity_status: Literal["not_checked"]
     rule_id: Identifier | None = None
     rule_version: Identifier | None = None
+    native: NativeEvidenceDTO | None = None
 
 
 class ModelIdentityDTO(ValueModel):
@@ -119,8 +136,23 @@ class ProcessResponseDTO(ValueModel):
 
 
 class ErrorDTO(ValueModel):
-    code: Literal["invalid_request", "request_too_large", "scan_unavailable", "internal_error"]
-    message: Literal["Request rejected", "Scan unavailable", "Internal error"]
+    code: Literal[
+        "invalid_request",
+        "request_too_large",
+        "scan_unavailable",
+        "internal_error",
+        "scan_overloaded",
+        "scan_timeout",
+        "request_timeout",
+    ]
+    message: Literal[
+        "Request rejected",
+        "Scan unavailable",
+        "Internal error",
+        "Scan overloaded",
+        "Scan timed out",
+        "Request timed out",
+    ]
 
 
 class InvalidRequestError(ValueError):
@@ -138,5 +170,4 @@ def parse_process_request(body: bytes) -> ScanRequest:
     try:
         return ProcessRequestDTO.model_validate_json(body).to_domain()
     except ValidationError:
-        # Never serialize errors(), loc, input, ctx, or str(exc). Even keys can be secrets.
         raise InvalidRequestError from None

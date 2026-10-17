@@ -1,5 +1,3 @@
-"""1-based Unicode code points, LF line breaks, half-open spans in original text."""
-
 from pydantic import SecretStr
 
 from secret_scanner.domain.models import Span
