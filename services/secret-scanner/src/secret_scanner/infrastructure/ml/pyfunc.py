@@ -13,7 +13,7 @@ from secret_scanner.infrastructure.ml.bundles import load
 from secret_scanner.presentation.http.dto import parse_process_request
 
 
-class B0PythonModel(mlflow.pyfunc.PythonModel):  # type: ignore[name-defined,misc]
+class B0PythonModel(mlflow.pyfunc.PythonModel):
     def load_context(self, context: Any) -> None:
         directory = Path(context.artifacts["bundle"])
         import json

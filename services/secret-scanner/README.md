@@ -17,7 +17,7 @@ uv sync --project services/secret-scanner --frozen --extra http --extra registry
 uv run --project services/secret-scanner --no-sync secret-scanner --help
 uv run --project services/secret-scanner --no-sync ruff check services/secret-scanner
 cd services/secret-scanner
-uv run --no-sync mypy
+uv run --no-sync ty check
 uv run --no-sync pytest -q
 ```
 

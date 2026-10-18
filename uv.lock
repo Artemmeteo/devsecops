@@ -93,10 +93,10 @@ provides-extras = ["client", "http", "registry", "data", "b0", "hybrid", "traini
 [package.metadata.requires-dev]
 dev = [
     { name = "httpx", specifier = ">=0.28,<1" },
-    { name = "mypy", specifier = ">=1.15,<2" },
     { name = "pytest", specifier = ">=8.4,<10" },
     { name = "pytest-asyncio", specifier = ">=1.2,<2" },
     { name = "ruff", specifier = ">=0.15,<0.16" },
+    { name = "ty", specifier = "==0.0.89" },
 ]
 
 [[package]]

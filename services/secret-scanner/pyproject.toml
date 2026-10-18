@@ -25,7 +25,7 @@ evaluation = ["matplotlib>=3.8", "pandas>=2.0", "numpy>=1.26", "scikit-learn>=1.
 # Native scanners have isolated pinned environments in scanners/.
 
 [dependency-groups]
-dev = ["pytest>=8.4,<10", "pytest-asyncio>=1.2,<2", "httpx>=0.28,<1", "ruff>=0.15,<0.16", "mypy>=1.15,<2"]
+dev = ["pytest>=8.4,<10", "pytest-asyncio>=1.2,<2", "httpx>=0.28,<1", "ruff>=0.15,<0.16", "ty==0.0.89"]
 
 [tool.hatch.build]
 exclude = ["/.local", "/.venv", "/dist", "/build", "/.env", "/.env.*"]
@@ -45,15 +45,20 @@ extend = "../../pyproject.toml"
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "ANN"]
 
-[tool.mypy]
-python_version = "3.12"
-strict = true
-files = ["src"]
+[tool.ty.environment]
+python-platform = "linux"
 
-[[tool.mypy.overrides]]
-module = ["mlflow.*", "catboost.*", "sklearn.*", "matplotlib.*", "pandas.*", "numpy.*"]
-ignore_missing_imports = true
+[tool.ty.src]
+include = ["src"]
 
-[[tool.mypy.overrides]]
-module = ["torch.*", "transformers.*"]
-follow_imports = "skip"
+[tool.ty.analysis]
+allowed-unresolved-imports = [
+    "catboost.**",
+    "matplotlib.**",
+    "numpy.**",
+    "pandas.**",
+    "safetensors.**",
+    "sklearn.**",
+    "torch.**",
+    "transformers.**",
+]

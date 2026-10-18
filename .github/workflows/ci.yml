@@ -70,3 +70,74 @@ jobs:
           tags: agenticsec:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  scanner:
+    name: Secret scanner checks
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: services/secret-scanner
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+
+      - name: Install locked dependencies
+        run: uv sync --frozen --extra http --extra registry
+
+      - name: Type check
+        run: uv run --no-sync ty check
+
+      - name: Test
+        run: uv run --no-sync pytest -q
+
+  scanner-image:
+    name: Build scanner image (${{ matrix.variant }})
+    needs: scanner
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: native
+            extras: --extra client
+          - variant: custom
+            extras: --extra registry --extra b0
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v5
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build without publishing
+        uses: docker/build-push-action@v7
+        with:
+          context: services/secret-scanner
+          build-args: BACKEND_EXTRAS=${{ matrix.extras }}
+          load: true
+          push: false
+          tags: secret-scanner:${{ matrix.variant }}
+          cache-from: type=gha,scope=scanner-${{ matrix.variant }}
+          cache-to: type=gha,mode=max,scope=scanner-${{ matrix.variant }}
+
+      - name: Check installed packages
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: |
+          docker run --rm -e VARIANT --entrypoint python "secret-scanner:$VARIANT" -c '
+          import importlib.metadata as metadata
+          import os
+          import secret_scanner.presentation.http.app
+          installed = {d.metadata["Name"].lower() for d in metadata.distributions()}
+          ml = installed & {"mlflow", "catboost", "torch", "transformers"}
+          expected = {"mlflow", "catboost"} if os.environ["VARIANT"] == "custom" else set()
+          assert ml == expected, f"unexpected ML packages: {sorted(ml)}"
+          print(f"{os.environ["VARIANT"]}: app imports, ML packages: {sorted(ml)}")
+          '

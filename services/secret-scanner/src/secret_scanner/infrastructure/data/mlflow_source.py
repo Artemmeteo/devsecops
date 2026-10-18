@@ -51,4 +51,4 @@ class SnapshotSource(DatasetSource):
         return cls(source_dict["uri"], source_dict["digest"], source_dict["tracking_uri"])
 
 
-register_dataset_source(SnapshotSource)  # type: ignore[arg-type]  # upstream expects a class
+register_dataset_source(SnapshotSource)  # ty: ignore[invalid-argument-type]

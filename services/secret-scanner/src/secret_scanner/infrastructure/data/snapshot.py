@@ -145,6 +145,7 @@ def fetch_snapshot(uri: str, expected: str, cache: Path, tracking_uri: str) -> P
 def log_inputs(records: list[CanonicalSample], snapshot_uri: str, digest: str) -> None:
     import mlflow
     import pandas as pd
+    from mlflow.data.pandas_dataset import from_pandas
 
     from secret_scanner.infrastructure.data.mlflow_source import SnapshotSource
 
@@ -155,7 +156,7 @@ def log_inputs(records: list[CanonicalSample], snapshot_uri: str, digest: str) -
     ]:
         rows = [{"sample_id": r.sample_id, "split": r.split} for r in records if r.split == split]
         # Metadata/reference only. Raw snapshot is a separately uploaded controlled artifact.
-        data = mlflow.data.from_pandas(  # type: ignore[attr-defined]
+        data = from_pandas(
             pd.DataFrame(rows),
             source=SnapshotSource(snapshot_uri, digest, mlflow.get_tracking_uri()),
             name="agenticsec-secret-detection-" + split,
