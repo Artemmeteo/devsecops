@@ -184,7 +184,7 @@ def fixed_candidates(
         try:
             source = SourceFile(path=path, content=SecretStr(files[path]))
             candidates = extractor.extract(source)
-        except (ValueError, OverflowError):
+        except ValueError, OverflowError:
             stats["excluded_file_limits_or_encoding"] += 1
             continue
         stats["scanned_files"] += 1

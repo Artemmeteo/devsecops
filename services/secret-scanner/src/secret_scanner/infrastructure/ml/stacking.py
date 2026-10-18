@@ -56,7 +56,7 @@ class MLPHead:
         return 1 / (1 + np.exp(-z))
 
     @classmethod
-    def fit(cls, x: Any, y: Any, config: StackConfig) -> "MLPHead":
+    def fit(cls, x: Any, y: Any, config: StackConfig) -> MLPHead:
         import numpy as np
         import torch
 

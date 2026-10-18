@@ -24,7 +24,7 @@ class ProcessRequestDTO(ValueModel):
     files: tuple[SourceFileDTO, ...] = Field(min_length=1, max_length=MAX_FILES, repr=False)
 
     @model_validator(mode="after")
-    def validate_limits(self) -> "ProcessRequestDTO":
+    def validate_limits(self) -> ProcessRequestDTO:
         self.to_domain()
         return self
 
@@ -126,12 +126,12 @@ class ProcessResponseDTO(ValueModel):
     backend: BackendIdentityDTO
 
     @model_validator(mode="after")
-    def validate_semantics(self) -> "ProcessResponseDTO":
+    def validate_semantics(self) -> ProcessResponseDTO:
         ScanResult.model_validate(self.model_dump())
         return self
 
     @classmethod
-    def from_domain(cls, result: ScanResult) -> "ProcessResponseDTO":
+    def from_domain(cls, result: ScanResult) -> ProcessResponseDTO:
         return cls.model_validate(result.model_dump(mode="json"))
 
 

@@ -40,7 +40,7 @@ def ensure_scope(
                 continue
             try:
                 extractor.extract(SourceFile(path=name, content=SecretStr(files[name])))
-            except (ValueError, OverflowError):
+            except ValueError, OverflowError:
                 continue
             eligible.append(name)
             if len(eligible) == 64:
@@ -103,7 +103,7 @@ def ensure_test_subset(
             continue
         try:
             extractor.extract(SourceFile(path=name, content=SecretStr(files[name])))
-        except (ValueError, OverflowError):
+        except ValueError, OverflowError:
             continue
         profile.append(name)
         if len(profile) >= max(1, math.ceil(64 * fraction)):

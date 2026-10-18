@@ -71,7 +71,7 @@ def source_details(
             text[max(0, start - 128) : min(len(text), end + 128)][:2048],
             "available",
         )
-    except (ValueError, IndexError):
+    except ValueError, IndexError:
         return None, "", "", "invalid_span"
 
 

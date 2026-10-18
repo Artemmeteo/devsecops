@@ -3,7 +3,7 @@ ARG BETTERLEAKS_REV=81aff7a638638aae3a659845d089043e1d8fe9ac
 RUN git init /source && cd /source && git remote add origin https://github.com/betterleaks/betterleaks.git && git fetch --depth 1 origin ${BETTERLEAKS_REV} && git checkout FETCH_HEAD
 WORKDIR /source
 RUN go build -p 2 -ldflags '-X github.com/betterleaks/betterleaks/version.Version=1.9.0' -o /betterleaks .
-FROM python:3.12.13-slim-bookworm
+FROM python:3.14-slim-bookworm
 WORKDIR /app
 RUN pip install --no-cache-dir fastapi==0.135.3 uvicorn==0.42.0 pydantic==2.14.1 pydantic-settings==2.16.0
 COPY --from=build /betterleaks /usr/local/bin/betterleaks

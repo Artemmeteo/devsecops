@@ -70,7 +70,7 @@ def main() -> None:
             counts[split]["multiline_candidates"] += sum(
                 c.span.start.line != c.span.end.line for c in candidates
             )
-        except (ValueError, OverflowError):
+        except ValueError, OverflowError:
             counts[split]["files_exceeding_limits_or_binary"] += 1
     result = {
         "snapshot_sha256": ref["digest"],

@@ -36,7 +36,7 @@ def validate_result(request: ScanRequest, result: ScanResult) -> ScanResult:
                 raise ScanUnavailableError
             if finding.native is not None and finding.native.backend != result.backend.name:
                 raise ScanUnavailableError
-    except (KeyError, ValueError):
+    except KeyError, ValueError:
         raise ScanUnavailableError from None
     return result
 

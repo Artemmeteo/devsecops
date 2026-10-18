@@ -11,6 +11,6 @@ class StructuralBypass:
             from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
             load_pem_private_key(candidate.raw_value.get_secret_value().encode(), password=None)
-        except (ValueError, TypeError, ImportError):
+        except ValueError, TypeError, ImportError:
             return None
         return ("pem-private-key-der", SecretType.credential)

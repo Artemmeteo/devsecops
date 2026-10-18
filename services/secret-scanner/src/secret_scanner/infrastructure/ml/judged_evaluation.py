@@ -108,7 +108,7 @@ def evaluate_judged(
                 coverage[result.coverage.files[0].status] += 1
                 findings.extend(result.findings)
                 totals["scored_overlap_candidates"] += len(selected)
-            except (ValueError, OverflowError):
+            except ValueError, OverflowError:
                 # Inference errors must not masquerade as successful quality metrics.
                 if candidates:
                     raise

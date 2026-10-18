@@ -59,7 +59,7 @@ class Settings(BaseSettings):
         return values
 
     @model_validator(mode="after")
-    def selected_backend(self) -> "Settings":
+    def selected_backend(self) -> Settings:
         if self.backend == "custom":
             validate_tracking_uri(self.mlflow_tracking_uri)
             from pydantic import TypeAdapter
@@ -102,7 +102,7 @@ def resolve_device(
     raise ValueError("requested_device_unavailable")
 
 
-def external_backend(settings: Settings) -> "HttpScannerBackend":
+def external_backend(settings: Settings) -> HttpScannerBackend:
     from secret_scanner.infrastructure.scanners.http import HttpScannerBackend
 
     if settings.backend == "custom":

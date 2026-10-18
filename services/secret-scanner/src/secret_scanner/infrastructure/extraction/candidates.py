@@ -144,7 +144,7 @@ class TextCandidateExtractor:
                         quoted = re.fullmatch(r"""[rubfRUBF]*("{3}|'{3}|"|')([\s\S]*)\1""", segment)
                         if quoted and quoted.group(2):
                             spans[start + quoted.start(2), start + quoted.end(2)] = ("", "syntax")
-            except (SyntaxError, ValueError, RecursionError):
+            except SyntaxError, ValueError, RecursionError:
                 pass
         if len(spans) > self.max_candidates:
             raise OverflowError("candidate_limit")

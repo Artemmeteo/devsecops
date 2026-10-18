@@ -33,7 +33,7 @@ class SnapshotSource(DatasetSource):
         return isinstance(raw_source, dict) and raw_source.get("type") == "agenticsec_snapshot_v2"
 
     @classmethod
-    def _resolve(cls, raw_source: object) -> "SnapshotSource":
+    def _resolve(cls, raw_source: object) -> SnapshotSource:
         if not isinstance(raw_source, dict):
             raise TypeError("invalid_snapshot_reference")
         return cls.from_dict(raw_source)
@@ -47,7 +47,7 @@ class SnapshotSource(DatasetSource):
         }
 
     @classmethod
-    def from_dict(cls, source_dict: dict[str, Any]) -> "SnapshotSource":
+    def from_dict(cls, source_dict: dict[str, Any]) -> SnapshotSource:
         return cls(source_dict["uri"], source_dict["digest"], source_dict["tracking_uri"])
 
 

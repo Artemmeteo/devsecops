@@ -7,7 +7,7 @@ name = "agenticsec-secret-scanner"
 version = "0.4.0"
 description = "Secret detection inference API, clients and reproducible training"
 readme = "README.md"
-requires-python = ">=3.12,<3.14"
+requires-python = ">=3.14,<3.15"
 dependencies = ["pydantic>=2.11,<3", "pydantic-settings>=2.11,<3"]
 
 [project.scripts]
