@@ -78,3 +78,26 @@ tasks:
     desc: Остановить MLflow, сохранив оба volumes
     cmds:
       - docker compose --env-file infra/mlflow/.env -f infra/mlflow/compose.yml down
+
+  scanner:up:custom:
+    desc: Start the scanner API with the MLflow champion model
+    cmds:
+      - docker compose -f services/secret-scanner/compose.yml -f services/secret-scanner/compose.custom.yml up --build --detach --wait
+
+  scanner:up:native:
+    desc: Start the scanner API with a native scanner (SCANNER=credsweeper or betterleaks)
+    vars:
+      SCANNER: '{{.SCANNER | default "credsweeper"}}'
+      SCANNER_PORT: '{{if eq .SCANNER "betterleaks"}}8012{{else}}8011{{end}}'
+    env:
+      SECRET_SCANNER_BACKEND: '{{.SCANNER}}'
+      SECRET_SCANNER_SCANNER_SERVICE_URL: 'http://host.docker.internal:{{.SCANNER_PORT}}'
+    cmds:
+      - docker compose -f services/secret-scanner/scanners/compose.yml --profile {{.SCANNER}} up --build --detach --wait
+      - docker compose -f services/secret-scanner/compose.yml -f services/secret-scanner/compose.native.yml up --build --detach --wait
+
+  scanner:down:
+    desc: Stop the scanner API and native scanners
+    cmds:
+      - docker compose -p agenticsec-secret-scanner down
+      - docker compose -p agenticsec-native-scanners down

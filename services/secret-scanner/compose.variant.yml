@@ -1,8 +1,0 @@
-services:
-  api:
-    build:
-      args:
-        BACKEND_EXTRAS: ${SECRET_SCANNER_BUILD_EXTRAS:---extra registry --extra b0}
-    environment:
-      SECRET_SCANNER_BACKEND: custom
-      SECRET_SCANNER_MLFLOW_TRACKING_URI: http://host.docker.internal:5001

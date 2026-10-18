@@ -1,0 +1,9 @@
+services:
+  api:
+    build:
+      args:
+        BACKEND_EXTRAS: "--extra client"
+    environment:
+      SECRET_SCANNER_BACKEND: ${SECRET_SCANNER_BACKEND:-credsweeper}
+      SECRET_SCANNER_SCANNER_SERVICE_URL: ${SECRET_SCANNER_SCANNER_SERVICE_URL:-http://host.docker.internal:8011}
+      SECRET_SCANNER_SCANNER_SERVICE_TIMEOUT: ${SECRET_SCANNER_SCANNER_SERVICE_TIMEOUT:-100}

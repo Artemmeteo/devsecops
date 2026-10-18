@@ -3,7 +3,7 @@ FROM ghcr.io/astral-sh/uv:0.11.23 AS uv
 FROM python:3.12.13-slim-bookworm@sha256:4766d8b510c428e595d74b9cc5bbb2fae8e26316fffb4adc89908d79aacd58a2
 COPY --from=uv /uv /bin/uv
 WORKDIR /app
-ARG BACKEND_EXTRAS="--extra registry --extra b0"
+ARG BACKEND_EXTRAS=""
 ENV PATH="/app/.venv/bin:$PATH" PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 UV_LINK_MODE=copy SECRET_SCANNER_DEVICE=cpu SECRET_SCANNER_IN_CONTAINER=true HOME=/tmp HF_HOME=/tmp/huggingface HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1 OMP_NUM_THREADS=2 OPENBLAS_NUM_THREADS=2 MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR=false
 COPY pyproject.toml uv.lock README.md ./
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --extra http ${BACKEND_EXTRAS} --no-install-project
