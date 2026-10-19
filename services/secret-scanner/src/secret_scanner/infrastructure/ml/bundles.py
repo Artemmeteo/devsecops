@@ -322,18 +322,12 @@ def verify(directory: Path) -> BundleManifest:
     }:
         raise ValueError("extractor_config_mismatch")
     labels = json.loads((directory / "labels.json").read_text())
-    if manifest.variant == "B0":
-        if labels.get("task") != "binary" or labels.get("version") not in {
-            "labels-2.1",
-            "labels-3.1",
-        }:
-            raise ValueError("label_config_mismatch")
-        if (
-            labels["version"] == "labels-2.1"
-            and not (directory / "binary-migration.json").is_file()
-        ):
-            raise ValueError("legacy_binary_migration_required")
-    elif labels != {"schema": "binary-credential-v1", "non_secret": 0, "credential": 1}:
+    expected_labels = (
+        {"version": "labels-3.1", "task": "binary", "unknown_positive_type": True}
+        if manifest.variant == "B0"
+        else {"schema": "binary-credential-v1", "non_secret": 0, "credential": 1}
+    )
+    if labels != expected_labels:
         raise ValueError("label_config_mismatch")
     if sha(directory / "dependencies.lock") != manifest.provenance.dependency_lock_sha256:
         raise ValueError("bundle_lock_mismatch")

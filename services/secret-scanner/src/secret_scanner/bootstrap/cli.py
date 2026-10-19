@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import TypedDict
 
 from secret_scanner.infrastructure.data.importers import import_creddata
 from secret_scanner.infrastructure.data.snapshot import (
@@ -24,7 +24,6 @@ from secret_scanner.infrastructure.ml.experiments import (
     B0Config,
     B0TrainResult,
     EdaResult,
-    FileEvaluation,
     eda,
     start_tracking,
     train,
@@ -38,15 +37,6 @@ class SplitCheck(TypedDict):
     digest: str
 
 
-class DatasetEvaluation(TypedDict):
-    fixed: dict[str, float]
-    end_to_end: FileEvaluation
-    candidate_stats: dict[str, int]
-    split: str
-    test_evaluated: bool
-    run_id: NotRequired[str]
-
-
 def parser() -> argparse.ArgumentParser:
     result = argparse.ArgumentParser(prog="secret-scanner")
     result.add_argument("--tracking-uri", default="http://127.0.0.1:5001")
@@ -55,16 +45,12 @@ def parser() -> argparse.ArgumentParser:
     prepare.add_argument("--creddata", type=Path, required=True)
     prepare.add_argument("--output", type=Path, required=True)
     prepare.add_argument("--seed", type=int, default=20261016)
-    for name in ("eda", "train", "evaluate", "split"):
+    for name in ("eda", "train", "split"):
         command = commands.add_parser(name)
         command.add_argument("--snapshot-uri", required=True)
         command.add_argument("--digest", required=True)
         command.add_argument("--cache", type=Path, default=Path(".local/cache"))
         command.add_argument("--output", type=Path, required=True)
-        if name == "evaluate":
-            command.add_argument("--bundle", type=Path, required=True)
-            command.add_argument("--split", choices=("validation", "test"), default="validation")
-            command.add_argument("--disable-bypass", action="store_true")
         if name == "train":
             command.add_argument("--iterations", type=int, default=250)
             command.add_argument("--depth", type=int, default=6)
@@ -75,7 +61,7 @@ def parser() -> argparse.ArgumentParser:
 
 def execute(
     args: argparse.Namespace,
-) -> DatasetReference | EdaResult | B0TrainResult | SplitCheck | DatasetEvaluation:
+) -> DatasetReference | EdaResult | B0TrainResult | SplitCheck:
     if args.command == "prepare":
         revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"],  # noqa: S607
@@ -179,59 +165,15 @@ def execute(
             ),
         )
     records, files = read_snapshot(snapshot, args.digest)
-    if args.command == "split":
-        existing = json.loads((snapshot / "split.json").read_text())
-        rebuilt, audit = split_records(records, files, existing["seed"])
-        if audit != existing or [(r.sample_id, r.split, r.dedup_group) for r in records] != [
-            (r.sample_id, r.split, r.dedup_group) for r in rebuilt
-        ]:
-            raise ValueError("split_reproduction_failed")
-        args.output.mkdir(parents=True, exist_ok=True)
-        (args.output / "split.json").write_text(json.dumps(audit, indent=2))
-        return {"split_reproduced": True, "group_leakage": 0, "digest": args.digest}
-    from secret_scanner.infrastructure.extraction.features import HandcraftedFeatures
-    from secret_scanner.infrastructure.ml.b0 import B0Scorer, load_bundle
-    from secret_scanner.infrastructure.ml.evaluation import FULL_SCAN_PROTOCOL, candidate_metrics
-    from secret_scanner.infrastructure.ml.experiments import evaluate_files, fixed_candidates
-
-    scorer, manifest = load_bundle(args.bundle)
-    if not isinstance(scorer, B0Scorer):
-        raise TypeError("b0_bundle_required")
-    if args.digest not in manifest.provenance.dataset_fingerprints:
-        raise ValueError("evaluation_snapshot_mismatch")
-    import mlflow
-
-    start_tracking(args.tracking_uri)
-    with mlflow.start_run(run_name="evaluate-fullscan-B0-" + args.split) as run:
-        mlflow.set_tags({"run_kind": "evaluation", "variant": "B0", "stage": "02"})
-        datasets = log_inputs(records, args.snapshot_uri, args.digest)
-        mlflow.log_params(
-            {
-                "test_evaluated": args.split == "test",
-                "split": args.split,
-                "snapshot_sha256": args.digest,
-                "model_training_run": manifest.provenance.training_run_id,
-                "bypass_enabled": not args.disable_bypass,
-            }
-        )
-        candidates, labels, stats = fixed_candidates(records, files, args.split)
-        scores = scorer.probabilities(HandcraftedFeatures().extract(candidates))
-        result: DatasetEvaluation = {
-            "fixed": candidate_metrics(labels, scores, scorer.thresholds.secret_min),
-            "end_to_end": evaluate_files(
-                records, files, args.split, scorer, bypass_enabled=not args.disable_bypass
-            ),
-            "candidate_stats": stats,
-            "split": args.split,
-            "test_evaluated": args.split == "test",
-        }
-        mlflow.log_dict(dict(FULL_SCAN_PROTOCOL), "evaluation/protocol.json")
-        mlflow.log_dict(dict(result), "evaluation/results.json")
-        mlflow.log_metrics(result["fixed"], dataset=datasets[args.split])
-        result["run_id"] = run.info.run_id
+    existing = json.loads((snapshot / "split.json").read_text())
+    rebuilt, audit = split_records(records, files, existing["seed"])
+    if audit != existing or [(r.sample_id, r.split, r.dedup_group) for r in records] != [
+        (r.sample_id, r.split, r.dedup_group) for r in rebuilt
+    ]:
+        raise ValueError("split_reproduction_failed")
     args.output.mkdir(parents=True, exist_ok=True)
-    (args.output / "results.json").write_text(json.dumps(result, indent=2))
-    return result
+    (args.output / "split.json").write_text(json.dumps(audit, indent=2))
+    return {"split_reproduced": True, "group_leakage": 0, "digest": args.digest}
 
 
 def main() -> None:

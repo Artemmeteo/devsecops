@@ -28,8 +28,8 @@ from secret_scanner.infrastructure.extraction.features import (
     HandcraftedFeatures,
     entropy,
 )
-from secret_scanner.infrastructure.ml.b0 import B0Scorer, build_backend, load_bundle, save_bundle
-from secret_scanner.infrastructure.ml.bundles import HybridScorer, Scorer
+from secret_scanner.infrastructure.ml.b0 import B0Scorer, build_backend, save_bundle
+from secret_scanner.infrastructure.ml.bundles import HybridScorer, Scorer, load
 from secret_scanner.infrastructure.ml.evaluation import (
     FULL_SCAN_PROTOCOL,
     PROTOCOL,
@@ -435,7 +435,7 @@ def train(
         )
         bundle = output / "bundle"
         save_bundle(bundle, scorer, run.info.run_id, digest, git_commit, project / "uv.lock")
-        restored, _ = load_bundle(bundle)
+        restored, _ = load(bundle)
         if not isinstance(restored, B0Scorer):
             raise TypeError("b0_bundle_required")
         parity = max(abs(a - b) for a, b in zip(scores, restored.probabilities(val_x), strict=True))

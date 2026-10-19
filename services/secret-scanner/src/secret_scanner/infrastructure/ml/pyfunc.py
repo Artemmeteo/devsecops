@@ -7,20 +7,14 @@ from mlflow.models.model import ModelInfo
 from pydantic import JsonValue, SecretStr
 
 from secret_scanner.application.use_cases.scan import ScanService
-from secret_scanner.infrastructure.ml.b0 import build_backend, load_bundle
+from secret_scanner.infrastructure.ml.b0 import build_backend
 from secret_scanner.infrastructure.ml.bundles import load
 from secret_scanner.presentation.http.dto import parse_process_request
 
 
 class B0PythonModel(mlflow.pyfunc.PythonModel):
     def load_context(self, context: mlflow.pyfunc.PythonModelContext) -> None:
-        directory = Path(context.artifacts["bundle"])
-        import json
-
-        metadata = json.loads((directory / "manifest.json").read_text())
-        scorer, self.manifest = (
-            load(directory) if metadata.get("variant") else load_bundle(directory)
-        )
+        scorer, self.manifest = load(Path(context.artifacts["bundle"]))
         key = os.environ.get("SECRET_SCANNER_FINGERPRINT_KEY", "")
         if len(key.encode()) < 32:
             raise ValueError("fingerprint_key_required")

@@ -21,38 +21,38 @@ pytestmark = [
 
 def test_native_roundtrip_and_config_integrity(tmp_path):
     pytest.importorskip("catboost")
-    from secret_scanner.infrastructure.ml.b0 import load_bundle
+    from secret_scanner.infrastructure.ml.bundles import load
 
     root = Path(os.environ["SECRET_SCANNER_TEST_B0_BUNDLE"])
-    scorer, manifest = load_bundle(root)
+    scorer, manifest = load(root)
     candidates = TextCandidateExtractor().extract(
         SourceFile(path="a.env", content=SecretStr('password="synthetic-only"\nTOKEN=abc'))
     )
     rows = HandcraftedFeatures().extract(candidates)
     before = scorer.score(candidates, rows)
-    restored, _ = load_bundle(root)
+    restored, _ = load(root)
     assert restored.score(candidates, rows) == before
     assert scorer.training_run_id == manifest.provenance.training_run_id
     assert scorer.bundle_sha256 is not None
     copied = tmp_path / "bundle"
     shutil.copytree(root, copied)
     (copied / "features.json").write_text("{}")
-    with pytest.raises(ValueError, match="invalid_b0_bundle"):
-        load_bundle(copied)
+    with pytest.raises(ValueError):
+        load(copied)
 
 
 def test_pyfunc_loads_once_and_safe_error(monkeypatch):
     pytest.importorskip("mlflow.pyfunc")
     import secret_scanner.infrastructure.ml.pyfunc as adapter
 
-    original = adapter.load_bundle
+    original = adapter.load
     loads = []
 
     def counted(path):
         loads.append(path)
         return original(path)
 
-    monkeypatch.setattr(adapter, "load_bundle", counted)
+    monkeypatch.setattr(adapter, "load", counted)
     monkeypatch.setenv("SECRET_SCANNER_FINGERPRINT_KEY", "synthetic-key-for-local-tests-only-00000")
     wrapper = adapter.B0PythonModel()
     wrapper.load_context(
