@@ -15,6 +15,7 @@ from secret_scanner.infrastructure.data.snapshot import (
 )
 from secret_scanner.infrastructure.ml.bundles import HybridScorer, load, save_hybrid
 from secret_scanner.infrastructure.ml.context import CODEBERT, CODET5, ContextPolicy
+from secret_scanner.infrastructure.ml.embeddings import fetch_embeddings
 from secret_scanner.infrastructure.ml.evaluation import PROTOCOL, candidate_metrics
 from secret_scanner.infrastructure.ml.experiments import (
     fixed_candidates,
@@ -74,9 +75,10 @@ def train_hybrid(
     config = StackConfig()
     out = root / variant
     out.mkdir(parents=True, exist_ok=False)
-    with np.load(root / (variant + "-train.npz"), allow_pickle=False) as values:
+    embeddings, paths = fetch_embeddings(root, variant, tracking)
+    with np.load(paths["train"], allow_pickle=False) as values:
         train = {k: values[k] for k in values.files}
-    with np.load(root / (variant + "-validation.npz"), allow_pickle=False) as values:
+    with np.load(paths["validation"], allow_pickle=False) as values:
         val = {k: values[k] for k in values.files}
     for data in (train, val):
         if str(data["digest"]) != ref["digest"]:
@@ -109,6 +111,7 @@ def train_hybrid(
                 "stage": "03",
                 "run_kind": "training",
                 "method": "masked-context group-oof stacking",
+                "embeddings_run_id": embeddings["run_id"],
             }
         )
         mlflow.log_params(
@@ -116,6 +119,9 @@ def train_hybrid(
                 **config.model_dump(),
                 "snapshot_sha256": ref["digest"],
                 "snapshot_uri": ref["snapshot_uri"],
+                "embeddings_uri": embeddings["embeddings_uri"],
+                "embeddings_train_sha256": embeddings["sha256"]["train"],
+                "embeddings_validation_sha256": embeddings["sha256"]["validation"],
                 "dataset": "CredData",
                 "class_order": "non_secret=0,credential=1",
                 "encoder": str(train["model"]),

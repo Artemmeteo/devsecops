@@ -15,16 +15,19 @@ from secret_scanner.infrastructure.ml.context import (
     ContextPolicy,
     FrozenContextEncoder,
 )
-from secret_scanner.infrastructure.ml.experiments import fixed_candidates
+from secret_scanner.infrastructure.ml.embeddings import log_embeddings
+from secret_scanner.infrastructure.ml.experiments import fixed_candidates, start_tracking
 from secret_scanner.infrastructure.registry.mlflow import use_artifact_proxy
 
 os.umask(0o077)
 parser = argparse.ArgumentParser()
 parser.add_argument("--root", type=Path, required=True)
 parser.add_argument("--tracking-uri", default="http://127.0.0.1:5001")
+parser.add_argument("--threads", type=int, default=2)
 options = parser.parse_args()
 root = options.root
 use_artifact_proxy()
+start_tracking(options.tracking_uri)
 ref, snapshot = experiment_snapshot(root, options.tracking_uri)
 records, files = read_snapshot(snapshot, ref["digest"])
 if {r.source for r in records} != {"creddata"}:
@@ -47,6 +50,7 @@ for variant, model in [("E0", CODEBERT), ("E1", CODET5)]:
             device=device,
             cache=root / (variant + "-embeddings.sqlite"),
             snapshot=ref["digest"],
+            threads=options.threads,
         )
         import torch
 
@@ -62,6 +66,7 @@ for variant, model in [("E0", CODEBERT), ("E1", CODET5)]:
             device=device,
             cache=root / (variant + "-embeddings.sqlite"),
             snapshot=ref["digest"],
+            threads=options.threads,
         )
     for split in ["train", "validation"]:
         out = root / (variant + "-" + split + ".npz")
@@ -103,3 +108,4 @@ for variant, model in [("E0", CODEBERT), ("E1", CODET5)]:
     import gc
 
     gc.collect()
+    print(json.dumps(log_embeddings(root, variant, ref, records)), flush=True)

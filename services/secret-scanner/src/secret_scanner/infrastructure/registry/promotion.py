@@ -99,6 +99,7 @@ def register(
     client = MlflowClient(tracking_uri=validate_tracking_uri(tracking), registry_uri=tracking)
     run_id = manifest.provenance.training_run_id
     model_id = logged_model_id(tracking, run_id, sha(bundle / "manifest.json"))
+    params = client.get_run(run_id).data.params
     try:
         client.get_registered_model(name)
     except Exception:  # noqa: BLE001
@@ -121,12 +122,11 @@ def register(
             "validation_run_id": validation_run,
             "manifest_sha256": sha(bundle / "manifest.json"),
             "code_commit": manifest.provenance.git_commit,
-            "dataset_version": dataset_version(
-                client.get_run(run_id).data.params["snapshot_uri"], tracking
-            ),
+            "dataset_version": dataset_version(params["snapshot_uri"], tracking),
             "snapshot_sha256": manifest.provenance.dataset_fingerprints[0],
             "training_run_id": run_id,
             "dependency_lock_sha256": manifest.provenance.dependency_lock_sha256,
+            **({"embeddings_uri": params["embeddings_uri"]} if "embeddings_uri" in params else {}),
         },
         description=f"{manifest.variant}; actual training run {run_id}; binary "
         "non_secret=0, credential=1; native complete bundle. "

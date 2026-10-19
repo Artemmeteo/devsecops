@@ -88,11 +88,12 @@ class FrozenContextEncoder:
         batch_size: int = 32,
         cache: Path | None = None,
         snapshot: str = "inference",
+        threads: int = 2,
     ) -> None:
         import torch
         from transformers import AutoTokenizer, RobertaModel, T5Config, T5EncoderModel
 
-        torch.set_num_threads(2)
+        torch.set_num_threads(threads)
         self.torch = torch
         self.model_id = model
         self.policy = policy
