@@ -3,6 +3,7 @@ from pathlib import Path
 
 import mlflow.pyfunc
 import pandas as pd
+from mlflow.models.model import ModelInfo
 from pydantic import JsonValue, SecretStr
 
 from secret_scanner.application.use_cases.scan import ScanService
@@ -45,10 +46,9 @@ class B0PythonModel(mlflow.pyfunc.PythonModel):
             raise ValueError("invalid_prediction_request") from None
 
 
-def save_pyfunc(bundle: Path, output: Path, project: Path) -> None:
+def log_pyfunc(bundle: Path, project: Path) -> ModelInfo:
     import importlib.metadata
 
-    import mlflow
     from mlflow.models import ModelSignature
     from mlflow.types import ColSpec, Schema
 
@@ -57,9 +57,9 @@ def save_pyfunc(bundle: Path, output: Path, project: Path) -> None:
     manifest = BundleManifest.model_validate_json((bundle / "manifest.json").read_bytes())
     requirements = {d.name: d.version for d in manifest.dependencies}
     requirements["pydantic-settings"] = importlib.metadata.version("pydantic-settings")
-    mlflow.pyfunc.save_model(
-        path=str(output),
-        python_model=B0PythonModel(),
+    return mlflow.pyfunc.log_model(
+        name=f"secret-detector-{manifest.variant}".lower(),
+        python_model=str(Path(__file__).with_name("pyfunc_model.py")),
         artifacts={"bundle": str(bundle)},
         signature=ModelSignature(inputs=Schema([ColSpec("string", "request_json")])),
         pip_requirements=[f"{n}=={v}" for n, v in requirements.items()],

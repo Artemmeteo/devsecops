@@ -7,13 +7,14 @@ from pydantic import Field, SecretStr, TypeAdapter
 
 from secret_scanner.domain.base import Identifier, ValueModel
 from secret_scanner.domain.models import ScanRequest, SourceFile
-from secret_scanner.infrastructure.data.snapshot import sha
+from secret_scanner.infrastructure.data.snapshot import dataset_version, sha
 from secret_scanner.infrastructure.ml.b0 import build_backend
 from secret_scanner.infrastructure.ml.bundles import HybridScorer, load, verify
 from secret_scanner.infrastructure.ml.evaluation import PROTOCOL
 from secret_scanner.infrastructure.registry.mlflow import (
     MlflowModelLoader,
     MlflowModelRegistry,
+    logged_model_id,
     validate_tracking_uri,
 )
 
@@ -97,16 +98,7 @@ def register(
     smoke(bundle)
     client = MlflowClient(tracking_uri=validate_tracking_uri(tracking), registry_uri=tracking)
     run_id = manifest.provenance.training_run_id
-    migrated = (bundle / "binary-migration.json").is_file()
-    artifact = "bundle-binary-v3" if migrated else "bundle"
-    existing = client.list_artifacts(run_id, artifact)
-    if existing:
-        with tempfile.TemporaryDirectory() as temp:
-            remote = Path(client.download_artifacts(run_id, artifact + "/manifest.json", temp))
-            if sha(remote) != sha(bundle / "manifest.json"):
-                raise ValueError("immutable_model_artifact_conflict")
-    else:
-        client.log_artifacts(run_id, str(bundle), artifact)
+    model_id = logged_model_id(tracking, run_id, sha(bundle / "manifest.json"))
     try:
         client.get_registered_model(name)
     except Exception:  # noqa: BLE001
@@ -120,21 +112,26 @@ def register(
         raise ValueError("duplicate_training_version")
     version = client.create_model_version(
         name,
-        source=f"runs:/{run_id}/{artifact}",
+        source=f"models:/{model_id}",
         run_id=run_id,
+        model_id=model_id,
         tags={
             "variant": manifest.variant,
             "label_schema": "binary-credential-v1",
             "validation_run_id": validation_run,
             "manifest_sha256": sha(bundle / "manifest.json"),
+            "code_commit": manifest.provenance.git_commit,
+            "dataset_version": dataset_version(
+                client.get_run(run_id).data.params["snapshot_uri"], tracking
+            ),
             "snapshot_sha256": manifest.provenance.dataset_fingerprints[0],
+            "training_run_id": run_id,
+            "dependency_lock_sha256": manifest.provenance.dependency_lock_sha256,
         },
         description=f"{manifest.variant}; actual training run {run_id}; binary "
         "non_secret=0, credential=1; native complete bundle. "
         + (
-            "Reused stage-2 binary weights; label-only migration, no retraining."
-            if migrated
-            else "Binary CatBoost training."
+            "Binary CatBoost training."
             if manifest.variant == "B0"
             else "Frozen encoder; grouped OOF CatBoost fusion."
         ),
@@ -213,8 +210,10 @@ def promote(
 
     mlflow.set_tracking_uri(tracking)
     mlflow.set_experiment("AgenticSec / Secret Detection")
-    with mlflow.start_run(run_name="model-promotion-" + version) as run:
-        mlflow.set_tags({"run_kind": "promotion", "family": name, "target_version": version})
+    with mlflow.start_run(run_name="promote-v" + version) as run:
+        mlflow.set_tags(
+            {"run_kind": "promotion", "stage": "03", "family": name, "target_version": version}
+        )
         mlflow.log_dict(dict(audit), "promotion/audit.json")
         if client.get_registered_model(name).aliases.get("champion") != current:
             raise ValueError("concurrent_promotion")

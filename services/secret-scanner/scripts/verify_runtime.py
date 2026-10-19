@@ -29,8 +29,8 @@ def main() -> None:
     run = registry.create_run(
         registry.get_experiment_by_name("AgenticSec / Secret Detection").experiment_id,
         tags={
-            "mlflow.runName": "runtime-alias-verification",
-            "run_kind": "deployment_verification",
+            "mlflow.runName": "verify-runtime",
+            "run_kind": "verification",
         },
     )
     registry.log_param(run.info.run_id, "previous_champion", original)

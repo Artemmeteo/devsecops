@@ -16,7 +16,7 @@ from secret_scanner.domain.base import ValueModel
 from secret_scanner.domain.bundle import ClassMapping, Thresholds
 from secret_scanner.domain.dataset import CanonicalSample
 from secret_scanner.domain.models import Candidate, Finding, ScanRequest, SecretType, SourceFile
-from secret_scanner.infrastructure.data.snapshot import log_inputs, read_snapshot
+from secret_scanner.infrastructure.data.snapshot import dataset_version, log_inputs, read_snapshot
 from secret_scanner.infrastructure.extraction.candidates import (
     EXTRACTOR_VERSION,
     RULES_VERSION,
@@ -49,9 +49,9 @@ class B0Config(ValueModel):
 
     def run_name(self) -> str:
         if self == B0Config():
-            return "dataset-b0-cpu"
+            return "train-B0"
         suffix = "-balanced" if self.class_weights == "balanced" else ""
-        return f"dataset-b0-d{self.depth}-i{self.iterations}-lr{self.learning_rate}{suffix}"
+        return f"train-B0-d{self.depth}-i{self.iterations}-lr{self.learning_rate}{suffix}"
 
 
 class ClassSupport(TypedDict):
@@ -98,7 +98,7 @@ class FileEvaluation(TypedDict):
 
 class B0TrainResult(TypedDict):
     run_id: str
-    bundle_uri: str
+    model_uri: str
     snapshot_uri: str
     snapshot_sha256: str
     threshold: float
@@ -119,6 +119,7 @@ def start_tracking(uri: str) -> None:
 
     mlflow.set_tracking_uri(validate_tracking_uri(uri))
     mlflow.set_experiment(EXPERIMENT)
+    mlflow.set_experiment_tag("mlflow.experimentKind", "custom_model_development")
 
 
 def eda(
@@ -213,7 +214,8 @@ def eda(
     import mlflow
 
     start_tracking(tracking_uri)
-    with mlflow.start_run(run_name="dataset-eda") as run:
+    with mlflow.start_run(run_name="data-eda-" + dataset_version(snapshot_uri)) as run:
+        mlflow.set_tags({"run_kind": "eda", "stage": "02"})
         log_inputs(records, snapshot_uri, digest)
         mlflow.log_params(
             {
@@ -395,7 +397,8 @@ def train(
         "verbose": False,
     }
     with mlflow.start_run(run_name=config.run_name()) as run:
-        log_inputs(records, snapshot_uri, digest)
+        mlflow.set_tags({"run_kind": "training", "variant": "B0", "stage": "02"})
+        datasets = log_inputs(records, snapshot_uri, digest)
         mlflow.log_params(
             {
                 **params,
@@ -439,9 +442,12 @@ def train(
         if parity > 1e-12:
             raise ValueError("bundle_parity_failed")
         e2e = evaluate_files(records, files, "validation", restored)
+        from secret_scanner.infrastructure.ml.pyfunc import log_pyfunc
+
+        model_info = log_pyfunc(bundle, project)
         result: B0TrainResult = {
             "run_id": run.info.run_id,
-            "bundle_uri": f"runs:/{run.info.run_id}/bundle",
+            "model_uri": model_info.model_uri,
             "snapshot_uri": snapshot_uri,
             "snapshot_sha256": digest,
             "threshold": threshold,
@@ -453,8 +459,13 @@ def train(
             "test_evaluated": False,
             "runtime_seconds": time.perf_counter() - started,
         }
-        mlflow.log_metrics({"validation_" + k: v for k, v in metrics.items()})
-        mlflow.log_metrics({"e2e_validation_" + k: v for k, v in e2e["metrics"].items()})
+        mlflow.log_metrics(
+            {"validation_" + k: v for k, v in metrics.items()}, dataset=datasets["validation"]
+        )
+        mlflow.log_metrics(
+            {"e2e_validation_" + k: v for k, v in e2e["metrics"].items()},
+            dataset=datasets["validation"],
+        )
         mlflow.log_metric("roundtrip_max_abs_error", parity)
         mlflow.log_dict(dict(FULL_SCAN_PROTOCOL), "evaluation/protocol.json")
         mlflow.log_dict(dict(result), "evaluation/results.json")
@@ -468,15 +479,10 @@ def train(
             },
             "environment/dependencies.json",
         )
-        mlflow.log_artifacts(str(bundle), "bundle")
-        from secret_scanner.infrastructure.ml.pyfunc import save_pyfunc
-
-        pyfunc_dir = output / "pyfunc"
-        save_pyfunc(bundle, pyfunc_dir, project)
         original_key = os.environ.get("SECRET_SCANNER_FINGERPRINT_KEY")
         os.environ["SECRET_SCANNER_FINGERPRINT_KEY"] = secrets.token_hex(32)
         try:
-            pyfunc = mlflow.pyfunc.load_model(str(pyfunc_dir))
+            pyfunc = mlflow.pyfunc.load_model(model_info.model_uri)
             request = json.dumps(
                 {
                     "request_id": "parity",
@@ -518,7 +524,6 @@ def train(
                 os.environ.pop("SECRET_SCANNER_FINGERPRINT_KEY", None)
             else:
                 os.environ["SECRET_SCANNER_FINGERPRINT_KEY"] = original_key
-        mlflow.log_artifacts(str(pyfunc_dir), "pyfunc")
         mlflow.log_dict(dict(result), "evaluation/results.json")
         (output / "results.json").write_text(json.dumps(result, indent=2))
     return result

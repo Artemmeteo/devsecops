@@ -139,9 +139,14 @@ def freeze(root: Path, tracking: str) -> FrozenSelection:
     import mlflow
 
     start_tracking(tracking)
-    with mlflow.start_run(run_name="model-validation-selection") as run:
+    with mlflow.start_run(run_name="select-validation") as run:
         mlflow.set_tags(
-            {"run_kind": "selection", "test_evaluated": "false", "selected_variant": chosen}
+            {
+                "run_kind": "selection",
+                "stage": "03",
+                "test_evaluated": "false",
+                "selected_variant": chosen,
+            }
         )
         mlflow.log_dict(dict(result), "comparison/frozen-configs.json")
         mlflow.log_dict(rows, "comparison/validation.json")
@@ -284,11 +289,12 @@ def comparison(root: Path, tracking: str) -> ComparisonReport:
     import mlflow
 
     start_tracking(tracking)
-    with mlflow.start_run(run_name="model-own-model-comparison") as run:
+    with mlflow.start_run(run_name="compare-test") as run:
         log_inputs(records, ref["snapshot_uri"], ref["digest"])
         mlflow.set_tags(
             {
                 "run_kind": "comparison",
+                "stage": "03",
                 "selected_variant": frozen["selected_variant"],
                 "test_evaluated": "true",
             }

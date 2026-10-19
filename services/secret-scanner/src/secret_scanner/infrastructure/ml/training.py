@@ -22,12 +22,13 @@ from secret_scanner.infrastructure.ml.experiments import (
 )
 from secret_scanner.infrastructure.ml.judged_evaluation import JudgedEvaluation
 from secret_scanner.infrastructure.ml.stacking import StackConfig, fit_stack, meta_features
+from secret_scanner.infrastructure.registry.mlflow import logged_model_id
 
 
 class HybridTrainResult(TypedDict):
     variant: Literal["E0", "E1"]
     run_id: str
-    bundle_uri: str
+    model_uri: str
     manifest_sha256: str
     validation_candidate: dict[str, float]
     threshold: float
@@ -99,14 +100,15 @@ def train_hybrid(
 
     start_tracking(tracking)
     started = time.perf_counter()
-    with mlflow.start_run(run_name="model-" + variant + "-masked-group-oof") as run:
-        log_inputs(records, ref["snapshot_uri"], ref["digest"])
+    with mlflow.start_run(run_name="train-" + variant) as run:
+        datasets = log_inputs(records, ref["snapshot_uri"], ref["digest"])
         mlflow.set_tags(
             {
                 "variant": variant,
                 "task": "binary-credential-v1",
                 "stage": "03",
                 "run_kind": "training",
+                "method": "masked-context group-oof stacking",
             }
         )
         mlflow.log_params(
@@ -184,10 +186,13 @@ def train_hybrid(
         if parity > 1e-10:
             raise ValueError("serialization_parity_failed")
         restored.encoder.close()
+        from secret_scanner.infrastructure.ml.pyfunc import log_pyfunc
+
+        model_info = log_pyfunc(bundle, project)
         result: HybridTrainResult = {
             "variant": variant,
             "run_id": run.info.run_id,
-            "bundle_uri": f"runs:/{run.info.run_id}/bundle",
+            "model_uri": model_info.model_uri,
             "manifest_sha256": sha(bundle / "manifest.json"),
             "validation_candidate": metrics,
             "threshold": threshold,
@@ -212,7 +217,9 @@ def train_hybrid(
         mlflow.log_dict(
             {d.name: d.version for d in manifest.dependencies}, "environment/dependencies.json"
         )
-        mlflow.log_metrics({"validation_" + k: v for k, v in metrics.items()})
+        mlflow.log_metrics(
+            {"validation_" + k: v for k, v in metrics.items()}, dataset=datasets["validation"]
+        )
         mlflow.log_metrics(
             {
                 "training_seconds": result["training_seconds"],
@@ -234,7 +241,6 @@ def train_hybrid(
         )
         mlflow.log_dict(dict(PROTOCOL), "evaluation/protocol.json")
         mlflow.log_dict(dict(result), "evaluation/results.json")
-        mlflow.log_artifacts(str(bundle), "bundle")
         (out / "results.json").write_text(json.dumps(result, indent=2))
     return result
 
@@ -272,9 +278,12 @@ def benchmark(
     import mlflow
 
     start_tracking(tracking)
-    with mlflow.start_run(run_name="model-evaluate-" + str(manifest.variant) + "-" + split) as run:
-        log_inputs(records, ref["snapshot_uri"], ref["digest"])
+    with mlflow.start_run(run_name="evaluate-" + str(manifest.variant) + "-" + split) as run:
+        datasets = log_inputs(records, ref["snapshot_uri"], ref["digest"])
         mlflow.set_tags({"variant": manifest.variant, "run_kind": "evaluation", "stage": "03"})
+        model_id = logged_model_id(
+            tracking, manifest.provenance.training_run_id, sha(bundle / "manifest.json")
+        )
         mlflow.log_params(
             {
                 "snapshot_sha256": ref["digest"],
@@ -362,8 +371,16 @@ def benchmark(
             "training_run_id": manifest.provenance.training_run_id,
             "manifest_sha256": sha(bundle / "manifest.json"),
         }
-        mlflow.log_metrics({"candidate_" + k: v for k, v in metrics.items()})
-        mlflow.log_metrics({"e2e_" + k: v for k, v in e2e["metrics"].items()})
+        mlflow.log_metrics(
+            {"candidate_" + k: v for k, v in metrics.items()},
+            model_id=model_id,
+            dataset=datasets[split],
+        )
+        mlflow.log_metrics(
+            {"e2e_" + k: v for k, v in e2e["metrics"].items()},
+            model_id=model_id,
+            dataset=datasets[split],
+        )
         mlflow.log_dict(dict(PROTOCOL), "evaluation/protocol.json")
         mlflow.log_dict(dict(result), "evaluation/results.json")
         mlflow.log_dict(

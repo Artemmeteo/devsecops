@@ -4,7 +4,7 @@ import json
 import re
 import tempfile
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from pydantic import JsonValue
 
@@ -12,6 +12,9 @@ from secret_scanner.domain.dataset import CanonicalSample, SnapshotManifest
 from secret_scanner.infrastructure.data.labels import LABEL_POLICY
 from secret_scanner.infrastructure.data.split import SplitAudit
 from secret_scanner.infrastructure.registry.mlflow import validate_tracking_uri
+
+if TYPE_CHECKING:
+    from mlflow.data.pandas_dataset import PandasDataset
 
 
 class SourceRecord(TypedDict):
@@ -41,6 +44,7 @@ class SnapshotMetadata(TypedDict):
 class DatasetReference(TypedDict):
     snapshot_uri: str
     digest: str
+    dataset_version: str
     local_snapshot: str
     run_id: str
     annotations: int
@@ -178,13 +182,43 @@ def fetch_snapshot(uri: str, expected: str, cache: Path, tracking_uri: str) -> P
     return destination
 
 
-def log_inputs(records: list[CanonicalSample], snapshot_uri: str, digest: str) -> None:
+def assign_dataset_version(digest: str) -> str:
+    import mlflow
+
+    versions = {
+        run.data.tags["snapshot_sha256"]: run.data.tags["dataset_version"]
+        for run in mlflow.search_runs(
+            filter_string="tags.run_kind = 'dataset'", output_format="list"
+        )
+        if {"snapshot_sha256", "dataset_version"} <= run.data.tags.keys()
+    }
+    return versions.get(digest, f"v{len(set(versions.values())) + 1}")
+
+
+def dataset_version(snapshot_uri: str, tracking_uri: str | None = None) -> str:
+    import mlflow
+
+    match = re.fullmatch(r"runs:/([a-f0-9]{32})/snapshot-[a-f0-9]{64}", snapshot_uri)
+    if match is None:
+        raise ValueError("invalid_snapshot_uri")
+    client = mlflow.MlflowClient(tracking_uri)
+    version = client.get_run(match.group(1)).data.tags.get("dataset_version")
+    if version is None:
+        raise ValueError("dataset_version_missing")
+    return version
+
+
+def log_inputs(
+    records: list[CanonicalSample], snapshot_uri: str, digest: str
+) -> dict[str, PandasDataset]:
     import mlflow
     import pandas as pd
     from mlflow.data.pandas_dataset import from_pandas
 
     from secret_scanner.infrastructure.data.mlflow_source import SnapshotSource
 
+    version = dataset_version(snapshot_uri)
+    datasets: dict[str, PandasDataset] = {}
     for split, context in [
         ("train", "training"),
         ("validation", "validation"),
@@ -194,14 +228,20 @@ def log_inputs(records: list[CanonicalSample], snapshot_uri: str, digest: str) -
         data = from_pandas(
             pd.DataFrame(rows),
             source=SnapshotSource(snapshot_uri, digest, mlflow.get_tracking_uri()),
-            name="agenticsec-secret-detection-" + split,
-            digest=hashlib.sha256((digest + ":" + split).encode()).hexdigest()[:32],
+            name=f"creddata-{version}-{split}",
+            digest=digest[:12],
         )
         mlflow.log_input(
             data,
             context=context,
-            tags={"snapshot_sha256": digest, "lineage": "explicit metadata.json"},
+            tags={
+                "snapshot_sha256": digest,
+                "dataset_version": version,
+                "lineage": "explicit metadata.json",
+            },
         )
+        datasets[split] = data
+    return datasets
 
 
 def experiment_snapshot(root: Path, tracking_uri: str) -> tuple[DatasetReference, Path]:

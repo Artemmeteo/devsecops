@@ -23,7 +23,7 @@ def main() -> None:
     parser.add_argument("--tracking-uri", default="http://127.0.0.1:5001")
     parser.add_argument("--name", default="agenticsec-secret-detector")
     parser.add_argument("--version", required=True)
-    parser.add_argument("--pyfunc-artifact")
+    parser.add_argument("--pyfunc", action="store_true")
     args = parser.parse_args()
     use_artifact_proxy()
     os.environ["HF_HUB_OFFLINE"] = "1"
@@ -49,18 +49,12 @@ def main() -> None:
         if hasattr(scorer, "encoder"):
             scorer.encoder.close()
         del backend, scorer
-        if args.pyfunc_artifact:
+        if args.pyfunc:
             import mlflow
             import pandas as pd
 
             mlflow.set_tracking_uri(args.tracking_uri)
-            client = mlflow.MlflowClient(tracking_uri=args.tracking_uri)
-            directory = Path(
-                client.download_artifacts(model.identity.run_id, args.pyfunc_artifact, temporary)
-            )
-            if not (directory / "code/secret_scanner/infrastructure/ml/pyfunc.py").is_file():
-                raise RuntimeError("packaged_source_missing")
-            wrapper = mlflow.pyfunc.load_model(str(directory))
+            wrapper = mlflow.pyfunc.load_model(f"models:/{args.name}/{args.version}")
             for _ in range(2):
                 result = wrapper.predict(
                     pd.DataFrame({"request_json": [json.dumps(request_payload(request))]})
@@ -74,7 +68,7 @@ def main() -> None:
                     "version": args.version,
                     "variant": manifest.variant,
                     "native": "passed",
-                    "pyfunc": "passed" if args.pyfunc_artifact else "not_requested",
+                    "pyfunc": "passed" if args.pyfunc else "not_requested",
                 }
             )
         )

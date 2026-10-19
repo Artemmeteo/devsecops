@@ -12,6 +12,7 @@ from secret_scanner.infrastructure.data.snapshot import (
     DatasetReference,
     SnapshotMetadata,
     SourceRecord,
+    assign_dataset_version,
     fetch_snapshot,
     log_inputs,
     read_snapshot,
@@ -118,7 +119,16 @@ def execute(
         import mlflow
 
         start_tracking(args.tracking_uri)
-        with mlflow.start_run(run_name="dataset-dataset") as run:
+        version = assign_dataset_version(digest)
+        with mlflow.start_run(run_name=f"data-snapshot-{version}") as run:
+            mlflow.set_tags(
+                {
+                    "run_kind": "dataset",
+                    "stage": "02",
+                    "dataset_version": version,
+                    "snapshot_sha256": digest,
+                }
+            )
             mlflow.log_artifacts(str(path), "snapshot-" + digest)
             uri = f"runs:/{run.info.run_id}/snapshot-{digest}"
             mlflow.log_dict(
@@ -142,6 +152,7 @@ def execute(
             result: DatasetReference = {
                 "snapshot_uri": uri,
                 "digest": digest,
+                "dataset_version": version,
                 "local_snapshot": str(path.resolve()),
                 "run_id": run.info.run_id,
                 "annotations": len(records),
@@ -191,8 +202,9 @@ def execute(
     import mlflow
 
     start_tracking(args.tracking_uri)
-    with mlflow.start_run(run_name="dataset-evaluate-" + args.split) as run:
-        log_inputs(records, args.snapshot_uri, args.digest)
+    with mlflow.start_run(run_name="evaluate-fullscan-B0-" + args.split) as run:
+        mlflow.set_tags({"run_kind": "evaluation", "variant": "B0", "stage": "02"})
+        datasets = log_inputs(records, args.snapshot_uri, args.digest)
         mlflow.log_params(
             {
                 "test_evaluated": args.split == "test",
@@ -215,7 +227,7 @@ def execute(
         }
         mlflow.log_dict(dict(FULL_SCAN_PROTOCOL), "evaluation/protocol.json")
         mlflow.log_dict(dict(result), "evaluation/results.json")
-        mlflow.log_metrics(result["fixed"])
+        mlflow.log_metrics(result["fixed"], dataset=datasets[args.split])
         result["run_id"] = run.info.run_id
     args.output.mkdir(parents=True, exist_ok=True)
     (args.output / "results.json").write_text(json.dumps(result, indent=2))

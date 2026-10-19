@@ -20,17 +20,20 @@ def test_real_registry_alias_version_and_proxy_download(tmp_path, manifest):
     manifest = manifest.model_copy(
         update={"provenance": manifest.provenance.model_copy(update={"training_run_id": run_id})}
     )
-    bundle_dir = tmp_path / "fixture"
-    bundle_dir.mkdir()
+    bundle_dir = tmp_path / "fixture" / "artifacts" / "bundle"
+    bundle_dir.mkdir(parents=True)
     (bundle_dir / "manifest.json").write_text(manifest.model_dump_json())
     for component in manifest.components:
         (bundle_dir / component.path).write_bytes(b"inert test fixture")
-    client.log_artifacts(run_id, str(bundle_dir), "bundle")
+    model = client.create_logged_model(experiment, name="fixture", source_run_id=run_id)
+    client.log_model_artifacts(model.model_id, str(tmp_path / "fixture"))
+    client.finalize_logged_model(model.model_id, "READY")
     client.create_registered_model(
         name, description="Stage 1 contract fixture; NOT an inference model"
     )
-    source = client.get_run(run_id).info.artifact_uri + "/bundle"
-    version = client.create_model_version(name, source, run_id).version
+    version = client.create_model_version(
+        name, f"models:/{model.model_id}", run_id, model_id=model.model_id
+    ).version
     client.set_registered_model_alias(name, "fixture", version)
     registry = MlflowModelRegistry(uri)
     resolved = registry.resolve(name, alias="fixture")
