@@ -1,33 +1,71 @@
-# ruff: noqa: ANN401
-
 import json
 import platform
 import resource
 import subprocess
 import time
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal, TypedDict
 
-from secret_scanner.domain.bundle import Thresholds
+from secret_scanner.domain.bundle import BundleManifest, Thresholds
 from secret_scanner.infrastructure.data.snapshot import (
     experiment_snapshot,
     log_inputs,
     read_snapshot,
     sha,
 )
-from secret_scanner.infrastructure.ml.bundles import load, save_hybrid
+from secret_scanner.infrastructure.ml.bundles import HybridScorer, load, save_hybrid
 from secret_scanner.infrastructure.ml.context import CODEBERT, CODET5, ContextPolicy
 from secret_scanner.infrastructure.ml.evaluation import PROTOCOL, candidate_metrics
 from secret_scanner.infrastructure.ml.experiments import (
     fixed_candidates,
     start_tracking,
 )
+from secret_scanner.infrastructure.ml.judged_evaluation import JudgedEvaluation
 from secret_scanner.infrastructure.ml.stacking import StackConfig, fit_stack, meta_features
+
+
+class HybridTrainResult(TypedDict):
+    variant: Literal["E0", "E1"]
+    run_id: str
+    bundle_uri: str
+    manifest_sha256: str
+    validation_candidate: dict[str, float]
+    threshold: float
+    training_seconds: float
+    parity_max_abs_error: float
+    test_evaluated: bool
+    encoder: str
+    encoder_revision: str
+    peak_rss_mib: float
+
+
+class RuntimeProfile(TypedDict):
+    requested_device: str
+    actual_device: str
+    fallback: str
+    encoder_batch_size: int
+
+
+class BenchmarkResult(TypedDict):
+    runtime: RuntimeProfile
+    test_fraction: float
+    test_subset_sha256: str | None
+    evaluator_version: str
+    variant: Literal["B0", "E0", "E1"] | None
+    run_id: str
+    split: str
+    test_evaluated: bool
+    candidate: dict[str, float]
+    end_to_end: JudgedEvaluation
+    candidate_stats: dict[str, int]
+    threshold: float
+    training_run_id: str
+    manifest_sha256: str
 
 
 def train_hybrid(
     root: Path, variant: Literal["E0", "E1"], tracking: str, project: Path
-) -> dict[str, Any]:
+) -> HybridTrainResult:
     import numpy as np
 
     ref, snapshot = experiment_snapshot(root, tracking)
@@ -57,7 +95,9 @@ def train_hybrid(
     policy = ContextPolicy.model_validate_json(str(train["policy"]))
     git = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=project, text=True).strip()  # noqa: S607
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=project, text=True))  # noqa: S607
-    mlflow = start_tracking(tracking)
+    import mlflow
+
+    start_tracking(tracking)
     started = time.perf_counter()
     with mlflow.start_run(run_name="model-" + variant + "-masked-group-oof") as run:
         log_inputs(records, ref["snapshot_uri"], ref["digest"])
@@ -133,6 +173,8 @@ def train_hybrid(
             project,
         )
         restored, manifest = load(bundle)
+        if not isinstance(restored, HybridScorer):
+            raise TypeError("hybrid_bundle_required")
         parity = max(
             abs(x - y)
             for x, y in zip(
@@ -142,7 +184,7 @@ def train_hybrid(
         if parity > 1e-10:
             raise ValueError("serialization_parity_failed")
         restored.encoder.close()
-        result = {
+        result: HybridTrainResult = {
             "variant": variant,
             "run_id": run.info.run_id,
             "bundle_uri": f"runs:/{run.info.run_id}/bundle",
@@ -157,7 +199,7 @@ def train_hybrid(
             "peak_rss_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
             / (1048576 if platform.system() == "Darwin" else 1024),
         }
-        mlflow.log_dict(provenance, "training/oof-provenance.json")
+        mlflow.log_dict(dict(provenance), "training/oof-provenance.json")
         mlflow.log_dict(
             {
                 "context": policy.model_dump(),
@@ -190,16 +232,14 @@ def train_hybrid(
             },
             "environment/runtime.json",
         )
-        mlflow.log_dict(PROTOCOL, "evaluation/protocol.json")
-        mlflow.log_dict(result, "evaluation/results.json")
+        mlflow.log_dict(dict(PROTOCOL), "evaluation/protocol.json")
+        mlflow.log_dict(dict(result), "evaluation/results.json")
         mlflow.log_artifacts(str(bundle), "bundle")
         (out / "results.json").write_text(json.dumps(result, indent=2))
     return result
 
 
-def load_manifest(bundle: Path) -> Any:
-    from secret_scanner.domain.bundle import BundleManifest
-
+def load_manifest(bundle: Path) -> BundleManifest:
     return BundleManifest.model_validate_json((bundle / "manifest.json").read_bytes())
 
 
@@ -212,7 +252,7 @@ def benchmark(
     *,
     bypass_enabled: bool = True,
     test_fraction: float = 1.0,
-) -> dict[str, Any]:
+) -> BenchmarkResult:
     if not 0 < test_fraction <= 1 or (split != "test" and test_fraction != 1):
         raise ValueError("invalid_test_fraction")
     if split == "test":
@@ -229,7 +269,9 @@ def benchmark(
     )
     if ref["digest"] not in manifest.provenance.dataset_fingerprints:
         raise ValueError("benchmark_snapshot_mismatch")
-    mlflow = start_tracking(tracking)
+    import mlflow
+
+    start_tracking(tracking)
     with mlflow.start_run(run_name="model-evaluate-" + str(manifest.variant) + "-" + split) as run:
         log_inputs(records, ref["snapshot_uri"], ref["digest"])
         mlflow.set_tags({"variant": manifest.variant, "run_kind": "evaluation", "stage": "03"})
@@ -295,14 +337,16 @@ def benchmark(
             selected_paths=profile_paths,
             bypass_enabled=bypass_enabled,
         )
-        runtime = {
+        runtime: RuntimeProfile = {
             "requested_device": device,
-            "actual_device": scorer.encoder.device if hasattr(scorer, "encoder") else "cpu",
-            "fallback": scorer.encoder.fallback if hasattr(scorer, "encoder") else "none",
-            "encoder_batch_size": scorer.encoder.batch_size if hasattr(scorer, "encoder") else 0,
+            "actual_device": scorer.encoder.device if isinstance(scorer, HybridScorer) else "cpu",
+            "fallback": scorer.encoder.fallback if isinstance(scorer, HybridScorer) else "none",
+            "encoder_batch_size": scorer.encoder.batch_size
+            if isinstance(scorer, HybridScorer)
+            else 0,
         }
         mlflow.log_params({"runtime_" + k: v for k, v in runtime.items()})
-        result = {
+        result: BenchmarkResult = {
             "runtime": runtime,
             "test_fraction": test_fraction,
             "test_subset_sha256": subset_sha256,
@@ -320,8 +364,8 @@ def benchmark(
         }
         mlflow.log_metrics({"candidate_" + k: v for k, v in metrics.items()})
         mlflow.log_metrics({"e2e_" + k: v for k, v in e2e["metrics"].items()})
-        mlflow.log_dict(PROTOCOL, "evaluation/protocol.json")
-        mlflow.log_dict(result, "evaluation/results.json")
+        mlflow.log_dict(dict(PROTOCOL), "evaluation/protocol.json")
+        mlflow.log_dict(dict(result), "evaluation/results.json")
         mlflow.log_dict(
             {
                 "errors": [
@@ -339,6 +383,6 @@ def benchmark(
         )
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(result, indent=2))
-    if hasattr(scorer, "encoder"):
+    if isinstance(scorer, HybridScorer):
         scorer.encoder.close()
     return result

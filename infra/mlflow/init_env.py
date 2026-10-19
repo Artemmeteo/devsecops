@@ -1,5 +1,3 @@
-"""Generate local service credentials without printing or overwriting them."""
-
 import os
 import secrets
 from pathlib import Path

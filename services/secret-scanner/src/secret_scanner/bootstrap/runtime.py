@@ -1,10 +1,9 @@
-# ruff: noqa: TRY301
-
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from pydantic import SecretStr
 
@@ -12,6 +11,11 @@ from secret_scanner.application.ports.scanning import ScannerBackend
 from secret_scanner.application.use_cases.scan import ScanService
 from secret_scanner.bootstrap.settings import Settings, external_backend, resolve_device
 from secret_scanner.domain.models import BackendIdentity, ScanRequest, SourceFile
+
+if TYPE_CHECKING:
+    from secret_scanner.application.ports.registry import DownloadedBundle
+    from secret_scanner.domain.bundle import BundleManifest
+    from secret_scanner.infrastructure.ml.bundles import Scorer
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -29,13 +33,13 @@ def load_runtime(settings: Settings) -> Runtime:
         external = external_backend(settings)
         try:
             identity = external.ready()
-        except Exception:  # noqa: BLE001 - redact untrusted exception details
+        except Exception:  # noqa: BLE001
             external.close()
             raise RuntimeError("scanner_backend_startup_failed") from None
         return Runtime(external, identity, close=external.close)
 
     from secret_scanner.infrastructure.ml.b0 import build_backend
-    from secret_scanner.infrastructure.ml.bundles import load
+    from secret_scanner.infrastructure.ml.bundles import HybridScorer, load
     from secret_scanner.infrastructure.registry.mlflow import MlflowModelLoader, MlflowModelRegistry
 
     if (
@@ -43,9 +47,10 @@ def load_runtime(settings: Settings) -> Runtime:
         or len(settings.fingerprint_key.get_secret_value().encode()) < 32
     ):
         raise RuntimeError("fingerprint_key_required")
+    key = settings.fingerprint_key
     directory = TemporaryDirectory(prefix="secret-scanner-model-")
-    scorer = None
-    try:
+
+    def champion() -> tuple[DownloadedBundle, Scorer, BundleManifest]:
         pinned = MlflowModelRegistry(settings.mlflow_tracking_uri).resolve(
             settings.model_name, alias="champion"
         )
@@ -58,8 +63,11 @@ def load_runtime(settings: Settings) -> Runtime:
             else resolve_device(settings.device, in_container=settings.in_container)
         )
         scorer, manifest = load(downloaded.directory, device=device)
-        if hasattr(scorer, "encoder"):
-            scorer.encoder.batch_size = settings.max_batch_size
+        return downloaded, scorer, manifest
+
+    def warm_up(
+        downloaded: DownloadedBundle, scorer: Scorer, manifest: BundleManifest
+    ) -> tuple[ScannerBackend, BackendIdentity]:
         identity = BackendIdentity(
             name="custom",
             version="binary-3.1",
@@ -70,7 +78,7 @@ def load_runtime(settings: Settings) -> Runtime:
         )
         backend = build_backend(
             scorer,
-            settings.fingerprint_key,
+            key,
             identity=identity,
             key_id=settings.fingerprint_key_id,
             max_candidates_per_file=settings.max_candidates_per_file,
@@ -88,14 +96,25 @@ def load_runtime(settings: Settings) -> Runtime:
         )
         if warmup.status != "completed":
             raise RuntimeError("warmup_failed")
-    except Exception:  # noqa: BLE001 - redact untrusted exception details
-        if scorer is not None and hasattr(scorer, "encoder"):
+        return backend, identity
+
+    try:
+        downloaded, scorer, manifest = champion()
+    except Exception:  # noqa: BLE001
+        directory.cleanup()
+        raise RuntimeError("custom_backend_champion_unavailable_or_incompatible") from None
+    if isinstance(scorer, HybridScorer):
+        scorer.encoder.batch_size = settings.max_batch_size
+    try:
+        backend, identity = warm_up(downloaded, scorer, manifest)
+    except Exception:  # noqa: BLE001
+        if isinstance(scorer, HybridScorer):
             scorer.encoder.close()
         directory.cleanup()
         raise RuntimeError("custom_backend_champion_unavailable_or_incompatible") from None
 
     def close() -> None:
-        if hasattr(scorer, "encoder"):
+        if isinstance(scorer, HybridScorer):
             scorer.encoder.close()
         directory.cleanup()
 

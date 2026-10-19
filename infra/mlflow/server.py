@@ -1,5 +1,3 @@
-"""Set the DSN in the environment, never argv or logs."""
-
 import os
 from urllib.parse import quote
 
@@ -9,13 +7,13 @@ def main() -> None:
     os.environ["MLFLOW_BACKEND_STORE_URI"] = (
         f"postgresql+psycopg2://mlflow:{password}@postgres:5432/mlflow"
     )
-    os.execv(  # noqa: S606 - fixed executable and arguments, credentials only in env
+    os.execv(  # noqa: S606
         "/opt/mlflow/.venv/bin/mlflow",
         [
             "mlflow",
             "server",
             "--host",
-            "0.0.0.0",  # noqa: S104 - container; host port binds only to loopback
+            "0.0.0.0",  # noqa: S104
             "--port",
             "5000",
             "--workers",

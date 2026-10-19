@@ -1,5 +1,3 @@
-"""Lightweight regression tests; all example values are synthetic."""
-
 import csv
 
 import pytest

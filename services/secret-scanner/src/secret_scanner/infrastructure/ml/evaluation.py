@@ -1,10 +1,32 @@
 from collections import defaultdict
-from typing import Any
+from typing import TypedDict
 
 from secret_scanner.domain.dataset import CanonicalSample
 from secret_scanner.domain.models import Candidate, Finding, Span
 
-PROTOCOL: dict[str, Any] = {
+
+class EvaluationProtocol(TypedDict):
+    version: str
+    primary: str
+    quality_scope: str
+    quality_equivalence: str
+    profile_scope: str
+    test_subset_policy: str
+    unjudged_and_review_scope: str
+    runtime_scope: str
+    split_seed: int
+    test_policy: str
+    match: str
+    unannotated: str
+    needs_review: str
+    precision_target: float
+    threshold_grid: list[float]
+    negative_threshold: str
+    training: str
+    type_evaluation: str
+
+
+PROTOCOL: EvaluationProtocol = {
     "version": "evaluation-3.1",
     "primary": "binary_f2",
     "quality_scope": (
@@ -49,7 +71,7 @@ PROTOCOL: dict[str, Any] = {
 }
 
 
-FULL_SCAN_PROTOCOL: dict[str, Any] = {
+FULL_SCAN_PROTOCOL: EvaluationProtocol = {
     **PROTOCOL,
     "version": "evaluation-full-scan-3.1",
     "quality_scope": "every original file and judged annotation; score every extracted candidate",

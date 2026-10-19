@@ -1,5 +1,3 @@
-"""Opt-in infrastructure contract test, using inert text fixtures, never trained models."""
-
 import os
 from uuid import uuid4
 

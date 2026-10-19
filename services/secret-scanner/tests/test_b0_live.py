@@ -1,5 +1,3 @@
-"""Opt-in tests of the real bundle; no training or corpus reads in ordinary tests."""
-
 import json
 import os
 import shutil

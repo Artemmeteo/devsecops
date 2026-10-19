@@ -1,9 +1,7 @@
-# ruff: noqa: ANN401, TRY301
-
 import secrets
 import time
 from collections import Counter, defaultdict
-from typing import Any
+from typing import TypedDict
 
 from pydantic import SecretStr
 
@@ -11,7 +9,31 @@ from secret_scanner.domain.dataset import CanonicalSample
 from secret_scanner.domain.models import Candidate, Finding, ScanRequest, SourceFile, Span
 from secret_scanner.infrastructure.extraction.candidates import TextCandidateExtractor, file_type
 from secret_scanner.infrastructure.ml.b0 import build_backend
+from secret_scanner.infrastructure.ml.bundles import HybridScorer, Scorer
 from secret_scanner.infrastructure.ml.evaluation import binary_counts, end_to_end, overlap
+from secret_scanner.infrastructure.ml.experiments import FileEvaluation
+
+
+class JudgedScope(TypedDict):
+    mode: str
+    full_source_files: int
+    extracted_candidates: int
+    model_candidates_for_judged_quality: int
+    unjudged_model_findings_exhaustive: bool
+    profile_files: int
+    profile_paths_sha256: str
+    profile_paths: list[str]
+    runtime_scope: str
+    quality_scope: str
+
+
+class JudgedEvaluation(TypedDict):
+    metrics: dict[str, float]
+    coverage: dict[str, int]
+    bypass_enabled: bool
+    slices: dict[str, dict[str, float]]
+    scope: JudgedScope
+    full_file_profile: FileEvaluation
 
 
 class GivenCandidates:
@@ -20,6 +42,13 @@ class GivenCandidates:
 
     def extract(self, source: SourceFile) -> tuple[Candidate, ...]:
         return self.candidates
+
+
+def read_candidates(
+    extractor: TextCandidateExtractor, path: str, content: str
+) -> tuple[SourceFile, tuple[Candidate, ...]]:
+    source = SourceFile(path=path, content=SecretStr(content))
+    return source, extractor.extract(source)
 
 
 def judged_spans(rows: list[CanonicalSample]) -> list[Span]:
@@ -59,11 +88,11 @@ def evaluate_judged(
     records: list[CanonicalSample],
     files: dict[str, str],
     split: str,
-    scorer: Any,
+    scorer: Scorer,
     *,
     selected_paths: list[str],
     bypass_enabled: bool = True,
-) -> dict[str, Any]:
+) -> JudgedEvaluation:
     from secret_scanner.infrastructure.ml.experiments import evaluate_files
 
     started = time.perf_counter()
@@ -92,8 +121,10 @@ def evaluate_judged(
             byte_count += size
             type_bytes[kind] += size
             try:
-                source = SourceFile(path=path, content=SecretStr(content))
-                candidates = extractor.extract(source)
+                source, candidates = read_candidates(extractor, path, content)
+            except ValueError, OverflowError:
+                coverage["resource_limit_or_encoding"] += 1
+            else:
                 spans = judged_spans(rows)
                 selected = tuple(
                     c
@@ -108,11 +139,6 @@ def evaluate_judged(
                 coverage[result.coverage.files[0].status] += 1
                 findings.extend(result.findings)
                 totals["scored_overlap_candidates"] += len(selected)
-            except ValueError, OverflowError:
-                # Inference errors must not masquerade as successful quality metrics.
-                if candidates:
-                    raise
-                coverage["resource_limit_or_encoding"] += 1
         metrics = end_to_end(
             findings, list(candidates), rows, 1, len(content.encode()) if content else 0
         )
@@ -139,10 +165,9 @@ def evaluate_judged(
         totals["extracted_candidates"] += len(candidates)
     metrics = counts_metrics(totals, len(annotations), byte_count)
     metrics["quality_evaluation_seconds"] = time.perf_counter() - started
-    # Original complete scanner, all candidates, no annotation filtering or embedding cache.
     selected_set = set(selected_paths)
-    saved_cache = scorer.encoder.cache if hasattr(scorer, "encoder") else None
-    if hasattr(scorer, "encoder"):
+    saved_cache = scorer.encoder.cache if isinstance(scorer, HybridScorer) else None
+    if isinstance(scorer, HybridScorer):
         scorer.encoder.cache = None
     try:
         profile = evaluate_files(
@@ -153,9 +178,8 @@ def evaluate_judged(
             bypass_enabled=bypass_enabled,
         )
     finally:
-        if hasattr(scorer, "encoder"):
+        if isinstance(scorer, HybridScorer):
             scorer.encoder.cache = saved_cache
-    # Runtime/resource numbers explicitly refer to the complete-file profile.
     metrics.update(
         {
             k: v

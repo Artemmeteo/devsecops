@@ -1,5 +1,3 @@
-"""Light contracts and separation tests; no downloads or heavy model loading."""
-
 import json
 import subprocess
 import sys

@@ -1,5 +1,3 @@
-# ruff: noqa: TRY301
-
 import argparse
 import binascii
 import concurrent.futures
@@ -17,6 +15,75 @@ from pathlib import Path
 from typing import Any
 
 
+def acquire(
+    url: str, key: str, cap: int, root: Path, repo: str, meta: Path, wanted: dict[str, str]
+) -> tuple[int, int]:
+    if not re.fullmatch(r"https://github.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", url):
+        raise ValueError("unsupported_origin")
+    address = (
+        "https://codeload.github.com/"
+        + url.removeprefix("https://github.com/").removesuffix(".git")
+        + "/zip/"
+        + key[:40]
+    )
+    with tempfile.TemporaryFile() as archive:
+        with urllib.request.urlopen(address, timeout=60) as response:  # noqa: S310
+            total = 0
+            while chunk := response.read(1024 * 1024):
+                total += len(chunk)
+                if total > cap:
+                    raise OverflowError
+                archive.write(chunk)
+        archive.seek(0)
+        files = {}
+        licenses = {}
+        with zipfile.ZipFile(archive) as zipped:
+            for member in zipped.infolist():
+                if member.is_dir() or "/" not in member.filename:
+                    continue
+                name = member.filename.split("/", 1)[1]
+                fid = hashlib.sha256(name.encode()).hexdigest()[:8]
+                is_license = "/" not in name and (
+                    "licen" in name.lower() or "copying" in name.lower()
+                )
+                if fid not in wanted and not is_license:
+                    continue
+                if (
+                    member.file_size > 32 * 1024 * 1024
+                    or (member.external_attr >> 16) & 0o170000 == 0o120000
+                ):
+                    raise OverflowError
+                payload = zipped.read(member)
+                if fid in wanted:
+                    if fid in files:
+                        raise ValueError
+                    files[fid] = payload
+                elif is_license:
+                    licenses[name] = payload
+        if set(files) != set(wanted):
+            raise FileNotFoundError
+        for fid, payload in files.items():
+            dest = root / wanted[fid]
+            if not dest.resolve().is_relative_to((root / "data").resolve()):
+                raise ValueError
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(payload)
+        for name, payload in licenses.items():
+            dest = root / "data" / repo / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(payload)
+        code = (
+            "import logging; logging.disable(logging.CRITICAL); "
+            "from obfuscate_creds import obfuscate_creds; obfuscate_creds("
+            + repr(str(meta))
+            + ',"data",0)'
+        )
+        subprocess.run(
+            [sys.executable, "-c", code], cwd=root, check=True, capture_output=True, timeout=120
+        )
+    return len(files), total
+
+
 def fetch(item: tuple[str, str], root: Path, cap: int) -> dict[str, Any]:
     key, url = item
     repo = f"{binascii.crc32(bytes.fromhex(key)):08x}"
@@ -28,76 +95,14 @@ def fetch(item: tuple[str, str], root: Path, cap: int) -> dict[str, Any]:
     if receipt.exists():
         return json.loads(receipt.read_text())
     try:
-        if not re.fullmatch(r"https://github.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", url):
-            raise ValueError("unsupported_origin")
-        address = (
-            "https://codeload.github.com/"
-            + url.removeprefix("https://github.com/").removesuffix(".git")
-            + "/zip/"
-            + key[:40]
-        )
-        with tempfile.TemporaryFile() as archive:
-            with urllib.request.urlopen(address, timeout=60) as response:  # noqa: S310 - fixed HTTPS origin
-                total = 0
-                while chunk := response.read(1024 * 1024):
-                    total += len(chunk)
-                    if total > cap:
-                        raise OverflowError
-                    archive.write(chunk)
-            archive.seek(0)
-            files = {}
-            licenses = {}
-            with zipfile.ZipFile(archive) as zipped:
-                for member in zipped.infolist():
-                    if member.is_dir() or "/" not in member.filename:
-                        continue
-                    name = member.filename.split("/", 1)[1]
-                    fid = hashlib.sha256(name.encode()).hexdigest()[:8]
-                    is_license = "/" not in name and (
-                        "licen" in name.lower() or "copying" in name.lower()
-                    )
-                    if fid not in wanted and not is_license:
-                        continue
-                    if (
-                        member.file_size > 32 * 1024 * 1024
-                        or (member.external_attr >> 16) & 0o170000 == 0o120000
-                    ):
-                        raise OverflowError
-                    payload = zipped.read(member)
-                    if fid in wanted:
-                        if fid in files:
-                            raise ValueError
-                        files[fid] = payload
-                    elif is_license:
-                        licenses[name] = payload
-            if set(files) != set(wanted):
-                raise FileNotFoundError
-            for fid, payload in files.items():
-                dest = root / wanted[fid]
-                if not dest.resolve().is_relative_to((root / "data").resolve()):
-                    raise ValueError
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(payload)
-            for name, payload in licenses.items():
-                dest = root / "data" / repo / name
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(payload)
-            # Isolate upstream obfuscation and suppress every upstream diagnostic.
-            code = (
-                "import logging; logging.disable(logging.CRITICAL); "
-                "from obfuscate_creds import obfuscate_creds; obfuscate_creds("
-                + repr(str(meta))
-                + ',"data",0)'
-            )
-            subprocess.run(  # noqa: S603 - reviewed obfuscator in pinned checkout
-                [sys.executable, "-c", code], cwd=root, check=True, capture_output=True, timeout=120
-            )
-            status.update(status="available", files=len(files), archive_bytes=total)
-    except Exception as exc:  # noqa: BLE001 - sanitized acquisition status only
+        files, total = acquire(url, key, cap, root, repo, meta, wanted)
+    except Exception as exc:  # noqa: BLE001
         status.update(status="excluded", reason=type(exc).__name__)
         import shutil
 
         shutil.rmtree(root / "data" / repo, ignore_errors=True)
+    else:
+        status.update(status="available", files=files, archive_bytes=total)
     receipt.write_text(json.dumps(status, sort_keys=True))
     return status
 

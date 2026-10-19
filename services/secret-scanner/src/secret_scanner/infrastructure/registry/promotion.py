@@ -1,7 +1,7 @@
 import secrets
 import tempfile
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal, NotRequired, TypedDict
 
 from pydantic import Field, SecretStr, TypeAdapter
 
@@ -9,7 +9,7 @@ from secret_scanner.domain.base import Identifier, ValueModel
 from secret_scanner.domain.models import ScanRequest, SourceFile
 from secret_scanner.infrastructure.data.snapshot import sha
 from secret_scanner.infrastructure.ml.b0 import build_backend
-from secret_scanner.infrastructure.ml.bundles import load, verify
+from secret_scanner.infrastructure.ml.bundles import HybridScorer, load, verify
 from secret_scanner.infrastructure.ml.evaluation import PROTOCOL
 from secret_scanner.infrastructure.registry.mlflow import (
     MlflowModelLoader,
@@ -20,13 +20,46 @@ from secret_scanner.infrastructure.registry.mlflow import (
 FAMILY = "agenticsec-secret-detector"
 
 
+class SmokeResult(TypedDict):
+    variant: Literal["B0", "E0", "E1"] | None
+    training_run_id: str
+    bundle_sha256: str
+    smoke: str
+    threshold: float
+    class_order: list[str]
+
+
+class RegisteredVersion(TypedDict):
+    name: str
+    version: str
+    variant: Literal["B0", "E0", "E1"] | None
+    run_id: str
+
+
+class LoadedVersion(SmokeResult):
+    name: str
+    version: str
+    directory: str
+
+
+class PromotionAudit(TypedDict):
+    target_version: str
+    previous_version: str | None
+    reason: Literal["validation_quality", "resource_preference", "rollback"]
+    criteria: dict[str, float]
+    validation_run_id: str
+    manifest_sha256: str
+    smoke: str
+    audit_run_id: NotRequired[str]
+
+
 class PromotionCriteria(ValueModel):
     min_validation_f2: float = Field(default=0.65, ge=0, le=1)
     max_peak_rss_mib: float = Field(default=4000, gt=0)
     max_e2e_seconds: float = Field(default=7200, gt=0)
 
 
-def smoke(directory: Path) -> dict[str, Any]:
+def smoke(directory: Path) -> SmokeResult:
     scorer, manifest = load(directory)
     request = ScanRequest(
         request_id="registry-smoke",
@@ -42,7 +75,7 @@ def smoke(directory: Path) -> dict[str, Any]:
         f.score is not None and not 0 <= f.score <= 1 for f in result.findings
     ):
         raise ValueError("registry_smoke_failed")
-    if hasattr(scorer, "encoder"):
+    if isinstance(scorer, HybridScorer):
         scorer.encoder.close()
     return {
         "variant": manifest.variant,
@@ -56,7 +89,7 @@ def smoke(directory: Path) -> dict[str, Any]:
 
 def register(
     tracking: str, bundle: Path, validation_run: str, name: str = FAMILY
-) -> dict[str, Any]:
+) -> RegisteredVersion:
     from mlflow import MlflowClient
 
     TypeAdapter(Identifier).validate_python(name)
@@ -76,7 +109,7 @@ def register(
         client.log_artifacts(run_id, str(bundle), artifact)
     try:
         client.get_registered_model(name)
-    except Exception:  # noqa: BLE001 - create fails closed if this was not absence
+    except Exception:  # noqa: BLE001
         client.create_registered_model(
             name,
             description="Binary credential detector family: B0, E0 CodeBERT, E1 "
@@ -114,7 +147,7 @@ def register(
     }
 
 
-def load_version(tracking: str, name: str, version: str, destination: Path) -> dict[str, Any]:
+def load_version(tracking: str, name: str, version: str, destination: Path) -> LoadedVersion:
     resolved = MlflowModelRegistry(tracking).resolve(name, version=version)
     bundle = MlflowModelLoader(tracking).download(resolved, destination)
     return {
@@ -131,7 +164,7 @@ def promote(
     version: str,
     criteria: PromotionCriteria,
     reason: Literal["validation_quality", "resource_preference", "rollback"],
-) -> dict[str, Any]:
+) -> PromotionAudit:
     TypeAdapter(Identifier).validate_python(name)
     if not version.isascii() or not version.isdecimal() or int(version) < 1:
         raise ValueError("explicit_numeric_version_required")
@@ -167,7 +200,7 @@ def promote(
     ) != p.get("threshold"):
         raise ValueError("promotion_bundle_digest")
     current = client.get_registered_model(name).aliases.get("champion")
-    audit = {
+    audit: PromotionAudit = {
         "target_version": version,
         "previous_version": current,
         "reason": reason,
@@ -182,8 +215,7 @@ def promote(
     mlflow.set_experiment("AgenticSec / Secret Detection")
     with mlflow.start_run(run_name="model-promotion-" + version) as run:
         mlflow.set_tags({"run_kind": "promotion", "family": name, "target_version": version})
-        mlflow.log_dict(audit, "promotion/audit.json")
-        # Compare before changing so a concurrent promotion is not silently overwritten.
+        mlflow.log_dict(dict(audit), "promotion/audit.json")
         if client.get_registered_model(name).aliases.get("champion") != current:
             raise ValueError("concurrent_promotion")
         client.set_registered_model_alias(name, "champion", version)

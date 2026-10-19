@@ -1,5 +1,3 @@
-# ruff: noqa: S106, S603
-
 import argparse
 import json
 import os
@@ -46,10 +44,10 @@ def main() -> None:
             if k not in {"PYTHONPATH", "PYTHONHOME"} and not k.startswith("SECRET_SCANNER_")
         }
         env.update(
-            SECRET_SCANNER_BACKEND="custom",
+            SECRET_SCANNER_BACKEND="custom",  # noqa: S106
             SECRET_SCANNER_MLFLOW_TRACKING_URI=args.tracking_uri,
             SECRET_SCANNER_FINGERPRINT_KEY=secrets.token_hex(32),
-            SECRET_SCANNER_DEVICE="cpu",
+            SECRET_SCANNER_DEVICE="cpu",  # noqa: S106
             SECRET_SCANNER_MODEL_NAME=args.name,
             HF_HUB_OFFLINE="1",
             TRANSFORMERS_OFFLINE="1",

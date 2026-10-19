@@ -70,7 +70,7 @@ def create_app(
         app.state.ready = False
         try:
             runtime = await asyncio.to_thread(runtime_factory, config)
-        except Exception:  # noqa: BLE001 - redact untrusted exception details
+        except Exception:  # noqa: BLE001
             raise RuntimeError(
                 "selected_backend_startup_failed: check champion bundle, dependencies and HMAC key"
                 if config.backend == "custom"

@@ -5,10 +5,13 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import NotRequired, TypedDict
 
 from secret_scanner.infrastructure.data.importers import import_creddata
 from secret_scanner.infrastructure.data.snapshot import (
+    DatasetReference,
+    SnapshotMetadata,
+    SourceRecord,
     fetch_snapshot,
     log_inputs,
     read_snapshot,
@@ -16,7 +19,29 @@ from secret_scanner.infrastructure.data.snapshot import (
     write_snapshot,
 )
 from secret_scanner.infrastructure.data.split import split_records
-from secret_scanner.infrastructure.ml.experiments import eda, start_tracking, train
+from secret_scanner.infrastructure.ml.experiments import (
+    B0TrainResult,
+    EdaResult,
+    FileEvaluation,
+    eda,
+    start_tracking,
+    train,
+)
+
+
+class SplitCheck(TypedDict):
+    split_reproduced: bool
+    group_leakage: int
+    digest: str
+
+
+class DatasetEvaluation(TypedDict):
+    fixed: dict[str, float]
+    end_to_end: FileEvaluation
+    candidate_stats: dict[str, int]
+    split: str
+    test_evaluated: bool
+    run_id: NotRequired[str]
 
 
 def parser() -> argparse.ArgumentParser:
@@ -40,7 +65,9 @@ def parser() -> argparse.ArgumentParser:
     return result
 
 
-def execute(args: argparse.Namespace) -> dict[str, Any]:
+def execute(
+    args: argparse.Namespace,
+) -> DatasetReference | EdaResult | B0TrainResult | SplitCheck | DatasetEvaluation:
     if args.command == "prepare":
         revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"],  # noqa: S607
@@ -48,7 +75,7 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             text=True,
         ).strip()
         records, files = import_creddata(args.creddata, revision)
-        sources = [
+        sources: list[SourceRecord] = [
             {
                 "source": "creddata",
                 "revision": revision,
@@ -65,7 +92,7 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             }
         ]
         records, split = split_records(records, files, args.seed)
-        metadata = {
+        metadata: SnapshotMetadata = {
             "sources": sources,
             "lineage": [
                 {"step": "upstream_source", "revisions": [s["revision"] for s in sources]},
@@ -81,7 +108,9 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             "dataset_policy": "CredData only; other dataset sources disabled",
         }
         path, digest = write_snapshot(args.output / "snapshots", records, files, split, metadata)
-        mlflow = start_tracking(args.tracking_uri)
+        import mlflow
+
+        start_tracking(args.tracking_uri)
         with mlflow.start_run(run_name="dataset-dataset") as run:
             mlflow.log_artifacts(str(path), "snapshot-" + digest)
             uri = f"runs:/{run.info.run_id}/snapshot-{digest}"
@@ -103,7 +132,7 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
                 }
             )
             log_inputs(records, uri, digest)
-            result = {
+            result: DatasetReference = {
                 "snapshot_uri": uri,
                 "digest": digest,
                 "local_snapshot": str(path.resolve()),
@@ -137,14 +166,18 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
         (args.output / "split.json").write_text(json.dumps(audit, indent=2))
         return {"split_reproduced": True, "group_leakage": 0, "digest": args.digest}
     from secret_scanner.infrastructure.extraction.features import HandcraftedFeatures
-    from secret_scanner.infrastructure.ml.b0 import load_bundle
+    from secret_scanner.infrastructure.ml.b0 import B0Scorer, load_bundle
     from secret_scanner.infrastructure.ml.evaluation import FULL_SCAN_PROTOCOL, candidate_metrics
     from secret_scanner.infrastructure.ml.experiments import evaluate_files, fixed_candidates
 
     scorer, manifest = load_bundle(args.bundle)
+    if not isinstance(scorer, B0Scorer):
+        raise TypeError("b0_bundle_required")
     if args.digest not in manifest.provenance.dataset_fingerprints:
         raise ValueError("evaluation_snapshot_mismatch")
-    mlflow = start_tracking(args.tracking_uri)
+    import mlflow
+
+    start_tracking(args.tracking_uri)
     with mlflow.start_run(run_name="dataset-evaluate-" + args.split) as run:
         log_inputs(records, args.snapshot_uri, args.digest)
         mlflow.log_params(
@@ -158,7 +191,7 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
         )
         candidates, labels, stats = fixed_candidates(records, files, args.split)
         scores = scorer.probabilities(HandcraftedFeatures().extract(candidates))
-        result = {
+        result: DatasetEvaluation = {
             "fixed": candidate_metrics(labels, scores, scorer.thresholds.secret_min),
             "end_to_end": evaluate_files(
                 records, files, args.split, scorer, bypass_enabled=not args.disable_bypass
@@ -167,8 +200,8 @@ def execute(args: argparse.Namespace) -> dict[str, Any]:
             "split": args.split,
             "test_evaluated": args.split == "test",
         }
-        mlflow.log_dict(FULL_SCAN_PROTOCOL, "evaluation/protocol.json")
-        mlflow.log_dict(result, "evaluation/results.json")
+        mlflow.log_dict(dict(FULL_SCAN_PROTOCOL), "evaluation/protocol.json")
+        mlflow.log_dict(dict(result), "evaluation/results.json")
         mlflow.log_metrics(result["fixed"])
         result["run_id"] = run.info.run_id
     args.output.mkdir(parents=True, exist_ok=True)
@@ -194,7 +227,7 @@ def main() -> None:
     args = parser().parse_args()
     try:
         result = execute(args)
-    except Exception:  # noqa: BLE001 - never print input, ctx, path, third-party exception or traceback
+    except Exception:  # noqa: BLE001
         print(json.dumps({"error": "dataset_operation_failed"}), file=sys.stderr)
         raise SystemExit(1) from None
     print(json.dumps(result, ensure_ascii=False, indent=2))

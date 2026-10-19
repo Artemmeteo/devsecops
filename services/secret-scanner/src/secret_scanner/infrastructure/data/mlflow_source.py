@@ -1,6 +1,5 @@
 from pathlib import Path
 from tempfile import mkdtemp
-from typing import Any
 
 from mlflow.data.dataset_source import DatasetSource
 from mlflow.data.dataset_source_registry import register_dataset_source
@@ -38,7 +37,7 @@ class SnapshotSource(DatasetSource):
             raise TypeError("invalid_snapshot_reference")
         return cls.from_dict(raw_source)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self) -> dict[str, str]:
         return {
             "type": self._get_source_type(),
             "uri": self.uri,
@@ -47,7 +46,7 @@ class SnapshotSource(DatasetSource):
         }
 
     @classmethod
-    def from_dict(cls, source_dict: dict[str, Any]) -> SnapshotSource:
+    def from_dict(cls, source_dict: dict[str, str]) -> SnapshotSource:
         return cls(source_dict["uri"], source_dict["digest"], source_dict["tracking_uri"])
 
 

@@ -1,11 +1,9 @@
-# ruff: noqa: ANN401
-
 import os
 from pathlib import Path
-from typing import Any
 
 import mlflow.pyfunc
-from pydantic import SecretStr
+import pandas as pd
+from pydantic import JsonValue, SecretStr
 
 from secret_scanner.application.use_cases.scan import ScanService
 from secret_scanner.infrastructure.ml.b0 import build_backend, load_bundle
@@ -14,7 +12,7 @@ from secret_scanner.presentation.http.dto import parse_process_request
 
 
 class B0PythonModel(mlflow.pyfunc.PythonModel):
-    def load_context(self, context: Any) -> None:
+    def load_context(self, context: mlflow.pyfunc.PythonModelContext) -> None:
         directory = Path(context.artifacts["bundle"])
         import json
 
@@ -28,19 +26,22 @@ class B0PythonModel(mlflow.pyfunc.PythonModel):
         self.service = ScanService(build_backend(scorer, SecretStr(key)))
 
     def predict(
-        self, context: Any, model_input: Any, params: dict[str, Any] | None = None
-    ) -> list[dict[str, Any]]:
+        self,
+        context: mlflow.pyfunc.PythonModelContext,
+        model_input: pd.DataFrame | dict[str, list[str]],
+        params: dict[str, JsonValue] | None = None,
+    ) -> list[dict[str, JsonValue]]:
         try:
             values = (
                 model_input["request_json"].tolist()
-                if hasattr(model_input, "columns")
+                if isinstance(model_input, pd.DataFrame)
                 else model_input["request_json"]
             )
             return [
                 self.service.execute(parse_process_request(value.encode())).model_dump(mode="json")
                 for value in values
             ]
-        except Exception:  # noqa: BLE001 - scrub Pydantic input, ctx, locations, third-party errors
+        except Exception:  # noqa: BLE001
             raise ValueError("invalid_prediction_request") from None
 
 

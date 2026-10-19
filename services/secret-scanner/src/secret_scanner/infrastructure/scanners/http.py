@@ -1,5 +1,3 @@
-# ruff: noqa: TRY301, TRY300
-
 from typing import Literal
 
 import httpx
@@ -38,56 +36,62 @@ class HttpScannerBackend:
 
     def ready(self) -> BackendIdentity:
         try:
-            with self.client.stream("GET", "/readyz") as response:
-                body = bytearray()
-                for chunk in response.iter_bytes():
-                    body.extend(chunk)
-                    if len(body) > 16384:
-                        raise ScanUnavailableError
-                if response.status_code != 200:
-                    raise ScanUnavailableError
-            import json
-
-            data = json.loads(body)
-            identity = BackendIdentity.model_validate(data["backend"])
-            if (
-                data["status"] != "ready"
-                or identity.name != self.backend
-                or identity.version != self.version
-            ):
-                raise ScanUnavailableError
-            return identity
+            return self._ready()
         except httpx.TimeoutException:
             raise ScanTimeoutError from None
         except ScanUnavailableError:
             raise
-        except Exception:  # noqa: BLE001 - redact untrusted exception details
+        except Exception:  # noqa: BLE001
             raise ScanUnavailableError from None
+
+    def _ready(self) -> BackendIdentity:
+        with self.client.stream("GET", "/readyz") as response:
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                body.extend(chunk)
+                if len(body) > 16384:
+                    raise ScanUnavailableError
+            if response.status_code != 200:
+                raise ScanUnavailableError
+        import json
+
+        data = json.loads(body)
+        identity = BackendIdentity.model_validate(data["backend"])
+        if (
+            data["status"] != "ready"
+            or identity.name != self.backend
+            or identity.version != self.version
+        ):
+            raise ScanUnavailableError
+        return identity
 
     def scan(self, request: ScanRequest) -> ScanResult:
         try:
-            with self.client.stream("POST", "/scan", json=request_payload(request)) as response:
-                body = bytearray()
-                for chunk in response.iter_bytes():
-                    body.extend(chunk)
-                    if len(body) > MAX_RESPONSE_BYTES:
-                        raise ScanContractError
-                result = parse_response(response.status_code, bytes(body), request)
-            if (
-                result.backend.name != self.backend
-                or result.backend.version != self.version
-                or result.backend.model is not None
-            ):
-                raise ScanContractError
-            if any(f.decision_source != "external_scanner" for f in result.findings):
-                raise ScanContractError
-            return result
+            return self._scan(request)
         except httpx.TimeoutException:
             raise ScanTimeoutError from None
         except ScanUnavailableError:
             raise
-        except Exception:  # noqa: BLE001 - redact untrusted exception details
+        except Exception:  # noqa: BLE001
             raise ScanUnavailableError from None
+
+    def _scan(self, request: ScanRequest) -> ScanResult:
+        with self.client.stream("POST", "/scan", json=request_payload(request)) as response:
+            body = bytearray()
+            for chunk in response.iter_bytes():
+                body.extend(chunk)
+                if len(body) > MAX_RESPONSE_BYTES:
+                    raise ScanContractError
+            result = parse_response(response.status_code, bytes(body), request)
+        if (
+            result.backend.name != self.backend
+            or result.backend.version != self.version
+            or result.backend.model is not None
+        ):
+            raise ScanContractError
+        if any(f.decision_source != "external_scanner" for f in result.findings):
+            raise ScanContractError
+        return result
 
     def close(self) -> None:
         self.client.close()

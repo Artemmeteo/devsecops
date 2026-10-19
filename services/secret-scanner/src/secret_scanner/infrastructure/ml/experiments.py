@@ -8,7 +8,7 @@ import subprocess
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any
+from typing import NotRequired, TypedDict
 
 from pydantic import SecretStr
 
@@ -28,6 +28,7 @@ from secret_scanner.infrastructure.extraction.features import (
     entropy,
 )
 from secret_scanner.infrastructure.ml.b0 import B0Scorer, build_backend, load_bundle, save_bundle
+from secret_scanner.infrastructure.ml.bundles import HybridScorer, Scorer
 from secret_scanner.infrastructure.ml.evaluation import (
     FULL_SCAN_PROTOCOL,
     PROTOCOL,
@@ -39,19 +40,76 @@ from secret_scanner.infrastructure.ml.evaluation import (
 EXPERIMENT = "AgenticSec / Secret Detection"
 
 
-def start_tracking(uri: str) -> Any:  # noqa: ANN401 - optional MLflow module
+class ClassSupport(TypedDict):
+    samples: int
+    repositories: int
+
+
+class CharacterStatistics(TypedDict):
+    mean_length: float
+    median_length: int
+    digit_only: int
+    contains_whitespace: int
+    mean_entropy: float
+
+
+class EdaSummary(TypedDict):
+    files: int
+    annotations: int
+    repositories: int
+    original_labels: dict[str, int]
+    normalized_binary: dict[str, int]
+    context_status: dict[str, int]
+    splits: dict[str, int]
+    multiline: int
+    class_suggestions: dict[str, ClassSupport]
+    audit_reasons: dict[str, int]
+    duplicate_file_contents: int
+    duplicate_annotation_values: int
+    scope: str
+    character_statistics: NotRequired[CharacterStatistics]
+
+
+class EdaResult(TypedDict):
+    run_id: str
+    summary: EdaSummary
+
+
+class FileEvaluation(TypedDict):
+    metrics: dict[str, float]
+    coverage: dict[str, int]
+    slices: dict[str, dict[str, float]]
+    bypass_enabled: bool
+
+
+class B0TrainResult(TypedDict):
+    run_id: str
+    bundle_uri: str
+    snapshot_uri: str
+    snapshot_sha256: str
+    threshold: float
+    fixed_validation: dict[str, float]
+    end_to_end_validation: FileEvaluation
+    train: dict[str, int]
+    validation: dict[str, int]
+    roundtrip_max_abs_error: float
+    test_evaluated: bool
+    runtime_seconds: float
+    pyfunc_parity: NotRequired[bool]
+
+
+def start_tracking(uri: str) -> None:
     import mlflow
 
     from secret_scanner.infrastructure.registry.mlflow import validate_tracking_uri
 
     mlflow.set_tracking_uri(validate_tracking_uri(uri))
     mlflow.set_experiment(EXPERIMENT)
-    return mlflow
 
 
 def eda(
     snapshot: Path, digest: str, snapshot_uri: str, tracking_uri: str, output: Path
-) -> dict[str, Any]:
+) -> EdaResult:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -75,7 +133,7 @@ def eda(
                 "binary_positive": sum(r.binary_label is True for r in rows),
             }
         )
-    support = {
+    support: dict[str, ClassSupport] = {
         category: {
             "samples": sum(
                 r.normalized_category == category and r.binary_label is True for r in records
@@ -90,7 +148,7 @@ def eda(
         }
         for category in ("password", "api_token", "private_key", "unknown")
     }
-    summary: dict[str, Any] = {
+    summary: EdaSummary = {
         "files": len(files),
         "annotations": len(records),
         "repositories": len({r.repository_id for r in records if r.path in files}),
@@ -138,7 +196,9 @@ def eda(
         "mean_entropy": sum(entropy(v) for v in values) / len(values),
     }
     (output / "summary.json").write_text(json.dumps(summary, indent=2))
-    mlflow = start_tracking(tracking_uri)
+    import mlflow
+
+    start_tracking(tracking_uri)
     with mlflow.start_run(run_name="dataset-eda") as run:
         log_inputs(records, snapshot_uri, digest)
         mlflow.log_params(
@@ -162,7 +222,7 @@ def eda(
             }
         )
         mlflow.log_artifacts(str(output), "eda")
-        result = {"run_id": run.info.run_id, "summary": summary}
+        result: EdaResult = {"run_id": run.info.run_id, "summary": summary}
     return result
 
 
@@ -205,10 +265,10 @@ def evaluate_files(
     records: list[CanonicalSample],
     files: dict[str, str],
     split: str,
-    scorer: Any,  # noqa: ANN401
+    scorer: Scorer,
     *,
     bypass_enabled: bool = True,
-) -> dict[str, Any]:
+) -> FileEvaluation:
     key = SecretStr(secrets.token_hex(32))
     backend = build_backend(scorer, key, bypass_enabled=bypass_enabled)
     annotations = [r for r in records if r.split == split]
@@ -253,14 +313,14 @@ def evaluate_files(
     metrics["average_file_latency_ms"] = (
         1000 * metrics["runtime_seconds"] / max(1, coverage["scanned"])
     )
-    if hasattr(scorer, "encoder"):
+    if isinstance(scorer, HybridScorer):
         metrics["encoder_peak_mps_mib"] = scorer.encoder.peak_mps_bytes / 1048576
         metrics["encoder_cache_hits"] = float(scorer.encoder.hits)
         metrics["encoder_encoded_contexts"] = float(scorer.encoder.misses)
     metrics["needs_review_rate"] = (
         sum(f.decision == "needs_review" for f in findings) / len(candidates) if candidates else 0.0
     )
-    slices = {}
+    slices: dict[str, dict[str, float]] = {}
     for kind in sorted({file_type(path) for path in paths}):
         subset = {p for p in paths if file_type(p) == kind}
         slices[kind] = end_to_end(
@@ -280,7 +340,7 @@ def evaluate_files(
 
 def train(
     snapshot: Path, digest: str, snapshot_uri: str, tracking_uri: str, output: Path, project: Path
-) -> dict[str, Any]:
+) -> B0TrainResult:
     from catboost import CatBoostClassifier
 
     records, files = read_snapshot(snapshot, digest)
@@ -292,7 +352,9 @@ def train(
     features = HandcraftedFeatures()
     train_x = features.extract(train_c)
     val_x = features.extract(val_c)
-    mlflow = start_tracking(tracking_uri)
+    import mlflow
+
+    start_tracking(tracking_uri)
     output.mkdir(parents=True, exist_ok=True)
     git_commit = subprocess.check_output(
         ["git", "rev-parse", "HEAD"],  # noqa: S607
@@ -350,11 +412,13 @@ def train(
         bundle = output / "bundle"
         save_bundle(bundle, scorer, run.info.run_id, digest, git_commit, project / "uv.lock")
         restored, _ = load_bundle(bundle)
+        if not isinstance(restored, B0Scorer):
+            raise TypeError("b0_bundle_required")
         parity = max(abs(a - b) for a, b in zip(scores, restored.probabilities(val_x), strict=True))
         if parity > 1e-12:
             raise ValueError("bundle_parity_failed")
         e2e = evaluate_files(records, files, "validation", restored)
-        result = {
+        result: B0TrainResult = {
             "run_id": run.info.run_id,
             "bundle_uri": f"runs:/{run.info.run_id}/bundle",
             "snapshot_uri": snapshot_uri,
@@ -371,8 +435,8 @@ def train(
         mlflow.log_metrics({"validation_" + k: v for k, v in metrics.items()})
         mlflow.log_metrics({"e2e_validation_" + k: v for k, v in e2e["metrics"].items()})
         mlflow.log_metric("roundtrip_max_abs_error", parity)
-        mlflow.log_dict(FULL_SCAN_PROTOCOL, "evaluation/protocol.json")
-        mlflow.log_dict(result, "evaluation/results.json")
+        mlflow.log_dict(dict(FULL_SCAN_PROTOCOL), "evaluation/protocol.json")
+        mlflow.log_dict(dict(result), "evaluation/results.json")
         mlflow.log_dict(
             {"train": train_stats, "validation": val_stats}, "evaluation/candidate_coverage.json"
         )
@@ -388,7 +452,6 @@ def train(
 
         pyfunc_dir = output / "pyfunc"
         save_pyfunc(bundle, pyfunc_dir, project)
-        # Same key only in the current process, never logged or bundled.
         original_key = os.environ.get("SECRET_SCANNER_FINGERPRINT_KEY")
         os.environ["SECRET_SCANNER_FINGERPRINT_KEY"] = secrets.token_hex(32)
         try:
@@ -403,7 +466,10 @@ def train(
             )
             import pandas as pd
 
-            prediction = pyfunc.predict(pd.DataFrame({"request_json": [request]}))[0]
+            predictions = pyfunc.predict(pd.DataFrame({"request_json": [request]}))
+            if not isinstance(predictions, list):
+                raise TypeError("pyfunc_output")
+            prediction = predictions[0]
             direct = (
                 build_backend(restored, SecretStr(os.environ["SECRET_SCANNER_FINGERPRINT_KEY"]))
                 .scan(
@@ -432,6 +498,6 @@ def train(
             else:
                 os.environ["SECRET_SCANNER_FINGERPRINT_KEY"] = original_key
         mlflow.log_artifacts(str(pyfunc_dir), "pyfunc")
-        mlflow.log_dict(result, "evaluation/results.json")
+        mlflow.log_dict(dict(result), "evaluation/results.json")
         (output / "results.json").write_text(json.dumps(result, indent=2))
     return result

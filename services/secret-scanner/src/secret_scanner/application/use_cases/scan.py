@@ -18,7 +18,7 @@ class ScanService:
                 result = self._backend.scan(request)
             except ScanUnavailableError:
                 raise
-            except Exception:  # noqa: BLE001 - redact all third-party exception types
+            except Exception:  # noqa: BLE001
                 raise ScanUnavailableError from None
             return validate_result(request, result)
 

@@ -39,7 +39,7 @@ class MlflowModelRegistry:
     ) -> ResolvedModel:
         try:
             result = self._resolve(name, version=version, alias=alias)
-        except Exception:  # noqa: BLE001 - never expose upstream exception text
+        except Exception:  # noqa: BLE001
             raise RegistryError from None
         return result
 
@@ -63,7 +63,6 @@ class MlflowModelRegistry:
         if record.run_id is None or record.source is None:
             raise RegistryError
         run = self._client.get_run(record.run_id)
-        # Only this tracking server's proxied run artifacts are accepted.
         prefix = run.info.artifact_uri.rstrip("/") + "/"
         source = record.source
         runs_prefix = f"runs:/{record.run_id}/"
@@ -102,12 +101,11 @@ class MlflowModelLoader:
     def download(self, model: ResolvedModel, destination: Path) -> DownloadedBundle:
         try:
             result = self._download(model, destination)
-        except Exception:  # noqa: BLE001 - never expose upstream exception text
+        except Exception:  # noqa: BLE001
             raise RegistryError from None
         return result
 
     def _download(self, model: ResolvedModel, destination: Path) -> DownloadedBundle:
-        # Recheck concrete version against the server; never re-resolve an alias here.
         pinned = MlflowModelRegistry(self._uri).resolve(
             model.identity.name, version=model.identity.version
         )

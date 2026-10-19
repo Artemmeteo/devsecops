@@ -52,91 +52,42 @@ class CascadeBackend:
         findings = []
         candidate_count = 0
         for source in request.files:
-            current = []
             if "\x00" in source.content.get_secret_value():
                 coverage.append(
                     FileCoverage(path=source.path, status="skipped", reason="binary_content")
                 )
                 continue
-            try:
-                if candidate_count >= self.max_candidates:
-                    raise OverflowError("candidate_limit")  # noqa: TRY301 - scrubbed boundary
-                candidates = self.extractor.extract(source)
-                candidate_count += len(candidates)
-                if candidate_count > self.max_candidates:
-                    raise OverflowError("candidate_limit")  # noqa: TRY301 - scrubbed boundary
-                remaining = []
-                for candidate in candidates:
-                    match = self.bypass.match(candidate) if self.bypass_enabled else None
-                    if match is None:
-                        remaining.append(candidate)
-                    else:
-                        rule, kind = match
-                        current.append(
-                            Finding(
-                                path=candidate.path,
-                                span=candidate.span,
-                                secret_type=kind,
-                                decision_source="rule",
-                                reason_codes=(ReasonCode.rule_match,),
-                                rule_id=rule,
-                                rule_version=self.identity.rules_version,
-                                fingerprint=self.fingerprinter.fingerprint(candidate.raw_value),
-                            )
-                        )
-                if remaining:
-                    batch = tuple(remaining)
-                    rows = self.features.extract(batch)
-                    if len(rows) != len(batch) or any(
-                        len(row) != len(self.features.feature_order) for row in rows
-                    ):
-                        raise ValueError("feature_shape")  # noqa: TRY301 - scrubbed boundary
-                    predictions = self.scorer.score(batch, rows)
-                    if len(predictions) != len(batch) or tuple(
-                        p.candidate_id for p in predictions
-                    ) != tuple(c.candidate_id for c in batch):
-                        raise ValueError("prediction_alignment")  # noqa: TRY301 - scrubbed boundary
-                    for candidate, prediction in zip(batch, predictions, strict=True):
-                        if prediction.decision == "non_secret":
-                            continue
-                        kind = max(
-                            (
-                                p
-                                for p in prediction.probabilities
-                                if p.secret_type != SecretType.non_secret
-                            ),
-                            key=lambda p: p.probability,
-                        ).secret_type
-                        current.append(
-                            Finding(
-                                path=candidate.path,
-                                span=candidate.span,
-                                secret_type=kind,
-                                decision_source="model",
-                                decision=prediction.decision,
-                                score=prediction.p_secret,
-                                reason_codes=prediction.reason_codes,
-                                fingerprint=self.fingerprinter.fingerprint(candidate.raw_value),
-                            )
-                        )
-                coverage.append(
-                    FileCoverage(
-                        path=source.path,
-                        status="scanned",
-                        extraction_mode="syntax_and_text"
-                        if source.path.endswith(".py")
-                        else "text_fallback",
-                    )
-                )
-                findings.extend(current)
-            except OverflowError:
+            if candidate_count >= self.max_candidates:
                 coverage.append(
                     FileCoverage(path=source.path, status="skipped", reason="resource_limit")
                 )
-            except Exception:  # noqa: BLE001 - neither exception text nor source crosses boundary
+                continue
+            try:
+                candidates = self.extractor.extract(source)
+            except Exception as error:  # noqa: BLE001
+                coverage.append(failure(source.path, error))
+                continue
+            candidate_count += len(candidates)
+            if candidate_count > self.max_candidates:
                 coverage.append(
-                    FileCoverage(path=source.path, status="failed", reason="backend_error")
+                    FileCoverage(path=source.path, status="skipped", reason="resource_limit")
                 )
+                continue
+            try:
+                current = self._classify(candidates)
+            except Exception as error:  # noqa: BLE001
+                coverage.append(failure(source.path, error))
+                continue
+            coverage.append(
+                FileCoverage(
+                    path=source.path,
+                    status="scanned",
+                    extraction_mode="syntax_and_text"
+                    if source.path.endswith(".py")
+                    else "text_fallback",
+                )
+            )
+            findings.extend(current)
         unique = {(f.path, f.span): f for f in reversed(findings)}
         return scan_result(
             request.request_id,
@@ -145,3 +96,63 @@ class CascadeBackend:
             self.identity,
             (perf_counter() - started) * 1000,
         )
+
+    def _classify(self, candidates: tuple[Candidate, ...]) -> list[Finding]:
+        current = []
+        remaining = []
+        for candidate in candidates:
+            match = self.bypass.match(candidate) if self.bypass_enabled else None
+            if match is None:
+                remaining.append(candidate)
+            else:
+                rule, kind = match
+                current.append(
+                    Finding(
+                        path=candidate.path,
+                        span=candidate.span,
+                        secret_type=kind,
+                        decision_source="rule",
+                        reason_codes=(ReasonCode.rule_match,),
+                        rule_id=rule,
+                        rule_version=self.identity.rules_version,
+                        fingerprint=self.fingerprinter.fingerprint(candidate.raw_value),
+                    )
+                )
+        if remaining:
+            batch = tuple(remaining)
+            rows = self.features.extract(batch)
+            if len(rows) != len(batch) or any(
+                len(row) != len(self.features.feature_order) for row in rows
+            ):
+                raise ValueError("feature_shape")
+            predictions = self.scorer.score(batch, rows)
+            if len(predictions) != len(batch) or tuple(
+                p.candidate_id for p in predictions
+            ) != tuple(c.candidate_id for c in batch):
+                raise ValueError("prediction_alignment")
+            for candidate, prediction in zip(batch, predictions, strict=True):
+                if prediction.decision == "non_secret":
+                    continue
+                kind = max(
+                    (p for p in prediction.probabilities if p.secret_type != SecretType.non_secret),
+                    key=lambda p: p.probability,
+                ).secret_type
+                current.append(
+                    Finding(
+                        path=candidate.path,
+                        span=candidate.span,
+                        secret_type=kind,
+                        decision_source="model",
+                        decision=prediction.decision,
+                        score=prediction.p_secret,
+                        reason_codes=prediction.reason_codes,
+                        fingerprint=self.fingerprinter.fingerprint(candidate.raw_value),
+                    )
+                )
+        return current
+
+
+def failure(path: str, error: Exception) -> FileCoverage:
+    if isinstance(error, OverflowError):
+        return FileCoverage(path=path, status="skipped", reason="resource_limit")
+    return FileCoverage(path=path, status="failed", reason="backend_error")

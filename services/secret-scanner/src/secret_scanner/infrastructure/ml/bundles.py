@@ -1,11 +1,9 @@
-# ruff: noqa: ANN401
-
 import importlib.metadata
 import json
 import shutil
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from secret_scanner.domain.bundle import (
     BundleManifest,
@@ -37,6 +35,11 @@ from secret_scanner.infrastructure.ml.context import (
 from secret_scanner.infrastructure.ml.integrity import verify_files
 from secret_scanner.infrastructure.ml.stacking import MLPHead, meta_features
 
+if TYPE_CHECKING:
+    import numpy as np
+    from catboost import CatBoostClassifier
+    from numpy.typing import NDArray
+
 CLASS_ORDER = (
     ClassMapping(label="0", secret_type=SecretType.non_secret),
     ClassMapping(label="1", secret_type=SecretType.credential),
@@ -46,9 +49,9 @@ CLASS_ORDER = (
 class HybridScorer:
     def __init__(
         self,
-        a: Any,
+        a: CatBoostClassifier,
         head: MLPHead,
-        meta: Any,
+        meta: CatBoostClassifier,
         encoder: FrozenContextEncoder,
         thresholds: Thresholds,
     ) -> None:
@@ -61,7 +64,11 @@ class HybridScorer:
         self.bundle_sha256: str | None = None
         self.training_run_id: str | None = None
 
-    def predict(self, features: Any, embeddings: Any) -> list[float]:
+    def predict(
+        self,
+        features: tuple[tuple[float, ...], ...] | NDArray[np.float64],
+        embeddings: tuple[tuple[float, ...], ...] | NDArray[np.float32],
+    ) -> list[float]:
         import numpy as np
 
         if len(features) == 0:
@@ -109,6 +116,9 @@ class HybridScorer:
         )
 
 
+type Scorer = B0Scorer | HybridScorer
+
+
 def write_manifest(directory: Path, manifest: BundleManifest) -> BundleManifest:
     roles = {c.path: c.role for c in manifest.components}
     components = []
@@ -126,9 +136,9 @@ def write_manifest(directory: Path, manifest: BundleManifest) -> BundleManifest:
 def save_hybrid(
     directory: Path,
     variant: Literal["E0", "E1"],
-    a: Any,
+    a: CatBoostClassifier,
     head: MLPHead,
-    meta: Any,
+    meta: CatBoostClassifier,
     encoder_dir: Path,
     policy: ContextPolicy,
     thresholds: Thresholds,
@@ -142,15 +152,15 @@ def save_hybrid(
     directory.mkdir(parents=True, exist_ok=False)
     a.save_model(str(directory / "model.cbm"))
     meta.save_model(str(directory / "meta.cbm"))
-    np.savez(directory / "head.npz", **head.state)
+    np.savez(directory / "head.npz", allow_pickle=False, **head.state)
     target = directory / "encoder"
     target.mkdir()
     import torch
     from safetensors.torch import save_file
 
     state = torch.load(encoder_dir / "pytorch_model.bin", map_location="cpu", weights_only=True)
-    shards: list[dict[str, Any]] = []
-    current: dict[str, Any] = {}
+    shards: list[dict[str, torch.Tensor]] = []
+    current: dict[str, torch.Tensor] = {}
     size = 0
     total = 0
     for name, tensor in state.items():
@@ -335,7 +345,7 @@ def verify(directory: Path) -> BundleManifest:
 
 def load(
     directory: Path, *, device: str = "cpu", cache: Path | None = None, snapshot: str = "inference"
-) -> tuple[Any, BundleManifest]:
+) -> tuple[Scorer, BundleManifest]:
     import numpy as np
     from catboost import CatBoostClassifier
 
@@ -345,7 +355,7 @@ def load(
     if list(a.classes_) != [0, 1] or len(a.feature_names_) != len(FEATURE_ORDER):
         raise ValueError("model_class_or_feature_order")
     if manifest.variant == "B0":
-        scorer: Any = B0Scorer(a, manifest.thresholds, manifest.class_order)
+        scorer: Scorer = B0Scorer(a, manifest.thresholds, manifest.class_order)
     else:
         policy = ContextPolicy.model_validate_json((directory / "context.json").read_bytes())
         expected = CODEBERT if manifest.variant == "E0" else CODET5

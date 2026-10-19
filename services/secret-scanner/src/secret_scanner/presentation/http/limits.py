@@ -81,7 +81,7 @@ class RequestLimits:
         except TimeoutError:
             if not started:
                 await error(408, "request_timeout", "Request timed out")
-        except Exception:  # noqa: BLE001 - no exception chain or input reaches ASGI server logging
+        except Exception:  # noqa: BLE001
             if not started:
                 await error(500, "internal_error", "Internal error")
         finally:

@@ -1,4 +1,3 @@
-# ruff: noqa: S101, S603, BLE001
 import argparse
 import asyncio
 import json
@@ -131,7 +130,7 @@ for backend, version, port, python, executable in [
                         break
                 except HTTPError:
                     raise RuntimeError("native_service_not_ready") from None
-                except Exception:
+                except OSError:
                     time.sleep(0.2)
             if not ready:
                 raise RuntimeError("native_service_not_ready")

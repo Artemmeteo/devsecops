@@ -1,10 +1,8 @@
-# ruff: noqa: TRY301
-
 import importlib.metadata
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import SecretStr
 
@@ -41,6 +39,11 @@ from secret_scanner.infrastructure.extraction.features import (
 )
 from secret_scanner.infrastructure.extraction.rules import BYPASS_ALLOWLIST, StructuralBypass
 
+if TYPE_CHECKING:
+    from catboost import CatBoostClassifier
+
+    from secret_scanner.infrastructure.ml.bundles import Scorer
+
 PREPROCESSING = Preprocessing(
     version="canonical-2.1",
     unicode_normalization="none",
@@ -53,7 +56,7 @@ PREPROCESSING = Preprocessing(
 class B0Scorer:
     def __init__(
         self,
-        model: Any,  # noqa: ANN401 - optional CatBoost object
+        model: CatBoostClassifier,
         thresholds: Thresholds,
         class_order: tuple[ClassMapping, ...],
     ) -> None:
@@ -189,87 +192,91 @@ def save_bundle(
     return manifest
 
 
-def load_bundle(directory: Path) -> tuple[B0Scorer, BundleManifest]:
+def load_bundle(directory: Path) -> tuple[Scorer, BundleManifest]:
     try:
-        metadata = json.loads((directory / "manifest.json").read_bytes())
-        if metadata.get("variant"):
-            from secret_scanner.infrastructure.ml.bundles import load
-
-            return load(directory)
-        manifest = BundleManifest.model_validate_json((directory / "manifest.json").read_bytes())
-        allowed = {c.path for c in manifest.components} | {"manifest.json"}
-        if allowed != {
-            "model.cbm",
-            "extractor.json",
-            "features.json",
-            "rules.json",
-            "labels.json",
-            "dependencies.lock",
-            "manifest.json",
-        }:
-            raise ValueError("bundle_component_set")
-        from secret_scanner.infrastructure.ml.integrity import verify_files
-
-        verify_files(directory, manifest)
-        expected_order = (
-            ClassMapping(label="0", secret_type=SecretType.non_secret),
-            ClassMapping(label="1", secret_type=SecretType.other_secret),
-        )
-        if (
-            manifest.pipeline_kind != "b0"
-            or tuple(f.name for f in manifest.feature_order) != FEATURE_ORDER
-            or manifest.feature_schema_version != FEATURE_VERSION
-            or manifest.extractor_version != EXTRACTOR_VERSION
-            or manifest.rules_version != RULES_VERSION
-            or manifest.preprocessing != PREPROCESSING
-            or manifest.class_order != expected_order
-        ):
-            raise ValueError("unsupported_bundle_config")
-        if json.loads((directory / "features.json").read_text()) != {
-            "version": FEATURE_VERSION,
-            "order": list(FEATURE_ORDER),
-        }:
-            raise ValueError("feature_config_mismatch")
-        if json.loads((directory / "rules.json").read_text()) != {
-            "version": RULES_VERSION,
-            "bypass_enabled": True,
-            "allowlist": list(BYPASS_ALLOWLIST),
-        }:
-            raise ValueError("rules_config_mismatch")
-        if json.loads((directory / "extractor.json").read_text()) != {
-            "version": EXTRACTOR_VERSION,
-            "preprocessing": PREPROCESSING.model_dump(),
-        }:
-            raise ValueError("extractor_config_mismatch")
-        if json.loads((directory / "labels.json").read_text()) != {
-            "version": "labels-2.1",
-            "task": "binary",
-            "unknown_positive_type": True,
-        }:
-            raise ValueError("label_config_mismatch")
-        if sha(directory / "dependencies.lock") != manifest.provenance.dependency_lock_sha256:
-            raise ValueError("dependency_lock_mismatch")
-        if any(feature.dtype != "float64" for feature in manifest.feature_order):
-            raise ValueError("unsupported_feature_dtype")
-        for dep in manifest.dependencies:
-            if importlib.metadata.version(dep.name) != dep.version:
-                raise ValueError("dependency_mismatch")
-        from catboost import CatBoostClassifier
-
-        model = CatBoostClassifier()
-        model.load_model(str(directory / "model.cbm"))
-        if list(model.classes_) != [0, 1] or len(model.feature_names_) != len(FEATURE_ORDER):
-            raise ValueError("model_schema_mismatch")
-        scorer = B0Scorer(model, manifest.thresholds, manifest.class_order)
-        scorer.bundle_sha256 = sha(directory / "manifest.json")
-        scorer.training_run_id = manifest.provenance.training_run_id
-        return scorer, manifest  # noqa: TRY300 - verified loader boundary
-    except Exception:  # noqa: BLE001 - fixed boundary, no model/input/exception payload
+        return read_bundle(directory)
+    except Exception:  # noqa: BLE001
         raise ValueError("invalid_b0_bundle") from None
 
 
+def read_bundle(directory: Path) -> tuple[Scorer, BundleManifest]:
+    metadata = json.loads((directory / "manifest.json").read_bytes())
+    if metadata.get("variant"):
+        from secret_scanner.infrastructure.ml.bundles import load
+
+        return load(directory)
+    manifest = BundleManifest.model_validate_json((directory / "manifest.json").read_bytes())
+    allowed = {c.path for c in manifest.components} | {"manifest.json"}
+    if allowed != {
+        "model.cbm",
+        "extractor.json",
+        "features.json",
+        "rules.json",
+        "labels.json",
+        "dependencies.lock",
+        "manifest.json",
+    }:
+        raise ValueError("bundle_component_set")
+    from secret_scanner.infrastructure.ml.integrity import verify_files
+
+    verify_files(directory, manifest)
+    expected_order = (
+        ClassMapping(label="0", secret_type=SecretType.non_secret),
+        ClassMapping(label="1", secret_type=SecretType.other_secret),
+    )
+    if (
+        manifest.pipeline_kind != "b0"
+        or tuple(f.name for f in manifest.feature_order) != FEATURE_ORDER
+        or manifest.feature_schema_version != FEATURE_VERSION
+        or manifest.extractor_version != EXTRACTOR_VERSION
+        or manifest.rules_version != RULES_VERSION
+        or manifest.preprocessing != PREPROCESSING
+        or manifest.class_order != expected_order
+    ):
+        raise ValueError("unsupported_bundle_config")
+    if json.loads((directory / "features.json").read_text()) != {
+        "version": FEATURE_VERSION,
+        "order": list(FEATURE_ORDER),
+    }:
+        raise ValueError("feature_config_mismatch")
+    if json.loads((directory / "rules.json").read_text()) != {
+        "version": RULES_VERSION,
+        "bypass_enabled": True,
+        "allowlist": list(BYPASS_ALLOWLIST),
+    }:
+        raise ValueError("rules_config_mismatch")
+    if json.loads((directory / "extractor.json").read_text()) != {
+        "version": EXTRACTOR_VERSION,
+        "preprocessing": PREPROCESSING.model_dump(),
+    }:
+        raise ValueError("extractor_config_mismatch")
+    if json.loads((directory / "labels.json").read_text()) != {
+        "version": "labels-2.1",
+        "task": "binary",
+        "unknown_positive_type": True,
+    }:
+        raise ValueError("label_config_mismatch")
+    if sha(directory / "dependencies.lock") != manifest.provenance.dependency_lock_sha256:
+        raise ValueError("dependency_lock_mismatch")
+    if any(feature.dtype != "float64" for feature in manifest.feature_order):
+        raise ValueError("unsupported_feature_dtype")
+    for dep in manifest.dependencies:
+        if importlib.metadata.version(dep.name) != dep.version:
+            raise ValueError("dependency_mismatch")
+    from catboost import CatBoostClassifier
+
+    model = CatBoostClassifier()
+    model.load_model(str(directory / "model.cbm"))
+    if list(model.classes_) != [0, 1] or len(model.feature_names_) != len(FEATURE_ORDER):
+        raise ValueError("model_schema_mismatch")
+    scorer = B0Scorer(model, manifest.thresholds, manifest.class_order)
+    scorer.bundle_sha256 = sha(directory / "manifest.json")
+    scorer.training_run_id = manifest.provenance.training_run_id
+    return scorer, manifest
+
+
 def build_backend(
-    scorer: Any,  # noqa: ANN401
+    scorer: Scorer,
     key: SecretStr,
     *,
     bypass_enabled: bool = True,

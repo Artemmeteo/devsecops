@@ -1,11 +1,14 @@
-# ruff: noqa: ANN401
-
 import hashlib
-from typing import Any
+from typing import TYPE_CHECKING, TypedDict
 
-from pydantic import Field
+from pydantic import Field, JsonValue
 
 from secret_scanner.domain.base import ValueModel
+
+if TYPE_CHECKING:
+    import numpy as np
+    from catboost import CatBoostClassifier
+    from numpy.typing import ArrayLike, NDArray
 
 
 class StackConfig(ValueModel):
@@ -24,7 +27,28 @@ class StackConfig(ValueModel):
     )
 
 
-def fit_a(x: Any, y: Any, config: StackConfig) -> Any:
+class FoldPrediction(TypedDict):
+    candidate_id: str
+    group: str
+    p_a: float
+    p_b: float
+
+
+class FoldProvenance(TypedDict):
+    fold: int
+    train_groups: list[str]
+    train_groups_sha256: str
+    heldout_groups: list[str]
+    predictions: list[FoldPrediction]
+
+
+class OofProvenance(TypedDict):
+    version: str
+    folds: list[FoldProvenance]
+    config: dict[str, JsonValue]
+
+
+def fit_a(x: NDArray[np.float64], y: NDArray[np.int64], config: StackConfig) -> CatBoostClassifier:
     from catboost import CatBoostClassifier
 
     model = CatBoostClassifier(
@@ -43,10 +67,10 @@ def fit_a(x: Any, y: Any, config: StackConfig) -> Any:
 
 
 class MLPHead:
-    def __init__(self, state: dict[str, Any]) -> None:
+    def __init__(self, state: dict[str, NDArray[np.float32]]) -> None:
         self.state = state
 
-    def predict(self, values: Any) -> Any:
+    def predict(self, values: ArrayLike) -> NDArray[np.float32]:
         import numpy as np
 
         s = self.state
@@ -56,7 +80,7 @@ class MLPHead:
         return 1 / (1 + np.exp(-z))
 
     @classmethod
-    def fit(cls, x: Any, y: Any, config: StackConfig) -> MLPHead:
+    def fit(cls, x: NDArray[np.float32], y: NDArray[np.int64], config: StackConfig) -> MLPHead:
         import numpy as np
         import torch
 
@@ -96,7 +120,9 @@ class MLPHead:
         )
 
 
-def meta_features(a: Any, b: Any, x: Any) -> Any:
+def meta_features(
+    a: NDArray[np.floating], b: NDArray[np.floating], x: NDArray[np.float64]
+) -> NDArray[np.float64]:
     import numpy as np
 
     return np.column_stack(
@@ -104,7 +130,9 @@ def meta_features(a: Any, b: Any, x: Any) -> Any:
     )
 
 
-def group_folds(y: Any, groups: Any, config: StackConfig) -> Any:
+def group_folds(
+    y: NDArray[np.int64], groups: NDArray[np.str_], config: StackConfig
+) -> list[tuple[NDArray[np.intp], NDArray[np.intp]]]:
     import numpy as np
     from sklearn.model_selection import StratifiedGroupKFold
 
@@ -126,14 +154,19 @@ def group_folds(y: Any, groups: Any, config: StackConfig) -> Any:
 
 
 def fit_stack(
-    x: Any, embeddings: Any, y: Any, groups: Any, ids: Any, config: StackConfig
-) -> tuple[Any, MLPHead, Any, dict[str, Any]]:
+    x: NDArray[np.float64],
+    embeddings: NDArray[np.float32],
+    y: NDArray[np.int64],
+    groups: NDArray[np.str_],
+    ids: NDArray[np.str_],
+    config: StackConfig,
+) -> tuple[CatBoostClassifier, MLPHead, CatBoostClassifier, OofProvenance]:
     import numpy as np
     from catboost import CatBoostClassifier
 
     oof_a = np.full(len(y), np.nan)
     oof_b = np.full(len(y), np.nan)
-    provenance = []
+    provenance: list[FoldProvenance] = []
     for number, (train, hold) in enumerate(group_folds(y, groups, config)):
         a = fit_a(x[train], y[train], config)
         b = MLPHead.fit(embeddings[train], y[train], config)

@@ -1,6 +1,4 @@
-# ruff: noqa: TRY301
-
-from typing import Any
+from typing import TypedDict
 
 import httpx
 
@@ -17,7 +15,18 @@ from secret_scanner.presentation.http.dto import ErrorDTO, ProcessResponseDTO
 MAX_RESPONSE_BYTES = 8_388_608
 
 
-def request_payload(request: ScanRequest) -> dict[str, Any]:
+class FilePayload(TypedDict):
+    path: str
+    content: str
+
+
+class RequestPayload(TypedDict):
+    request_id: str
+    revision: str | None
+    files: list[FilePayload]
+
+
+def request_payload(request: ScanRequest) -> RequestPayload:
     return {
         "request_id": request.request_id,
         "revision": request.revision,
@@ -28,20 +37,13 @@ def request_payload(request: ScanRequest) -> dict[str, Any]:
 def parse_response(status: int, body: bytes, request: ScanRequest) -> ScanResult:
     if status in {200, 503}:
         try:
-            result = ScanResult.model_validate(
-                ProcessResponseDTO.model_validate_json(body).model_dump()
-            )
-            validate_result(request, result)
-            if (status == 503) != (result.status == "failed"):
-                raise ValueError("status_mismatch")
-        except Exception:  # noqa: BLE001 - redact untrusted exception details
+            return parse_result(status, body, request)
+        except Exception:  # noqa: BLE001
             if status == 200:
                 raise ScanContractError from None
-        else:
-            return result
     try:
         error = ErrorDTO.model_validate_json(body)
-    except Exception:  # noqa: BLE001 - redact untrusted exception details
+    except Exception:  # noqa: BLE001
         raise ScanContractError from None
     expected = {
         413: "request_too_large",
@@ -61,6 +63,14 @@ def parse_response(status: int, body: bytes, request: ScanRequest) -> ScanResult
     if status in {503, 500}:
         raise ScanUnavailableError
     raise ScanContractError
+
+
+def parse_result(status: int, body: bytes, request: ScanRequest) -> ScanResult:
+    result = ScanResult.model_validate(ProcessResponseDTO.model_validate_json(body).model_dump())
+    validate_result(request, result)
+    if (status == 503) != (result.status == "failed"):
+        raise ValueError("status_mismatch")
+    return result
 
 
 class HttpSecretScanClient:

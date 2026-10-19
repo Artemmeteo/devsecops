@@ -1,15 +1,17 @@
-# ruff: noqa: ANN401
-
 import hashlib
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field
 
 from secret_scanner.domain.base import ValueModel
 from secret_scanner.domain.models import Candidate
+
+if TYPE_CHECKING:
+    import torch
+    from transformers import PreTrainedTokenizerBase
 
 CODEBERT = ("microsoft/codebert-base", "3b0952feddeffad0063f274080e3c23d75e7eb39")
 STAR = ("bigcode/starencoder", "ad54e8bf302bc64f8429b275def2e54c488c7fc9")
@@ -41,13 +43,14 @@ def context_parts(candidate: Candidate, policy: ContextPolicy) -> tuple[str, str
     return left, anchor, right
 
 
-def token_ids(tokenizer: Any, candidate: Candidate, policy: ContextPolicy) -> list[int]:
+def token_ids(
+    tokenizer: PreTrainedTokenizerBase, candidate: Candidate, policy: ContextPolicy
+) -> list[int]:
     left, _anchor, right = context_parts(candidate, policy)
 
-    def encode(text: str) -> Any:
+    def encode(text: str) -> list[int]:
         return tokenizer.encode(text, add_special_tokens=False)
 
-    # Reserve the anchor before trimming surroundings. Marker is ordinary vocabulary, never added.
     special = tokenizer.num_special_tokens_to_add(pair=False)
     budget = policy.max_tokens - special
     value = policy.marker if policy.mask_value else candidate.raw_value.get_secret_value()[:128]
@@ -104,7 +107,6 @@ class FrozenContextEncoder:
             self.model = RobertaModel.from_pretrained(str(directory), local_files_only=True)
             self.dimension = 768
         elif model[0] == CODET5[0]:
-            # Matches pinned Salesforce implementation, reviewed during acquisition. No remote code.
             config = json.loads((directory / "config.json").read_text())
             config.pop("model_type", None)
             self.model = T5EncoderModel(T5Config(**config))
@@ -152,7 +154,7 @@ class FrozenContextEncoder:
         import numpy as np
 
         torch = self.torch
-        result: list[Any] = [None] * len(candidates)
+        result: list[tuple[float, ...]] = [()] * len(candidates)
         pending: dict[str, tuple[list[int], list[int], str]] = {}
         for index, candidate in enumerate(candidates):
             key = cache_key(self.snapshot, candidate, self.model_id, self.policy)
@@ -162,7 +164,7 @@ class FrozenContextEncoder:
                 else None
             )
             if row is not None:
-                vector: Any = np.frombuffer(row[0], dtype="float32")
+                vector = np.frombuffer(row[0], dtype="float32")
                 if len(vector) != self.dimension or not np.isfinite(vector).all():
                     raise ValueError("invalid_embedding_cache")
                 result[index] = tuple(vector.tolist())
@@ -222,7 +224,7 @@ class FrozenContextEncoder:
                 self.cache.commit()
         return tuple(result)
 
-    def _forward(self, inputs: dict[str, Any]) -> Any:
+    def _forward(self, inputs: dict[str, torch.Tensor]) -> torch.Tensor:
         torch = self.torch
         with torch.inference_mode():
             hidden = self.model(**inputs).last_hidden_state

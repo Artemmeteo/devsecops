@@ -1,8 +1,9 @@
 import json
-from typing import Any
+
+from pydantic import JsonValue
 
 
-def openapi_contract() -> dict[str, Any]:
+def openapi_contract() -> dict[str, JsonValue]:
     from secret_scanner.bootstrap.settings import Settings
     from secret_scanner.presentation.http.app import create_app
 

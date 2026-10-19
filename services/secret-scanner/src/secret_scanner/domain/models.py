@@ -12,12 +12,12 @@ MAX_TOTAL_BYTES = 2_097_152
 
 
 class SecretType(StrEnum):
-    non_secret = "non_secret"  # noqa: S105 - taxonomy label
+    non_secret = "non_secret"  # noqa: S105
     credential = "credential"
-    password = "password"  # noqa: S105 - taxonomy label
-    api_token = "api_token"  # noqa: S105 - taxonomy label
+    password = "password"  # noqa: S105
+    api_token = "api_token"  # noqa: S105
     private_key = "private_key"
-    other_secret = "other_secret"  # noqa: S105 - taxonomy label
+    other_secret = "other_secret"  # noqa: S105
 
 
 class ReasonCode(StrEnum):

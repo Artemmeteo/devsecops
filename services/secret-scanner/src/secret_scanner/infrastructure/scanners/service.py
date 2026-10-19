@@ -1,5 +1,3 @@
-# ruff: noqa: TRY301, S603
-
 import json
 import os
 import signal
@@ -75,7 +73,7 @@ class ScannerProcess:
                     args += ["-m", "credsweeper", "--version"]
                 else:
                     args += ["version"]
-                completed = subprocess.run(
+                completed = subprocess.run(  # noqa: S603
                     args,
                     env=self.environment(Path(directory)),
                     capture_output=True,
@@ -159,7 +157,7 @@ class ScannerProcess:
             "secret_scanner.infrastructure.scanners.child",
             *self.command(source, report),
         ]
-        process = subprocess.Popen(
+        process = subprocess.Popen(  # noqa: S603
             command,
             cwd=home,
             env=self.environment(home),
@@ -186,12 +184,35 @@ class ScannerProcess:
             ):
                 raise ValueError("scanner_report_unavailable")
         finally:
-            # Kill process group even after parent exit, so no orphan descendants survive.
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             process.wait()
+
+    def _findings(self, request: ScanRequest) -> tuple[Finding, ...]:
+        with self.lock, tempfile.TemporaryDirectory(prefix="ss-", dir="/tmp") as directory:
+            home = Path(directory).resolve()
+            source = home / "input"
+            source.mkdir(mode=0o700)
+            for file in request.files:
+                target = source / file.path
+                if not target.resolve().is_relative_to(source):
+                    raise ValueError("unsafe_scanner_path")
+                target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                with target.open("x", encoding="utf-8", newline="") as stream:
+                    stream.write(file.content.get_secret_value())
+                target.chmod(0o600)
+            report = home / "report.json"
+            self.run(source, report, home)
+            return report_findings(
+                report.read_bytes(),
+                self.config.backend,
+                request,
+                source,
+                self.fingerprinter,
+                self.rules,
+            )
 
     def scan(self, request: ScanRequest) -> ScanResult:
         started = time.perf_counter()
@@ -199,35 +220,15 @@ class ScannerProcess:
         findings: tuple[Finding, ...] = ()
         success = False
         try:
-            with self.lock, tempfile.TemporaryDirectory(prefix="ss-", dir="/tmp") as directory:
-                home = Path(directory).resolve()
-                source = home / "input"
-                source.mkdir(mode=0o700)
-                for file in request.files:
-                    target = source / file.path
-                    if not target.resolve().is_relative_to(source):
-                        raise ValueError("unsafe_scanner_path")
-                    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-                    with target.open("x", encoding="utf-8", newline="") as stream:
-                        stream.write(file.content.get_secret_value())
-                    target.chmod(0o600)
-                report = home / "report.json"
-                self.run(source, report, home)
-                findings = report_findings(
-                    report.read_bytes(),
-                    self.config.backend,
-                    request,
-                    source,
-                    self.fingerprinter,
-                    self.rules,
-                )
-                success = True
+            findings = self._findings(request)
         except TimeoutError:
             reason = "timeout"
         except OverflowError:
             reason = "resource_limit"
-        except Exception:  # noqa: BLE001 - never log subprocess/report/Pydantic payloads
+        except Exception:  # noqa: BLE001
             reason = "backend_error"
+        else:
+            success = True
         coverage = tuple(
             FileCoverage(
                 path=f.path,

@@ -1,5 +1,3 @@
-"""Safe round trip through artifact proxy; clients need no S3 credentials."""
-
 import argparse
 import json
 import tempfile

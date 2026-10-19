@@ -174,7 +174,7 @@ def test_probability_semantics_and_unknown_is_not_a_class():
         ],
     }
     assert CandidatePrediction.model_validate(data).p_secret == 0.8
-    data["probabilities"][0]["secret_type"] = "unknown"  # noqa: S105 - invalid taxonomy fixture
+    data["probabilities"][0]["secret_type"] = "unknown"  # noqa: S105
     with pytest.raises(ValidationError):
         CandidatePrediction.model_validate(data)
 

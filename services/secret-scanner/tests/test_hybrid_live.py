@@ -1,5 +1,3 @@
-"""Explicit opt-in native and pyfunc hybrid checks. Never download weights."""
-
 import os
 from pathlib import Path
 

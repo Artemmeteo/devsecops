@@ -29,14 +29,17 @@ def read_source(target: Path) -> tuple[str, list[str], list[int]]:
     return text, lines, starts
 
 
-def source_details(
-    root: Path, path: str, line_start: int, line_end: int, col_start: int, col_end: int
-) -> tuple[
+type SourceDetails = tuple[
     Span | None,
     str,
     str,
     Literal["available", "missing_file", "invalid_span", "invalid_encoding", "line_annotation"],
-]:
+]
+
+
+def source_details(
+    root: Path, path: str, line_start: int, line_end: int, col_start: int, col_end: int
+) -> SourceDetails:
     target = safe_file(root, path)
     if not target.is_file():
         return None, "", "", "missing_file"
@@ -45,34 +48,46 @@ def source_details(
     except UnicodeDecodeError:
         return None, "", "", "invalid_encoding"
     try:
-        if not 1 <= line_start <= line_end <= len(lines):
-            raise ValueError("invalid_lines")  # noqa: TRY301 - audit invalid source coordinates
-        if col_start < 0 or col_end < 0:
-            span = Span(
-                start=Position(line=line_start, column=1),
-                end=Position(line=line_end, column=len(lines[line_end - 1]) + 1),
-            )
-            return (
-                span,
-                "",
-                "\n".join(lines[max(0, line_start - 2) : line_end + 1])[:2048],
-                "line_annotation",
-            )
-        span = Span(
-            start=Position(line=line_start, column=col_start + 1),
-            end=Position(line=line_end, column=col_end + 1),
-        )
-        if col_start > len(lines[line_start - 1]) or col_end > len(lines[line_end - 1]):
-            raise ValueError("invalid_columns")  # noqa: TRY301 - audit invalid source coordinates
-        start, end = starts[line_start - 1] + col_start, starts[line_end - 1] + col_end
-        return (
-            span,
-            text[start:end],
-            text[max(0, start - 128) : min(len(text), end + 128)][:2048],
-            "available",
-        )
+        return span_details(text, lines, starts, line_start, line_end, col_start, col_end)
     except ValueError, IndexError:
         return None, "", "", "invalid_span"
+
+
+def span_details(
+    text: str,
+    lines: list[str],
+    starts: list[int],
+    line_start: int,
+    line_end: int,
+    col_start: int,
+    col_end: int,
+) -> SourceDetails:
+    if not 1 <= line_start <= line_end <= len(lines):
+        raise ValueError("invalid_lines")
+    if col_start < 0 or col_end < 0:
+        span = Span(
+            start=Position(line=line_start, column=1),
+            end=Position(line=line_end, column=len(lines[line_end - 1]) + 1),
+        )
+        return (
+            span,
+            "",
+            "\n".join(lines[max(0, line_start - 2) : line_end + 1])[:2048],
+            "line_annotation",
+        )
+    span = Span(
+        start=Position(line=line_start, column=col_start + 1),
+        end=Position(line=line_end, column=col_end + 1),
+    )
+    if col_start > len(lines[line_start - 1]) or col_end > len(lines[line_end - 1]):
+        raise ValueError("invalid_columns")
+    start, end = starts[line_start - 1] + col_start, starts[line_end - 1] + col_end
+    return (
+        span,
+        text[start:end],
+        text[max(0, start - 128) : min(len(text), end + 128)][:2048],
+        "available",
+    )
 
 
 def import_creddata(root: Path, revision: str) -> tuple[list[CanonicalSample], dict[str, str]]:

@@ -1,5 +1,3 @@
-"""Idempotent bucket bootstrap, using the same S3 endpoint as MLflow."""
-
 import os
 
 import boto3

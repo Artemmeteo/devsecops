@@ -29,7 +29,7 @@ class BoundedExecutor:
                 raise ScanOverloadedError
             try:
                 future = self._executor.submit(operation)
-            except Exception:  # noqa: BLE001 - redact untrusted exception details
+            except Exception:  # noqa: BLE001
                 self._slots.release()
                 raise ScanUnavailableError from None
         future.add_done_callback(self._finished)

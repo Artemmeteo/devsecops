@@ -2,7 +2,7 @@ import csv
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Literal, NotRequired, TypedDict
 
 from pydantic import Field
 
@@ -15,8 +15,11 @@ from secret_scanner.infrastructure.data.snapshot import (
 )
 from secret_scanner.infrastructure.ml.evaluation import PROTOCOL
 from secret_scanner.infrastructure.ml.experiments import start_tracking
+from secret_scanner.infrastructure.ml.training import BenchmarkResult
 
-VARIANTS = ("B0", "E0", "E1")
+type Variant = Literal["B0", "E0", "E1"]
+
+VARIANTS: tuple[Variant, ...] = ("B0", "E0", "E1")
 
 
 class FrozenConfiguration(ValueModel):
@@ -29,17 +32,74 @@ class FrozenConfiguration(ValueModel):
 class FreezeManifest(ValueModel):
     schema_version: Literal["frozen-comparison-3.1"] = Field(alias="schema")
     created_at: datetime
-    selected_variant: Literal["B0", "E0", "E1"]
+    selected_variant: Variant
     criterion: str
     test_used_for_selection: Literal[False]
     test_history: str
     evaluator: str
     profile_scope_sha256: Sha256
-    configurations: dict[Literal["B0", "E0", "E1"], FrozenConfiguration]
+    configurations: dict[Variant, FrozenConfiguration]
 
 
-def freeze(root: Path, tracking: str) -> dict[str, Any]:
-    rows = {v: json.loads((root / v / "validation.json").read_text()) for v in VARIANTS}
+class FrozenEntry(TypedDict):
+    manifest_sha256: str
+    training_run_id: str
+    validation_run_id: str
+    threshold: float
+
+
+class FrozenSelection(TypedDict):
+    schema: Literal["frozen-comparison-3.1"]
+    created_at: str
+    selected_variant: Variant
+    criterion: str
+    test_used_for_selection: bool
+    test_history: str
+    evaluator: str
+    profile_scope_sha256: str
+    configurations: dict[str, FrozenEntry]
+    run_id: NotRequired[str]
+
+
+class ComparisonRow(TypedDict):
+    variant: str
+    split: str
+    test_fraction: float
+    quality_files: int
+    candidate_f2: float
+    pr_auc: float
+    precision: float
+    recall: float
+    e2e_f2: float
+    candidate_recall: float
+    profile_seconds: float
+    profile_files: int
+    profile_unjudged: float
+    peak_rss_mib: float
+    run_id: str
+
+
+class ComparisonReport(TypedDict):
+    selected_variant: str
+    criterion: str
+    rows: list[ComparisonRow]
+    precision_scope: str
+    limitations: list[str]
+    quality_scope: str
+    test_fraction: float
+    test_subset_sha256: str | None
+    test_history: str
+    resource_scope: str
+    profile_scope_sha256: str
+    unjudged_scope: str
+    external_scanners: str
+    run_id: NotRequired[str]
+
+
+def freeze(root: Path, tracking: str) -> FrozenSelection:
+    rows: dict[str, BenchmarkResult] = {
+        v: json.loads((root / v / "validation.json").read_text()) for v in VARIANTS
+    }
     for variant, row in rows.items():
         if row["variant"] != variant or row["split"] != "validation" or row["test_evaluated"]:
             raise ValueError("invalid_selection_scope")
@@ -48,9 +108,11 @@ def freeze(root: Path, tracking: str) -> dict[str, Any]:
         if row["manifest_sha256"] != sha(root / variant / "bundle/manifest.json"):
             raise ValueError("selection_bundle_changed")
     best = max(row["end_to_end"]["metrics"]["f2"] for row in rows.values())
-    eligible = [v for v in VARIANTS if rows[v]["end_to_end"]["metrics"]["f2"] >= best - 0.01]
+    eligible: list[Variant] = [
+        v for v in VARIANTS if rows[v]["end_to_end"]["metrics"]["f2"] >= best - 0.01
+    ]
     chosen = min(eligible, key=lambda v: rows[v]["end_to_end"]["metrics"]["runtime_seconds"])
-    result = {
+    result: FrozenSelection = {
         "schema": "frozen-comparison-3.1",
         "created_at": datetime.now(UTC).isoformat(),
         "selected_variant": chosen,
@@ -74,12 +136,14 @@ def freeze(root: Path, tracking: str) -> dict[str, Any]:
     if destination.exists():
         raise ValueError("selection_already_frozen")
     destination.write_text(json.dumps(result, indent=2))
-    mlflow = start_tracking(tracking)
+    import mlflow
+
+    start_tracking(tracking)
     with mlflow.start_run(run_name="model-validation-selection") as run:
         mlflow.set_tags(
             {"run_kind": "selection", "test_evaluated": "false", "selected_variant": chosen}
         )
-        mlflow.log_dict(result, "comparison/frozen-configs.json")
+        mlflow.log_dict(dict(result), "comparison/frozen-configs.json")
         mlflow.log_dict(rows, "comparison/validation.json")
         result["run_id"] = run.info.run_id
     (root / "selection-reference.json").write_text(json.dumps(result, indent=2))
@@ -92,9 +156,11 @@ def check_test_freeze(root: Path, bundle: Path) -> None:
     manifest = BundleManifest.model_validate_json((bundle / "manifest.json").read_bytes())
     payload = (root / "frozen-configs.json").read_bytes()
     FreezeManifest.model_validate_json(payload)
-    frozen = json.loads(payload)
+    frozen: FrozenSelection = json.loads(payload)
     if frozen["profile_scope_sha256"] != sha(root / "profile-scope.json"):
         raise ValueError("frozen_profile_scope_changed")
+    if manifest.variant is None:
+        raise ValueError("test_configuration_not_frozen")
     entry = frozen["configurations"][manifest.variant]
     if (
         entry["manifest_sha256"] != sha(bundle / "manifest.json")
@@ -104,7 +170,7 @@ def check_test_freeze(root: Path, bundle: Path) -> None:
         raise ValueError("test_configuration_not_frozen")
 
 
-def comparison(root: Path, tracking: str) -> dict[str, Any]:
+def comparison(root: Path, tracking: str) -> ComparisonReport:
     import matplotlib
 
     matplotlib.use("Agg")
@@ -112,13 +178,13 @@ def comparison(root: Path, tracking: str) -> dict[str, Any]:
 
     payload = (root / "frozen-configs.json").read_bytes()
     FreezeManifest.model_validate_json(payload)
-    frozen = json.loads(payload)
-    rows = []
-    test_scopes = set()
+    frozen: FrozenSelection = json.loads(payload)
+    rows: list[ComparisonRow] = []
+    test_scopes: set[tuple[float, str | None]] = set()
     for variant in VARIANTS:
         check_test_freeze(root, root / variant / "bundle")
         for split in ["validation", "test"]:
-            row = json.loads((root / variant / (split + ".json")).read_text())
+            row: BenchmarkResult = json.loads((root / variant / (split + ".json")).read_text())
             if row["manifest_sha256"] != frozen["configurations"][variant]["manifest_sha256"]:
                 raise ValueError("comparison_bundle_mismatch")
             if split == "test":
@@ -155,7 +221,7 @@ def comparison(root: Path, tracking: str) -> dict[str, Any]:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
         writer.writerows(rows)
-    report = {
+    report: ComparisonReport = {
         "selected_variant": frozen["selected_variant"],
         "criterion": frozen["criterion"],
         "rows": rows,
@@ -215,7 +281,9 @@ def comparison(root: Path, tracking: str) -> dict[str, Any]:
     plt.close(figure)
     ref, _ = experiment_snapshot(root, tracking)
     records, _ = read_snapshot(Path(ref["local_snapshot"]), ref["digest"])
-    mlflow = start_tracking(tracking)
+    import mlflow
+
+    start_tracking(tracking)
     with mlflow.start_run(run_name="model-own-model-comparison") as run:
         log_inputs(records, ref["snapshot_uri"], ref["digest"])
         mlflow.set_tags(
@@ -226,7 +294,7 @@ def comparison(root: Path, tracking: str) -> dict[str, Any]:
             }
         )
         mlflow.log_artifacts(str(output), "comparison")
-        mlflow.log_dict(frozen, "comparison/frozen-configs.json")
+        mlflow.log_dict(dict(frozen), "comparison/frozen-configs.json")
         report["run_id"] = run.info.run_id
     (root / "comparison-reference.json").write_text(json.dumps(report, indent=2))
     return report

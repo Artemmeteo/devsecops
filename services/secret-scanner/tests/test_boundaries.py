@@ -55,7 +55,6 @@ def test_health_never_claims_inference_ready_and_validation_never_echoes():
     async def test_route(body: ProcessRequestDTO):
         return {"request_id": body.request_id}
 
-    # Without lifespan, liveness remains available but no inference is ready.
     client = TestClient(app, raise_server_exceptions=False)
     assert client.get("/healthz").json() == {"status": "alive"}
     assert client.get("/readyz").status_code == 503

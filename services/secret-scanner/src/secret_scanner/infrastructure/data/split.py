@@ -1,12 +1,31 @@
 import hashlib
 import re
 from collections import defaultdict
-from typing import Any
+from typing import Literal, TypedDict
 
 from secret_scanner.domain.dataset import CanonicalSample
 from secret_scanner.infrastructure.extraction.features import entropy
 
 SPLIT_VERSION = "repository-dedup-2.1"
+
+
+class RepositoryAssignment(TypedDict):
+    group: str
+    split: Literal["train", "validation", "test"]
+
+
+class SplitAudit(TypedDict):
+    version: str
+    seed: int
+    ratios: list[float]
+    repositories: dict[str, RepositoryAssignment]
+    group_leakage: int
+    near_context_edges: int
+    duplicate_file_groups: int
+    value_groups: int
+    common_values_exempted: int
+    cross_split_common_values: int
+    policy: str
 
 
 def digest(text: str) -> str:
@@ -15,7 +34,7 @@ def digest(text: str) -> str:
 
 def split_records(
     records: list[CanonicalSample], files: dict[str, str], seed: int = 20261016
-) -> tuple[list[CanonicalSample], dict[str, Any]]:
+) -> tuple[list[CanonicalSample], SplitAudit]:
     parents = {r.repository_id: r.repository_id for r in records}
 
     def find(item: str) -> str:
@@ -79,7 +98,7 @@ def split_records(
             sketches[anchor].append((shingles, r.repository_id))
     for repos in groups.values():
         join(repos)
-    assignments = {}
+    assignments: dict[str, RepositoryAssignment] = {}
     for repo in sorted(parents):
         group = find(repo)
         number = int(digest(f"{seed}:{group}")[:12], 16) / 16**12
@@ -101,7 +120,7 @@ def split_records(
     )
     if leakage:
         raise ValueError("group_leakage")
-    audit = {
+    audit: SplitAudit = {
         "version": SPLIT_VERSION,
         "seed": seed,
         "ratios": [0.7, 0.15, 0.15],

@@ -4,11 +4,47 @@ import json
 import re
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Literal, NotRequired, TypedDict
+
+from pydantic import JsonValue
 
 from secret_scanner.domain.dataset import CanonicalSample, SnapshotManifest
 from secret_scanner.infrastructure.data.labels import LABEL_POLICY
+from secret_scanner.infrastructure.data.split import SplitAudit
 from secret_scanner.infrastructure.registry.mlflow import validate_tracking_uri
+
+
+class SourceRecord(TypedDict):
+    source: Literal["creddata"]
+    revision: str
+    metadata_sha256: str
+    snapshot_json_sha256: str
+    acquisition: JsonValue
+    method: str
+
+
+class LineageStep(TypedDict):
+    step: str
+    version: NotRequired[str]
+    revisions: NotRequired[list[str]]
+    noise: NotRequired[int]
+    seed: NotRequired[int]
+
+
+class SnapshotMetadata(TypedDict):
+    sources: list[SourceRecord]
+    lineage: list[LineageStep]
+    source_policy: str
+    dataset_policy: str
+
+
+class DatasetReference(TypedDict):
+    snapshot_uri: str
+    digest: str
+    local_snapshot: str
+    run_id: str
+    annotations: int
+    files: int
 
 
 def json_bytes(value: object) -> bytes:
@@ -24,8 +60,8 @@ def write_snapshot(
     root: Path,
     records: list[CanonicalSample],
     files: dict[str, str],
-    split: dict[str, Any],
-    metadata: dict[str, Any],
+    split: SplitAudit,
+    metadata: SnapshotMetadata,
 ) -> tuple[Path, str]:
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     staging = Path(tempfile.mkdtemp(dir=root, prefix="pending-"))
@@ -71,16 +107,15 @@ def write_snapshot(
     return destination, digest
 
 
-def verify_snapshot(path: Path, expected: str) -> dict[str, Any]:
+def verify_snapshot(path: Path, expected: str) -> SnapshotManifest:
     if (
         path.is_symlink()
         or (path / "manifest.json").is_symlink()
         or sha(path / "manifest.json") != expected
     ):
         raise ValueError("snapshot_digest_mismatch")
-    manifest: dict[str, Any] = json.loads((path / "manifest.json").read_text())
-    SnapshotManifest.model_validate(manifest)
-    if manifest["schema"] != "snapshot-2.1" or set(manifest["files"]) != {
+    manifest = SnapshotManifest.model_validate(json.loads((path / "manifest.json").read_text()))
+    if set(manifest.files) != {
         "records.jsonl.gz",
         "files.jsonl.gz",
         "split.json",
@@ -88,9 +123,9 @@ def verify_snapshot(path: Path, expected: str) -> dict[str, Any]:
         "labels.json",
     }:
         raise ValueError("snapshot_schema")
-    if {p.name for p in path.iterdir()} != set(manifest["files"]) | {"manifest.json"}:
+    if {p.name for p in path.iterdir()} != set(manifest.files) | {"manifest.json"}:
         raise ValueError("snapshot_extra_files")
-    for name, checksum in manifest["files"].items():
+    for name, checksum in manifest.files.items():
         entry = path / name
         if entry.is_symlink() or sha(entry) != checksum:
             raise ValueError("snapshot_component_mismatch")
@@ -99,7 +134,7 @@ def verify_snapshot(path: Path, expected: str) -> dict[str, Any]:
 
 def read_snapshot(path: Path, expected: str) -> tuple[list[CanonicalSample], dict[str, str]]:
     verify_snapshot(path, expected)
-    metadata = json.loads((path / "metadata.json").read_text())
+    metadata: SnapshotMetadata = json.loads((path / "metadata.json").read_text())
     if metadata.get("sources") and {s["source"] for s in metadata["sources"]} != {"creddata"}:
         raise ValueError("creddata_only_required")
     records = [
@@ -155,7 +190,6 @@ def log_inputs(records: list[CanonicalSample], snapshot_uri: str, digest: str) -
         ("test", "testing"),
     ]:
         rows = [{"sample_id": r.sample_id, "split": r.split} for r in records if r.split == split]
-        # Metadata/reference only. Raw snapshot is a separately uploaded controlled artifact.
         data = from_pandas(
             pd.DataFrame(rows),
             source=SnapshotSource(snapshot_uri, digest, mlflow.get_tracking_uri()),
@@ -169,8 +203,8 @@ def log_inputs(records: list[CanonicalSample], snapshot_uri: str, digest: str) -
         )
 
 
-def experiment_snapshot(root: Path, tracking_uri: str) -> tuple[dict[str, Any], Path]:
-    reference = json.loads((root / "dataset-reference.json").read_text())
+def experiment_snapshot(root: Path, tracking_uri: str) -> tuple[DatasetReference, Path]:
+    reference: DatasetReference = json.loads((root / "dataset-reference.json").read_text())
     directory = fetch_snapshot(
         reference["snapshot_uri"], reference["digest"], root / "snapshot-cache", tracking_uri
     )

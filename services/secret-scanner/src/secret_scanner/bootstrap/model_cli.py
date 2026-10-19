@@ -1,10 +1,28 @@
-# ruff: noqa: TRY301
-
 import argparse
 import json
 import os
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from secret_scanner.infrastructure.ml.comparison import ComparisonReport, FrozenSelection
+    from secret_scanner.infrastructure.ml.training import BenchmarkResult, HybridTrainResult
+    from secret_scanner.infrastructure.registry.promotion import (
+        LoadedVersion,
+        PromotionAudit,
+        RegisteredVersion,
+    )
+
+    type ModelCommandResult = (
+        FrozenSelection
+        | ComparisonReport
+        | HybridTrainResult
+        | BenchmarkResult
+        | RegisteredVersion
+        | LoadedVersion
+        | PromotionAudit
+    )
 
 
 def main() -> None:
@@ -44,65 +62,70 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path(".local/registry-load"))
     args = parser.parse_args()
     try:
-        from secret_scanner.infrastructure.ml.comparison import comparison, freeze
-        from secret_scanner.infrastructure.ml.training import benchmark, train_hybrid
-        from secret_scanner.infrastructure.registry.promotion import (
-            PromotionCriteria,
-            load_version,
-            promote,
-            register,
-        )
-
-        if args.command == "freeze":
-            result = freeze(args.root, args.tracking_uri)
-        elif args.command == "comparison":
-            result = comparison(args.root, args.tracking_uri)
-        elif args.command == "train-hybrid":
-            if args.variant is None:
-                raise ValueError("variant_required")
-            result = train_hybrid(
-                args.root, args.variant, args.tracking_uri, Path(__file__).resolve().parents[3]
-            )
-        elif args.command == "benchmark":
-            if args.bundle is None:
-                raise ValueError("bundle_required")
-            from secret_scanner.bootstrap.settings import resolve_device
-
-            result = benchmark(
-                args.bundle,
-                args.root,
-                args.split,
-                args.tracking_uri,
-                resolve_device(args.device),
-                bypass_enabled=not args.disable_bypass,
-                test_fraction=args.test_fraction,
-            )
-        elif args.command == "register":
-            if args.bundle is None or args.validation_run is None:
-                raise ValueError("bundle_validation_run_required")
-            result = register(args.tracking_uri, args.bundle, args.validation_run, args.name)
-        elif args.command == "load-version":
-            if args.version is None:
-                raise ValueError("explicit_version_required")
-            result = load_version(args.tracking_uri, args.name, args.version, args.output)
-        else:
-            if args.version is None:
-                raise ValueError("explicit_version_required")
-            result = promote(
-                args.tracking_uri,
-                args.name,
-                args.version,
-                PromotionCriteria(
-                    min_validation_f2=args.min_f2,
-                    max_peak_rss_mib=args.max_rss_mib,
-                    max_e2e_seconds=args.max_e2e_seconds,
-                ),
-                args.reason,
-            )
-    except Exception:  # noqa: BLE001 - do not echo raw third-party exceptions
+        result = run(args)
+    except Exception:  # noqa: BLE001
         print(json.dumps({"error": "model_operation_failed"}), file=sys.stderr)
         raise SystemExit(1) from None
     print(json.dumps(result, indent=2))
+
+
+def run(args: argparse.Namespace) -> ModelCommandResult:
+    from secret_scanner.infrastructure.ml.comparison import comparison, freeze
+    from secret_scanner.infrastructure.ml.training import benchmark, train_hybrid
+    from secret_scanner.infrastructure.registry.promotion import (
+        PromotionCriteria,
+        load_version,
+        promote,
+        register,
+    )
+
+    if args.command == "freeze":
+        result = freeze(args.root, args.tracking_uri)
+    elif args.command == "comparison":
+        result = comparison(args.root, args.tracking_uri)
+    elif args.command == "train-hybrid":
+        if args.variant is None:
+            raise ValueError("variant_required")
+        result = train_hybrid(
+            args.root, args.variant, args.tracking_uri, Path(__file__).resolve().parents[3]
+        )
+    elif args.command == "benchmark":
+        if args.bundle is None:
+            raise ValueError("bundle_required")
+        from secret_scanner.bootstrap.settings import resolve_device
+
+        result = benchmark(
+            args.bundle,
+            args.root,
+            args.split,
+            args.tracking_uri,
+            resolve_device(args.device),
+            bypass_enabled=not args.disable_bypass,
+            test_fraction=args.test_fraction,
+        )
+    elif args.command == "register":
+        if args.bundle is None or args.validation_run is None:
+            raise ValueError("bundle_validation_run_required")
+        result = register(args.tracking_uri, args.bundle, args.validation_run, args.name)
+    elif args.command == "load-version":
+        if args.version is None:
+            raise ValueError("explicit_version_required")
+        result = load_version(args.tracking_uri, args.name, args.version, args.output)
+    else:
+        if args.version is None:
+            raise ValueError("explicit_version_required")
+        result = promote(
+            args.tracking_uri,
+            args.name,
+            args.version,
+            PromotionCriteria(
+                min_validation_f2=args.min_f2,
+                max_peak_rss_mib=args.max_rss_mib,
+                max_e2e_seconds=args.max_e2e_seconds,
+            ),
+            args.reason,
+        )
+    return result
 
 
 if __name__ == "__main__":
