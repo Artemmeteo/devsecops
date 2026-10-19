@@ -20,6 +20,7 @@ from secret_scanner.infrastructure.data.snapshot import (
 )
 from secret_scanner.infrastructure.data.split import split_records
 from secret_scanner.infrastructure.ml.experiments import (
+    B0Config,
     B0TrainResult,
     EdaResult,
     FileEvaluation,
@@ -63,6 +64,11 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--bundle", type=Path, required=True)
             command.add_argument("--split", choices=("validation", "test"), default="validation")
             command.add_argument("--disable-bypass", action="store_true")
+        if name == "train":
+            command.add_argument("--iterations", type=int, default=250)
+            command.add_argument("--depth", type=int, default=6)
+            command.add_argument("--learning-rate", type=float, default=0.06)
+            command.add_argument("--class-weights", choices=("none", "balanced"), default="none")
     return result
 
 
@@ -154,6 +160,12 @@ def execute(
             args.tracking_uri,
             args.output,
             Path(__file__).resolve().parents[3],
+            B0Config(
+                iterations=args.iterations,
+                depth=args.depth,
+                learning_rate=args.learning_rate,
+                class_weights=args.class_weights,
+            ),
         )
     records, files = read_snapshot(snapshot, args.digest)
     if args.command == "split":

@@ -8,10 +8,11 @@ import subprocess
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import NotRequired, TypedDict
+from typing import Literal, NotRequired, TypedDict
 
-from pydantic import SecretStr
+from pydantic import Field, SecretStr
 
+from secret_scanner.domain.base import ValueModel
 from secret_scanner.domain.bundle import ClassMapping, Thresholds
 from secret_scanner.domain.dataset import CanonicalSample
 from secret_scanner.domain.models import Candidate, Finding, ScanRequest, SecretType, SourceFile
@@ -38,6 +39,19 @@ from secret_scanner.infrastructure.ml.evaluation import (
 )
 
 EXPERIMENT = "AgenticSec / Secret Detection"
+
+
+class B0Config(ValueModel):
+    iterations: int = Field(default=250, ge=10, le=5000)
+    depth: int = Field(default=6, ge=2, le=10)
+    learning_rate: float = Field(default=0.06, gt=0, le=1)
+    class_weights: Literal["none", "balanced"] = "none"
+
+    def run_name(self) -> str:
+        if self == B0Config():
+            return "dataset-b0-cpu"
+        suffix = "-balanced" if self.class_weights == "balanced" else ""
+        return f"dataset-b0-d{self.depth}-i{self.iterations}-lr{self.learning_rate}{suffix}"
 
 
 class ClassSupport(TypedDict):
@@ -339,7 +353,13 @@ def evaluate_files(
 
 
 def train(
-    snapshot: Path, digest: str, snapshot_uri: str, tracking_uri: str, output: Path, project: Path
+    snapshot: Path,
+    digest: str,
+    snapshot_uri: str,
+    tracking_uri: str,
+    output: Path,
+    project: Path,
+    config: B0Config,
 ) -> B0TrainResult:
     from catboost import CatBoostClassifier
 
@@ -363,9 +383,10 @@ def train(
     ).strip()
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=project, text=True))  # noqa: S607
     params = {
-        "iterations": 250,
-        "depth": 6,
-        "learning_rate": 0.06,
+        "iterations": config.iterations,
+        "depth": config.depth,
+        "learning_rate": config.learning_rate,
+        **({"auto_class_weights": "Balanced"} if config.class_weights == "balanced" else {}),
         "loss_function": "Logloss",
         "random_seed": 20261016,
         "task_type": "CPU",
@@ -373,7 +394,7 @@ def train(
         "allow_writing_files": False,
         "verbose": False,
     }
-    with mlflow.start_run(run_name="dataset-b0-cpu") as run:
+    with mlflow.start_run(run_name=config.run_name()) as run:
         log_inputs(records, snapshot_uri, digest)
         mlflow.log_params(
             {
