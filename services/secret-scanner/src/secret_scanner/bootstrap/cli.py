@@ -27,6 +27,7 @@ from secret_scanner.infrastructure.ml.experiments import (
     start_tracking,
     train,
 )
+from secret_scanner.infrastructure.registry.mlflow import use_artifact_proxy
 
 
 class SplitCheck(TypedDict):
@@ -211,6 +212,7 @@ def execute(
 
 def main() -> None:
     os.umask(0o077)
+    use_artifact_proxy()
     if set(sys.argv[1:]) & {
         "train-hybrid",
         "benchmark",

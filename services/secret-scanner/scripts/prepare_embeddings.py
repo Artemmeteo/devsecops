@@ -16,6 +16,7 @@ from secret_scanner.infrastructure.ml.context import (
     FrozenContextEncoder,
 )
 from secret_scanner.infrastructure.ml.experiments import fixed_candidates
+from secret_scanner.infrastructure.registry.mlflow import use_artifact_proxy
 
 os.umask(0o077)
 parser = argparse.ArgumentParser()
@@ -23,6 +24,7 @@ parser.add_argument("--root", type=Path, required=True)
 parser.add_argument("--tracking-uri", default="http://127.0.0.1:5001")
 options = parser.parse_args()
 root = options.root
+use_artifact_proxy()
 ref, snapshot = experiment_snapshot(root, options.tracking_uri)
 records, files = read_snapshot(snapshot, ref["digest"])
 if {r.source for r in records} != {"creddata"}:

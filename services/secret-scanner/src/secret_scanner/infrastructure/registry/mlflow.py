@@ -1,4 +1,5 @@
 import hashlib
+import os
 from pathlib import Path
 from tempfile import mkdtemp
 from urllib.parse import urlsplit
@@ -10,6 +11,11 @@ from secret_scanner.application.ports.registry import DownloadedBundle, Resolved
 from secret_scanner.domain.base import Identifier
 from secret_scanner.domain.bundle import BundleManifest
 from secret_scanner.domain.models import ModelIdentity
+
+
+def use_artifact_proxy() -> None:
+    os.environ.setdefault("MLFLOW_ENABLE_PROXY_MULTIPART_DOWNLOAD", "false")
+    os.environ.setdefault("MLFLOW_ENABLE_PROXY_MULTIPART_UPLOAD", "false")
 
 
 def validate_tracking_uri(uri: str) -> str:
@@ -62,8 +68,10 @@ class MlflowModelRegistry:
             raise RegistryError
         if record.run_id is None or record.source is None:
             raise RegistryError
-        run = self._client.get_run(record.run_id)
-        prefix = run.info.artifact_uri.rstrip("/") + "/"
+        artifact_uri = self._client.get_run(record.run_id).info.artifact_uri
+        if artifact_uri is None:
+            raise RegistryError
+        prefix = artifact_uri.rstrip("/") + "/"
         source = record.source
         runs_prefix = f"runs:/{record.run_id}/"
         artifact_root = urlsplit(prefix)

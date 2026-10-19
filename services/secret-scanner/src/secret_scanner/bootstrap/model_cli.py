@@ -5,6 +5,8 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from secret_scanner.infrastructure.registry.mlflow import use_artifact_proxy
+
 if TYPE_CHECKING:
     from secret_scanner.infrastructure.ml.comparison import ComparisonReport, FrozenSelection
     from secret_scanner.infrastructure.ml.training import BenchmarkResult, HybridTrainResult
@@ -27,6 +29,7 @@ if TYPE_CHECKING:
 
 def main() -> None:
     os.umask(0o077)
+    use_artifact_proxy()
     parser = argparse.ArgumentParser(prog="secret-scanner")
     parser.add_argument(
         "command",

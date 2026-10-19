@@ -40,13 +40,18 @@ def load_runtime(settings: Settings) -> Runtime:
 
     from secret_scanner.infrastructure.ml.b0 import build_backend
     from secret_scanner.infrastructure.ml.bundles import HybridScorer, load
-    from secret_scanner.infrastructure.registry.mlflow import MlflowModelLoader, MlflowModelRegistry
+    from secret_scanner.infrastructure.registry.mlflow import (
+        MlflowModelLoader,
+        MlflowModelRegistry,
+        use_artifact_proxy,
+    )
 
     if (
         settings.fingerprint_key is None
         or len(settings.fingerprint_key.get_secret_value().encode()) < 32
     ):
         raise RuntimeError("fingerprint_key_required")
+    use_artifact_proxy()
     key = settings.fingerprint_key
     directory = TemporaryDirectory(prefix="secret-scanner-model-")
 

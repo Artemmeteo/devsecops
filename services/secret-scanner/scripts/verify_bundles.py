@@ -11,7 +11,11 @@ from secret_scanner.domain.models import ScanRequest, SourceFile
 from secret_scanner.infrastructure.clients.http import request_payload
 from secret_scanner.infrastructure.ml.b0 import build_backend
 from secret_scanner.infrastructure.ml.bundles import load
-from secret_scanner.infrastructure.registry.mlflow import MlflowModelLoader, MlflowModelRegistry
+from secret_scanner.infrastructure.registry.mlflow import (
+    MlflowModelLoader,
+    MlflowModelRegistry,
+    use_artifact_proxy,
+)
 
 
 def main() -> None:
@@ -21,6 +25,7 @@ def main() -> None:
     parser.add_argument("--version", required=True)
     parser.add_argument("--pyfunc-artifact")
     args = parser.parse_args()
+    use_artifact_proxy()
     os.environ["HF_HUB_OFFLINE"] = "1"
     os.environ["TRANSFORMERS_OFFLINE"] = "1"
     key = secrets.token_hex(32)

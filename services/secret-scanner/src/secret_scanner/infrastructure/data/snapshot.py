@@ -160,7 +160,8 @@ def fetch_snapshot(uri: str, expected: str, cache: Path, tracking_uri: str) -> P
     if not match or match.group(2) != expected:
         raise ValueError("invalid_snapshot_uri")
     client = MlflowClient(tracking_uri=validate_tracking_uri(tracking_uri))
-    if not client.get_run(match.group(1)).info.artifact_uri.startswith("mlflow-artifacts:/"):
+    artifact_uri = client.get_run(match.group(1)).info.artifact_uri
+    if artifact_uri is None or not artifact_uri.startswith("mlflow-artifacts:/"):
         raise ValueError("snapshot_requires_proxy")
     cache.mkdir(parents=True, exist_ok=True, mode=0o700)
     destination = cache / expected
