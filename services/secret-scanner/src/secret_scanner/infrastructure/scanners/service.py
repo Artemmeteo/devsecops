@@ -22,6 +22,7 @@ from secret_scanner.domain.models import (
     ScanResult,
     SourceFile,
 )
+from secret_scanner.infrastructure.scanners.coverage import NativeCoverage, NativeCoveragePolicy
 from secret_scanner.infrastructure.scanners.reports import report_findings
 
 
@@ -43,6 +44,9 @@ class ScannerProcess:
         if catalog["backend"] != config.backend or catalog["version"] != config.version:
             raise ValueError("scanner_catalog_version")
         self.rules = frozenset(catalog["rules"])
+        self.coverage = NativeCoverage(
+            config.backend, NativeCoveragePolicy.model_validate(catalog["coverage"])
+        )
         self.lock = threading.Lock()
         self.last_ready = 0.0
         self.identity = BackendIdentity(
@@ -218,9 +222,12 @@ class ScannerProcess:
         started = time.perf_counter()
         reason: Literal["backend_error", "timeout", "resource_limit"] = "backend_error"
         findings: tuple[Finding, ...] = ()
+        skipped = {source.path: self.coverage.skip_reason(source) for source in request.files}
+        eligible = tuple(source for source in request.files if skipped[source.path] is None)
         success = False
         try:
-            findings = self._findings(request)
+            if eligible:
+                findings = self._findings(request.model_copy(update={"files": eligible}))
         except TimeoutError:
             reason = "timeout"
         except OverflowError:
@@ -232,8 +239,8 @@ class ScannerProcess:
         coverage = tuple(
             FileCoverage(
                 path=f.path,
-                status="scanned" if success else "failed",
-                reason=None if success else reason,
+                status="skipped" if skipped[f.path] else "scanned" if success else "failed",
+                reason=skipped[f.path] or (None if success else reason),
             )
             for f in request.files
         )

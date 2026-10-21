@@ -465,5 +465,39 @@
     "zoho-oauth-token.1",
     "zoho-zapi-key.1",
     "zuplo-consumer-api-key.1"
-  ]
+  ],
+  "coverage": {
+    "path_patterns": [
+      "gitleaks\\.toml",
+      "(?i)\\.(?:bmp|gif|jpe?g|png|svg|tiff?)$",
+      "(?i)\\.(?:eot|[ot]tf|woff2?)$",
+      "(?i)\\.(?:docx?|xlsx?|pdf|bin|socket|vsidx|v2|suo|wsuo|dll|pdb|exe|gltf)$",
+      "go\\.(?:mod|sum|work(?:\\.sum)?)$",
+      "(?:^|/)vendor/modules\\.txt$",
+      "(?:^|/)vendor/(?:github\\.com|golang\\.org/x|google\\.golang\\.org|gopkg\\.in|istio\\.io|k8s\\.io|sigs\\.k8s\\.io)(?:/.*)?$",
+      "(?:^|/)gradlew(?:\\.bat)?$",
+      "(?:^|/)gradle\\.lockfile$",
+      "(?:^|/)mvnw(?:\\.cmd)?$",
+      "(?:^|/)\\.mvn/wrapper/MavenWrapperDownloader\\.java$",
+      "(?:^|/)node_modules(?:/.*)?$",
+      "(?:^|/)(?:deno\\.lock|npm-shrinkwrap\\.json|package-lock\\.json|pnpm-lock\\.yaml|yarn\\.lock)$",
+      "(?:^|/)bower_components(?:/.*)?$",
+      "(?:^|/)(?:angular|bootstrap|jquery(?:-?ui)?|plotly|swagger-?ui)[a-zA-Z0-9.-]*(?:\\.min)?\\.js(?:\\.map)?$",
+      "(?:^|/)javascript\\.json$",
+      "(?:^|/)(?:Pipfile|poetry)\\.lock$",
+      "(?i)(?:^|/)(?:v?env|virtualenv)/lib(?:64)?(?:/.*)?$",
+      "(?i)(?:^|/)(?:lib(?:64)?/python[23](?:\\.\\d{1,2})+|python/[23](?:\\.\\d{1,2})+/lib(?:64)?)(?:/.*)?$",
+      "(?i)(?:^|/)[a-z0-9_.]+-[0-9.]+\\.dist-info(?:/.+)?$",
+      "(?:^|/)vendor/(?:bundle|ruby)(?:/.*?)?$",
+      "\\.gem$",
+      "verification-metadata\\.xml",
+      "Database.refactorlog",
+      "(?:^|/)\\.git$"
+    ],
+    "path_substrings": [],
+    "extensions": [],
+    "min_bytes": 1,
+    "source": "config/betterleaks.toml global prefilter (1.9.0)",
+    "source_sha256": "167049ee377c879ce3d26ed1c0344a7d50d9dac2a28acaa5adfb78745a16cb8b"
+  }
 }

@@ -220,6 +220,8 @@ def comparison(root: Path, tracking: str) -> ComparisonReport:
     test_fraction, test_subset_sha256 = next(iter(test_scopes))
     if test_subset_sha256 is not None and test_subset_sha256 != sha(root / "test-subset.json"):
         raise ValueError("comparison_test_subset_changed")
+    ref, snapshot = experiment_snapshot(root, tracking)
+    records, _ = read_snapshot(snapshot, ref["digest"])
     output = root / "comparison"
     output.mkdir(exist_ok=False)
     with (output / "metrics.csv").open("w", newline="") as stream:
@@ -284,8 +286,6 @@ def comparison(root: Path, tracking: str) -> ComparisonReport:
     figure.tight_layout()
     figure.savefig(output / "comparison.png")
     plt.close(figure)
-    ref, _ = experiment_snapshot(root, tracking)
-    records, _ = read_snapshot(Path(ref["local_snapshot"]), ref["digest"])
     import mlflow
 
     start_tracking(tracking)

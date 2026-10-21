@@ -3,7 +3,7 @@ import threading
 from secret_scanner.application.errors import ScanUnavailableError
 from secret_scanner.application.execution import BoundedExecutor
 from secret_scanner.application.ports.scanning import ScannerBackend
-from secret_scanner.domain.coordinates import span_offsets
+from secret_scanner.domain.coordinates import line_starts, span_offsets
 from secret_scanner.domain.models import ScanRequest, ScanResult
 
 
@@ -29,9 +29,12 @@ def validate_result(request: ScanRequest, result: ScanResult) -> ScanResult:
     }:
         raise ScanUnavailableError
     sources = {file.path: file.content for file in request.files}
+    indexes: dict[str, tuple[int, ...]] = {}
     try:
         for finding in result.findings:
-            span_offsets(sources[finding.path], finding.span)
+            if finding.path not in indexes:
+                indexes[finding.path] = line_starts(sources[finding.path].get_secret_value())
+            span_offsets(sources[finding.path], finding.span, indexes[finding.path])
             if (result.backend.name == "custom") != (finding.native is None):
                 raise ScanUnavailableError
             if finding.native is not None and finding.native.backend != result.backend.name:

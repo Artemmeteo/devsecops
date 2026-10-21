@@ -120,6 +120,14 @@ def process(tmp_path, backend="betterleaks", timeout=5):
                 "backend": backend,
                 "version": "1.9.0" if backend == "betterleaks" else "1.19.3",
                 "rules": ["fixture-rule"],
+                "coverage": {
+                    "path_patterns": [],
+                    "path_substrings": [],
+                    "extensions": [],
+                    "min_bytes": 0,
+                    "source": "fixture",
+                    "source_sha256": "a" * 64,
+                },
             }
         )
     )

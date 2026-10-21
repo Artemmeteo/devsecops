@@ -97,7 +97,7 @@ def create_app(
         RequestLimits, body_timeout=config.body_timeout, capacity=config.max_http_requests
     )
     app.add_exception_handler(RequestValidationError, invalid_request_handler)
-    app.add_exception_handler(ValidationError, invalid_request_handler)
+    app.add_exception_handler(ValidationError, internal_error_handler)
     app.add_exception_handler(InvalidRequestError, invalid_request_handler)
 
     @app.get("/healthz", response_model=HealthDTO)

@@ -67,13 +67,13 @@ class CascadeBackend:
             except Exception as error:  # noqa: BLE001
                 coverage.append(failure(source.path, error))
                 continue
-            candidate_count += len(candidates)
-            if candidate_count > self.max_candidates:
+            if candidate_count + len(candidates) > self.max_candidates:
                 coverage.append(
                     FileCoverage(path=source.path, status="skipped", reason="resource_limit")
                 )
                 continue
             try:
+                candidate_count += len(candidates)
                 current = self._classify(candidates)
             except Exception as error:  # noqa: BLE001
                 coverage.append(failure(source.path, error))
@@ -89,10 +89,21 @@ class CascadeBackend:
             )
             findings.extend(current)
         unique = {(f.path, f.span): f for f in reversed(findings)}
+        file_order = {source.path: index for index, source in enumerate(request.files)}
+        ordered = sorted(
+            unique.values(),
+            key=lambda finding: (
+                file_order[finding.path],
+                finding.span.start.line,
+                finding.span.start.column,
+                finding.span.end.line,
+                finding.span.end.column,
+            ),
+        )
         return scan_result(
             request.request_id,
             tuple(coverage),
-            tuple(unique.values()),
+            tuple(ordered),
             self.identity,
             (perf_counter() - started) * 1000,
         )

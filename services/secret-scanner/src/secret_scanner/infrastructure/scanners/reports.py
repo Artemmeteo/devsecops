@@ -1,17 +1,16 @@
+import re
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter
 
 from secret_scanner.application.policies.redaction import Fingerprinter
-from secret_scanner.domain.coordinates import span_offsets
+from secret_scanner.domain.coordinates import line_starts, offsets_span
 from secret_scanner.domain.models import (
     Finding,
     NativeEvidence,
-    Position,
     ReasonCode,
     ScanRequest,
-    Span,
 )
 
 
@@ -58,6 +57,13 @@ def report_findings(
 ) -> tuple[Finding, ...]:
     files = {f.path: f for f in request.files}
     result = []
+    indexes: dict[str, tuple[int, ...]] = {}
+    cred_indexes: dict[str, tuple[tuple[int, int], ...]] = {}
+
+    def index_for(path: str) -> tuple[int, ...]:
+        if path not in indexes:
+            indexes[path] = line_starts(files[path].content.get_secret_value())
+        return indexes[path]
 
     def path_name(raw: str) -> str:
         path = Path(raw)
@@ -77,12 +83,21 @@ def report_findings(
                 raise ValueError("native_rule_not_allowlisted")
             for line in row.line_data_list:
                 path = path_name(line.path)
-                span = Span(
-                    start=Position(line=line.line_num, column=line.value_start + 1),
-                    end=Position(line=line.line_num, column=line.value_end + 1),
-                )
-                a, b = span_offsets(files[path].content, span)
-                value = files[path].content.get_secret_value()[a:b]
+                text = files[path].content.get_secret_value()
+                if path not in cred_indexes:
+                    separators = list(re.finditer(r"\r\n?|\n", text))
+                    starts = (0, *(match.end() for match in separators))
+                    ends = (*(match.start() for match in separators), len(text))
+                    cred_indexes[path] = tuple(zip(starts, ends, strict=True))
+                lines = cred_indexes[path]
+                if line.line_num > len(lines):
+                    raise ValueError("native_line_bounds")
+                line_start, line_end = lines[line.line_num - 1]
+                if line.value_start >= line.value_end or line_start + line.value_end > line_end:
+                    raise ValueError("native_column_bounds")
+                start, end = line_start + line.value_start, line_start + line.value_end
+                span = offsets_span(index_for(path), start, end)
+                value = text[start:end]
                 if value != line.value.get_secret_value():
                     raise ValueError("native_span_mismatch")
                 result.append(
@@ -112,15 +127,21 @@ def report_findings(
                 raise ValueError("native_rule_not_allowlisted")
             path = path_name(finding_row.File)
             text = files[path].content.get_secret_value()
-            lines = text.splitlines(keepends=True)
-            if finding_row.StartLine > len(lines) or finding_row.EndLine > len(lines):
+            starts = index_for(path)
+            if finding_row.StartLine > len(starts) or finding_row.EndLine > len(starts):
                 raise ValueError("native_line_bounds")
-            byte_prefix = (
-                lines[finding_row.StartLine - 1]
-                .encode()[: finding_row.StartColumn - 1]
-                .decode("utf-8")
+            line_start = starts[finding_row.StartLine - 1]
+            line_end = (
+                starts[finding_row.StartLine] - 1
+                if finding_row.StartLine < len(starts)
+                else len(text)
             )
-            start = sum(len(s) for s in lines[: finding_row.StartLine - 1]) + len(byte_prefix)
+            encoded = text[line_start:line_end].encode("utf-8")
+            byte_column = finding_row.StartColumn - 1
+            if byte_column > len(encoded):
+                raise ValueError("native_column_bounds")
+            byte_prefix = encoded[:byte_column].decode("utf-8")
+            start = line_start + len(byte_prefix)
             match = finding_row.Match.get_secret_value()
             value = finding_row.Secret.get_secret_value()
             offset = match.find(value)
@@ -131,18 +152,7 @@ def report_findings(
                 or text[start : start + len(match)] != match
             ):
                 raise ValueError("native_transformed_span_unsupported")
-            from bisect import bisect_right
-
-            def offsets_span(text: str, start: int, end: int) -> Span:
-                starts = [0] + [i + 1 for i, c in enumerate(text) if c == "\n"]
-
-                def position(point: int) -> Position:
-                    line = bisect_right(starts, point) - 1
-                    return Position(line=line + 1, column=point - starts[line] + 1)
-
-                return Span(start=position(start), end=position(end))
-
-            span = offsets_span(text, start + offset, start + offset + len(value))
+            span = offsets_span(starts, start + offset, start + offset + len(value))
             result.append(
                 Finding(
                     path=path,
