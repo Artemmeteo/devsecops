@@ -8,7 +8,7 @@ import subprocess
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Literal, NotRequired, TypedDict
+from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 
 from pydantic import Field, SecretStr
 
@@ -38,6 +38,9 @@ from secret_scanner.infrastructure.ml.evaluation import (
     match_label,
 )
 
+if TYPE_CHECKING:
+    from catboost import CatBoostClassifier
+
 EXPERIMENT = "AgenticSec / Secret Detection"
 
 
@@ -52,6 +55,53 @@ class B0Config(ValueModel):
             return "train-B0"
         suffix = "-balanced" if self.class_weights == "balanced" else ""
         return f"train-B0-d{self.depth}-i{self.iterations}-lr{self.learning_rate}{suffix}"
+
+
+def b0_parameters(config: B0Config) -> dict[str, int | float | str | bool]:
+    return {
+        "iterations": config.iterations,
+        "depth": config.depth,
+        "learning_rate": config.learning_rate,
+        **({"auto_class_weights": "Balanced"} if config.class_weights == "balanced" else {}),
+        "loss_function": "Logloss",
+        "random_seed": 20261016,
+        "task_type": "CPU",
+        "thread_count": 2,
+        "allow_writing_files": False,
+        "verbose": False,
+    }
+
+
+def fit_b0(
+    config: B0Config,
+    train_features: tuple[tuple[float, ...], ...],
+    train_labels: list[int],
+    validation_features: tuple[tuple[float, ...], ...],
+    validation_labels: list[int],
+    *,
+    objective: Literal["f2", "recall"] = "f2",
+    min_validation_f2: float = 0.0,
+) -> tuple[CatBoostClassifier, dict[str, float], float, list[float]]:
+    from catboost import CatBoostClassifier
+
+    if set(train_labels) != {0, 1} or set(validation_labels) != {0, 1}:
+        raise ValueError("insufficient_binary_support")
+    model = CatBoostClassifier(**b0_parameters(config))
+    model.fit(list(train_features), train_labels)
+    scores = [
+        float(row[1]) for row in model.predict_proba(list(validation_features), thread_count=2)
+    ]
+    thresholds = [
+        (candidate_metrics(validation_labels, scores, threshold), threshold)
+        for threshold in PROTOCOL["threshold_grid"]
+    ]
+    feasible = [pair for pair in thresholds if pair[0]["f2"] >= min_validation_f2]
+    if not feasible:
+        raise ValueError("no_feasible_threshold")
+    metrics, threshold = max(
+        feasible, key=lambda pair: (pair[0][objective], pair[0]["precision"], pair[1])
+    )
+    return model, metrics, threshold, scores
 
 
 class ClassSupport(TypedDict):
@@ -362,9 +412,12 @@ def train(
     output: Path,
     project: Path,
     config: B0Config,
+    *,
+    nested: bool = False,
+    objective: Literal["f2", "recall"] = "f2",
+    min_validation_f2: float = 0.0,
+    selection: str = "validation F2; threshold grid 0.05..0.95 step 0.05; fixed hyperparameters",
 ) -> B0TrainResult:
-    from catboost import CatBoostClassifier
-
     records, files = read_snapshot(snapshot, digest)
     started = time.perf_counter()
     train_c, train_y, train_stats = fixed_candidates(records, files, "train")
@@ -384,20 +437,12 @@ def train(
         text=True,
     ).strip()
     dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=project, text=True))  # noqa: S607
-    params = {
-        "iterations": config.iterations,
-        "depth": config.depth,
-        "learning_rate": config.learning_rate,
-        **({"auto_class_weights": "Balanced"} if config.class_weights == "balanced" else {}),
-        "loss_function": "Logloss",
-        "random_seed": 20261016,
-        "task_type": "CPU",
-        "thread_count": 2,
-        "allow_writing_files": False,
-        "verbose": False,
-    }
-    with mlflow.start_run(run_name=config.run_name()) as run:
+    params = b0_parameters(config)
+    with mlflow.start_run(run_name=config.run_name(), nested=nested) as run:
         mlflow.set_tags({"run_kind": "training", "variant": "B0", "stage": "02"})
+        from secret_scanner.infrastructure.ml.rule_artifacts import log_rule_artifacts
+
+        log_rule_artifacts()
         datasets = log_inputs(records, snapshot_uri, digest)
         mlflow.log_params(
             {
@@ -413,22 +458,23 @@ def train(
                 "labels_version": "labels-3.1",
                 "test_evaluated": False,
                 "class_order": "non_secret=0,credential=1",
-                "selection": (
-                    "validation F2; threshold grid 0.05..0.95 step 0.05; fixed hyperparameters"
-                ),
+                "selection": selection,
+                "objective": objective,
+                "min_validation_f2": min_validation_f2,
             }
         )
-        model = CatBoostClassifier(**params)
-        model.fit(list(train_x), train_y)
+        model, metrics, threshold, scores = fit_b0(
+            config,
+            train_x,
+            train_y,
+            val_x,
+            val_y,
+            objective=objective,
+            min_validation_f2=min_validation_f2,
+        )
         class_order = (
             ClassMapping(label="0", secret_type=SecretType.non_secret),
             ClassMapping(label="1", secret_type=SecretType.credential),
-        )
-        preliminary = B0Scorer(model, Thresholds(non_secret_max=0.25, secret_min=0.5), class_order)
-        scores = preliminary.probabilities(val_x)
-        trials = [(candidate_metrics(val_y, scores, t), t) for t in PROTOCOL["threshold_grid"]]
-        metrics, threshold = max(
-            trials, key=lambda pair: (pair[0]["f2"], pair[0]["precision"], pair[1])
         )
         scorer = B0Scorer(
             model, Thresholds(non_secret_max=threshold / 2, secret_min=threshold), class_order

@@ -37,6 +37,10 @@ from secret_scanner.infrastructure.extraction.features import (
     FEATURE_VERSION,
     HandcraftedFeatures,
 )
+from secret_scanner.infrastructure.extraction.public_rules import (
+    PUBLIC_RULES_PATH,
+    PUBLIC_RULES_SHA256,
+)
 from secret_scanner.infrastructure.extraction.rules import BYPASS_ALLOWLIST, StructuralBypass
 
 if TYPE_CHECKING:
@@ -131,17 +135,24 @@ def save_bundle(
             "version": RULES_VERSION,
             "bypass_enabled": True,
             "allowlist": list(BYPASS_ALLOWLIST),
+            "public_rules_sha256": PUBLIC_RULES_SHA256,
         },
         "labels.json": {"version": "labels-3.1", "task": "binary", "unknown_positive_type": True},
     }
     for name, value in configs.items():
         (directory / name).write_text(json.dumps(value, sort_keys=True))
+    (directory / "public_rules.json").write_bytes(PUBLIC_RULES_PATH.read_bytes())
+    (directory / "Betterleaks-LICENSE").write_bytes(
+        PUBLIC_RULES_PATH.with_name("Betterleaks-LICENSE").read_bytes()
+    )
     (directory / "dependencies.lock").write_bytes(lock.read_bytes())
     role: dict[str, Literal["scorer", "extractor", "features", "rules"]] = {
         "model.cbm": "scorer",
         "extractor.json": "extractor",
         "features.json": "features",
         "rules.json": "rules",
+        "public_rules.json": "rules",
+        "Betterleaks-LICENSE": "rules",
         "labels.json": "scorer",
         "dependencies.lock": "scorer",
     }
@@ -159,6 +170,8 @@ def save_bundle(
                 if p.suffix == ".cbm"
                 else "uv-lock"
                 if p.suffix == ".lock"
+                else "text"
+                if p.name == "Betterleaks-LICENSE"
                 else "json",
             )
             for p in sorted(directory.iterdir())

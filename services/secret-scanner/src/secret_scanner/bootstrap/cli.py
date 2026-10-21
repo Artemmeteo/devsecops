@@ -5,7 +5,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import TypedDict
+from typing import TYPE_CHECKING, TypedDict
 
 from secret_scanner.infrastructure.data.importers import import_creddata
 from secret_scanner.infrastructure.data.snapshot import (
@@ -30,6 +30,9 @@ from secret_scanner.infrastructure.ml.experiments import (
 )
 from secret_scanner.infrastructure.registry.mlflow import use_artifact_proxy
 
+if TYPE_CHECKING:
+    from secret_scanner.infrastructure.ml.tuning import B0TuningResult
+
 
 class SplitCheck(TypedDict):
     split_reproduced: bool
@@ -45,7 +48,7 @@ def parser() -> argparse.ArgumentParser:
     prepare.add_argument("--creddata", type=Path, required=True)
     prepare.add_argument("--output", type=Path, required=True)
     prepare.add_argument("--seed", type=int, default=20261016)
-    for name in ("eda", "train", "split"):
+    for name in ("eda", "train", "tune-b0", "split"):
         command = commands.add_parser(name)
         command.add_argument("--snapshot-uri", required=True)
         command.add_argument("--digest", required=True)
@@ -56,12 +59,17 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--depth", type=int, default=6)
             command.add_argument("--learning-rate", type=float, default=0.06)
             command.add_argument("--class-weights", choices=("none", "balanced"), default="none")
+        if name == "tune-b0":
+            command.add_argument("--n-trials", type=int, default=20)
+            command.add_argument("--seed", type=int, default=20261016)
+            command.add_argument("--timeout", type=float)
+            command.add_argument("--min-validation-f2", type=float, default=0.65)
     return result
 
 
 def execute(
     args: argparse.Namespace,
-) -> DatasetReference | EdaResult | B0TrainResult | SplitCheck:
+) -> DatasetReference | EdaResult | B0TrainResult | B0TuningResult | SplitCheck:
     if args.command == "prepare":
         revision = subprocess.check_output(
             ["git", "rev-parse", "HEAD"],  # noqa: S607
@@ -149,6 +157,23 @@ def execute(
     snapshot = fetch_snapshot(args.snapshot_uri, args.digest, args.cache, args.tracking_uri)
     if args.command == "eda":
         return eda(snapshot, args.digest, args.snapshot_uri, args.tracking_uri, args.output)
+    if args.command == "tune-b0":
+        from secret_scanner.infrastructure.ml.tuning import B0TuningConfig, tune_b0
+
+        return tune_b0(
+            snapshot,
+            args.digest,
+            args.snapshot_uri,
+            args.tracking_uri,
+            args.output,
+            Path(__file__).resolve().parents[3],
+            B0TuningConfig(
+                n_trials=args.n_trials,
+                seed=args.seed,
+                timeout=args.timeout,
+                min_validation_f2=args.min_validation_f2,
+            ),
+        )
     if args.command == "train":
         return train(
             snapshot,
@@ -176,10 +201,23 @@ def execute(
     return {"split_reproduced": True, "group_leakage": 0, "digest": args.digest}
 
 
+def command_name(argv: list[str]) -> str | None:
+    index = 0
+    while index < len(argv):
+        argument = argv[index]
+        if argument == "--tracking-uri":
+            index += 2
+        elif argument.startswith("--tracking-uri="):
+            index += 1
+        else:
+            return argument
+    return None
+
+
 def main() -> None:
     os.umask(0o077)
     use_artifact_proxy()
-    if set(sys.argv[1:]) & {
+    if command_name(sys.argv[1:]) in {
         "train-hybrid",
         "benchmark",
         "register",

@@ -77,6 +77,7 @@ requires-dist = [
     { name = "mlflow", marker = "extra == 'training'", specifier = "==3.16.1" },
     { name = "mlflow-skinny", marker = "extra == 'registry'", specifier = "==3.16.1" },
     { name = "numpy", marker = "extra == 'evaluation'", specifier = ">=1.26" },
+    { name = "optuna", marker = "extra == 'tuning'", specifier = ">=4.5,<6" },
     { name = "pandas", marker = "extra == 'evaluation'", specifier = ">=2.0" },
     { name = "pybase62", marker = "extra == 'data'", specifier = "==1.0.0" },
     { name = "pydantic", specifier = ">=2.11,<3" },
@@ -88,7 +89,7 @@ requires-dist = [
     { name = "transformers", marker = "extra == 'training'", specifier = "==4.57.6" },
     { name = "uvicorn", marker = "extra == 'http'", specifier = ">=0.37,<1" },
 ]
-provides-extras = ["client", "http", "registry", "data", "b0", "hybrid", "training", "evaluation"]
+provides-extras = ["client", "http", "registry", "data", "b0", "tuning", "hybrid", "training", "evaluation"]
 
 [package.metadata.requires-dev]
 dev = [

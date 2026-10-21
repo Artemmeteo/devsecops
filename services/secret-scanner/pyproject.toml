@@ -19,6 +19,7 @@ http = ["httpx>=0.28,<1", "fastapi>=0.119,<1", "uvicorn>=0.37,<1"]
 registry = ["mlflow-skinny==3.16.1"]
 data = ["pybase62==1.0.0"]
 b0 = ["mlflow==3.16.1", "catboost==1.2.10", "cryptography>=44"]
+tuning = ["optuna>=4.5,<6"]
 hybrid = ["torch==2.14.1", "transformers==4.57.6"]
 training = ["mlflow==3.16.1", "torch==2.14.1", "transformers==4.57.6", "catboost==1.2.10"]
 evaluation = ["matplotlib>=3.8", "pandas>=2.0", "numpy>=1.26", "scikit-learn>=1.4"]
@@ -56,6 +57,7 @@ allowed-unresolved-imports = [
     "catboost.**",
     "matplotlib.**",
     "numpy.**",
+    "optuna.**",
     "pandas.**",
     "safetensors.**",
     "sklearn.**",

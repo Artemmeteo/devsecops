@@ -25,6 +25,10 @@ from secret_scanner.domain.models import (
 from secret_scanner.infrastructure.data.snapshot import sha
 from secret_scanner.infrastructure.extraction.candidates import EXTRACTOR_VERSION, RULES_VERSION
 from secret_scanner.infrastructure.extraction.features import FEATURE_ORDER, FEATURE_VERSION
+from secret_scanner.infrastructure.extraction.public_rules import (
+    PUBLIC_RULES_PATH,
+    PUBLIC_RULES_SHA256,
+)
 from secret_scanner.infrastructure.ml.b0 import PREPROCESSING, B0Scorer
 from secret_scanner.infrastructure.ml.context import (
     CODEBERT,
@@ -201,11 +205,16 @@ def save_hybrid(
             "version": RULES_VERSION,
             "allowlist": ["pem-private-key-der"],
             "bypass_enabled": True,
+            "public_rules_sha256": PUBLIC_RULES_SHA256,
         },
         "labels.json": {"schema": "binary-credential-v1", "non_secret": 0, "credential": 1},
     }
     for name, value in configs.items():
         (directory / name).write_text(json.dumps(value, sort_keys=True))
+    (directory / "public_rules.json").write_bytes(PUBLIC_RULES_PATH.read_bytes())
+    (directory / "Betterleaks-LICENSE").write_bytes(
+        PUBLIC_RULES_PATH.with_name("Betterleaks-LICENSE").read_bytes()
+    )
     shutil.copy2(project / "uv.lock", directory / "dependencies.lock")
     model = CODEBERT if variant == "E0" else CODET5
     manifest = BundleManifest(
@@ -214,6 +223,18 @@ def save_hybrid(
         label_schema="binary-credential-v1",
         pipeline_kind="hybrid",
         components=(
+            Component(
+                role="rules",
+                path="Betterleaks-LICENSE",
+                sha256=sha(directory / "Betterleaks-LICENSE"),
+                format="text",
+            ),
+            Component(
+                role="rules",
+                path="public_rules.json",
+                sha256=PUBLIC_RULES_SHA256,
+                format="json",
+            ),
             Component(
                 role="extractor",
                 path="extractor.json",
@@ -304,6 +325,8 @@ def verify(directory: Path) -> BundleManifest:
         raise ValueError("incompatible_bundle")
     from secret_scanner.infrastructure.extraction.rules import BYPASS_ALLOWLIST
 
+    if sha(directory / "public_rules.json") != PUBLIC_RULES_SHA256:
+        raise ValueError("public_rules_config_mismatch")
     if json.loads((directory / "features.json").read_text()) != {
         "version": FEATURE_VERSION,
         "order": list(FEATURE_ORDER),
@@ -314,6 +337,7 @@ def verify(directory: Path) -> BundleManifest:
         "version": RULES_VERSION,
         "allowlist": list(BYPASS_ALLOWLIST),
         "bypass_enabled": True,
+        "public_rules_sha256": PUBLIC_RULES_SHA256,
     }:
         raise ValueError("rules_config_mismatch")
     if json.loads((directory / "extractor.json").read_text()) != {

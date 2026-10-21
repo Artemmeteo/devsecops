@@ -9,11 +9,13 @@ from typing import Literal
 from pydantic import SecretStr
 
 from secret_scanner.domain.models import Candidate, Position, SourceFile, Span
+from secret_scanner.infrastructure.extraction.features import entropy
+from secret_scanner.infrastructure.extraction.public_rules import PUBLIC_RULES
 
 Quality = Literal["syntax", "text_fallback", "structured"]
 
-EXTRACTOR_VERSION = "extractor-2.1"
-RULES_VERSION = "rules-2.1"
+EXTRACTOR_VERSION = "extractor-2.3"
+RULES_VERSION = "rules-2.3"
 KEY = re.compile(r"(?i)(pass(?:word|wd)?|pwd|secret|token|credential|api.?key|auth|private.?key)")
 ASSIGN = re.compile(
     r"""(?m)(?<![\w.$-])([\w.$-]{1,128})["']?\s*[:=]\s*(?:[rubfRUBF]*["']([^\n"']+)["']|([^\s,;\#}\]]+))"""
@@ -62,6 +64,7 @@ def make_candidate(
     variable: str = "",
     quality: Quality = "text_fallback",
     line_starts: tuple[int, ...] | None = None,
+    extra_rules: tuple[str, ...] = (),
 ) -> Candidate:
     text = source.content.get_secret_value()
     value = text[start:end]
@@ -69,7 +72,7 @@ def make_candidate(
     if not variable:
         names = re.findall(r"""([\w.$-]+)["']?\s*[:=]\s*[rubfRUBF]*["']?$""", prefix)
         variable = names[-1] if names else ""
-    rules = []
+    rules = list(extra_rules)
     if KEY.search(variable):
         rules.append("sensitive-assignment")
     if PEM.fullmatch(value):
@@ -103,10 +106,22 @@ class TextCandidateExtractor:
         if "\x00" in text:
             raise ValueError("binary_content")
         spans: dict[tuple[int, int], tuple[str, Quality]] = {}
+        public_matches: dict[tuple[int, int], list[str]] = {}
         for pattern in (PEM, URL, TOKEN):
             for match in pattern.finditer(text):
                 start, end = match.span(1 if pattern is URL else 0)
                 spans[start, end] = ("", "structured")
+        folded = text.lower()
+        for rule, pattern in PUBLIC_RULES:
+            if not any(keyword in folded for keyword in rule.keywords):
+                continue
+            for match in pattern.finditer(text):
+                start, end = match.span(rule.secret_group)
+                spans[start, end] = ("", "structured")
+                matched_rules = public_matches.setdefault((start, end), ["token-format"])
+                matched_rules.append("public." + rule.id)
+                if entropy(text[start:end]) > rule.entropy_threshold:
+                    matched_rules.append("public-entropy")
         protected = list(spans)
         line_starts = (0, *(m.end() for m in re.finditer("\n", text)))
         for match in ASSIGN.finditer(text):
@@ -154,7 +169,13 @@ class TextCandidateExtractor:
                 continue
             result.append(
                 make_candidate(
-                    source, start, end, variable=variable, quality=quality, line_starts=line_starts
+                    source,
+                    start,
+                    end,
+                    variable=variable,
+                    quality=quality,
+                    line_starts=line_starts,
+                    extra_rules=tuple(public_matches.get((start, end), ())),
                 )
             )
         if len(result) > self.max_candidates:

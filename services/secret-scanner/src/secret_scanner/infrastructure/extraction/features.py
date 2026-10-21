@@ -4,7 +4,7 @@ from collections import Counter
 
 from secret_scanner.domain.models import Candidate
 
-FEATURE_VERSION = "features-2.1"
+FEATURE_VERSION = "features-2.2"
 FEATURE_ORDER = (
     "length",
     "entropy",
@@ -34,6 +34,8 @@ FEATURE_ORDER = (
     "rule_assignment",
     "rule_token",
     "rule_pem",
+    "rule_public",
+    "rule_public_entropy",
 )
 
 
@@ -86,6 +88,8 @@ class HandcraftedFeatures:
                 "sensitive-assignment" in candidate.rules,
                 "token-format" in candidate.rules,
                 "pem-private-key" in candidate.rules,
+                any(rule.startswith("public.") for rule in candidate.rules),
+                "public-entropy" in candidate.rules,
             )
             result.append(tuple(float(x) for x in row))
         return tuple(result)
