@@ -64,14 +64,16 @@ tasks:
     desc: Run Secret Scanner lint, type checks and tests
     dir: services/secret-scanner
     cmds:
-      - uv run --frozen --extra http --extra registry ruff check .
-      - uv run --frozen --extra http --extra registry ruff format --check .
-      - uv run --frozen --extra http --extra registry ty check
-      - uv run --frozen --extra http --extra registry pytest -q
+      - uv sync --frozen --extra http --extra registry --extra b0 --extra tuning --extra data --extra evaluation
+      - uv run --no-sync ruff check .
+      - uv run --no-sync ruff format --check .
+      - uv run --no-sync ty check
+      - uv run --no-sync pytest -q
 
   mlflow:up:
     desc: Start the MLflow stack (create infra/mlflow/.env first)
     cmds:
+      - docker network inspect agenticsec-service-access >/dev/null 2>&1 || docker network create agenticsec-service-access
       - docker compose --env-file infra/mlflow/.env -f infra/mlflow/compose.yml up --build --detach --wait
 
   mlflow:down:
@@ -90,9 +92,10 @@ tasks:
       SCANNER: '{{.SCANNER | default "credsweeper"}}'
       SCANNER_PORT: '{{if eq .SCANNER "betterleaks"}}8012{{else}}8011{{end}}'
     env:
-      SECRET_SCANNER_BACKEND: '{{.SCANNER}}'
-      SECRET_SCANNER_SCANNER_SERVICE_URL: 'http://host.docker.internal:{{.SCANNER_PORT}}'
+      SECRET_SCANNER_DOCKER_BACKEND: '{{.SCANNER}}'
+      SECRET_SCANNER_DOCKER_SCANNER_SERVICE_URL: 'http://{{.SCANNER}}:{{.SCANNER_PORT}}'
     cmds:
+      - docker network inspect agenticsec-service-access >/dev/null 2>&1 || docker network create agenticsec-service-access
       - docker compose -f services/secret-scanner/scanners/compose.yml --profile {{.SCANNER}} up --build --detach --wait
       - docker compose -f services/secret-scanner/compose.yml -f services/secret-scanner/compose.native.yml up --build --detach --wait
 

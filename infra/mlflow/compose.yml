@@ -66,9 +66,11 @@ services:
 
   mlflow:
     build: .
+    networks: [default, service-access]
     image: agenticsec-mlflow:3.16.1
     environment:
       <<: *s3-env
+      MLFLOW_HOST_PORT: ${MLFLOW_HOST_PORT:-5001}
       MLFLOW_DB_PASSWORD: ${MLFLOW_DB_PASSWORD:?Generate infra/mlflow/.env first}
     ports:
       - "127.0.0.1:${MLFLOW_HOST_PORT:-5001}:5000"
@@ -100,3 +102,8 @@ services:
 volumes:
   postgres-data:
   rustfs-data:
+
+networks:
+  service-access:
+    external: true
+    name: agenticsec-service-access

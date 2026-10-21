@@ -3,6 +3,9 @@ from urllib.parse import quote
 
 
 def main() -> None:
+    host_port = int(os.environ.get("MLFLOW_HOST_PORT", "5001"))
+    if not 1 <= host_port <= 65535:
+        raise ValueError("invalid_mlflow_host_port")
     password = quote(os.environ["MLFLOW_DB_PASSWORD"], safe="")
     os.environ["MLFLOW_BACKEND_STORE_URI"] = (
         f"postgresql+psycopg2://mlflow:{password}@postgres:5432/mlflow"
@@ -22,9 +25,9 @@ def main() -> None:
             "--artifacts-destination",
             "s3://mlflow-artifacts",
             "--allowed-hosts",
-            "localhost:*,127.0.0.1:*,mlflow:5000,host.docker.internal:5001",
+            f"localhost:*,127.0.0.1:*,mlflow:5000,host.docker.internal:{host_port}",
             "--cors-allowed-origins",
-            "http://localhost:5001,http://127.0.0.1:5001",
+            f"http://localhost:{host_port},http://127.0.0.1:{host_port}",
         ],
     )
 

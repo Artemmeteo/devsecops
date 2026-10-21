@@ -48,6 +48,7 @@
 6. Сохраните EDA: `secret-scanner eda --snapshot-uri <uri> --digest <digest> --output .local/experiments/eda`.
 7. Обучите B0: `secret-scanner train --snapshot-uri <uri> --digest <digest> --output .local/experiments/B0`.
    Гиперпараметры: `--depth`, `--iterations`, `--learning-rate`, `--class-weights`.
+   Для подбора через Optuna используйте `tune-b0`, как показано ниже.
 8. Подготовьте гибриды: `acquire_encoders.py --output .local/experiments/encoders`, затем
    `prepare_embeddings.py --root .local/experiments`. Эмбеддинги сохраняются в MLflow.
 9. Обучите гибриды: `secret-scanner train-hybrid --variant E0`, затем `--variant E1`.
@@ -66,11 +67,77 @@
 `verify_runtime.py` показывает это: после смены alias сервис отвечает прежней
 версией до перезапуска.
 
+### B0: подбор гиперпараметров через Optuna
+
+Для B0 достаточно extras `b0`, `tuning`, `data`, `evaluation`; Torch и энкодеры не нужны:
+
+```bash
+uv sync --project services/secret-scanner --frozen --extra b0 --extra tuning --extra data --extra evaluation
+uv run --project services/secret-scanner --frozen --extra b0 --extra tuning --extra data --extra evaluation secret-scanner \
+  --tracking-uri http://127.0.0.1:5001 tune-b0 \
+  --snapshot-uri <snapshot_uri> --digest <digest> \
+  --output .local/experiments/B0-optuna --n-trials 20 --seed 20261016
+```
+
+Укажите новую папку `--output`. `--timeout <секунды>` ограничивает время поиска;
+завершение текущего trial и финальное обучение могут выйти за этот лимит.
+Первый trial проверяет исходную конфигурацию B0. Затем TPESampler подбирает
+`iterations` (100–1000, шаг 50), `depth` (4–10), `learning_rate` (0.01–0.3,
+логарифмическая шкала) и `class_weights` (`none`/`balanced`). Поиск идёт последовательно
+с фиксированным seed; CatBoost использует CPU и два потока.
+
+Критерий — максимальный candidate recall на validation. В каждом trial порог выбирается
+по validation-сетке 0.05–0.95 с шагом 0.05 среди порогов с candidate F2 ≥ 0,65
+(`--min-validation-f2`, по умолчанию 0.65). При одинаковом recall выбирается
+более высокий precision, затем более высокий порог; при равенстве trial — более ранний.
+Конфигурации без допустимого порога пропускаются. Обычный `train` сохраняет выбор по F2.
+Перед назначением champion отдельно проверяется end-to-end F2 ≥ 0,65.
+Модель обучается только на train; test не участвует в подборе и оценке.
+MLflow сохраняет родительский `tune-B0-optuna`, вложенные `trial-B0-*` с параметрами,
+метриками и порогами, затем отдельный вложенный training run лучшей конфигурации.
+Только для лучшей конфигурации создаётся бандл, проводится полная validation-оценка
+и проверка сохранения/загрузки CatBoost и MLflow pyfunc.
+
+В папке результата находятся `bundle/`, `results.json`, `optimization.json`
+и `optuna.db`. В MLflow — `optimization/search-space.json`, `trials.json`,
+`results.json` и копия `optuna.db`. Бандл можно передать в обычные `benchmark`
+и `register`; эти команды используют `training.run_id` из `optimization.json`.
+
+### Эвристики и открытые правила
+
+Встроенные regex, AST-извлечение Python, признаки и PEM-проверка определены
+в `infrastructure/extraction/{candidates,features,rules}.py`. Дополнительно
+custom-пайплайн загружает 29 правил из упакованного `public_rules.json`:
+GitHub fine-grained PAT, GitLab PAT, Hugging Face, npm, PyPI, SendGrid и три
+формата Slack, OpenAI, Anthropic, DigitalOcean, Grafana, Docker Hub, HashiCorp,
+Databricks, Stripe, Shopify, Linear, Postman, age и 1Password. Источник — Betterleaks (MIT), commit
+`81aff7a638638aae3a659845d089043e1d8fe9ac`; исходная ревизия, SHA256, лицензия,
+regex и адаптации к Python записаны в каталоге. Сеть при извлечении не используется.
+
+Префиксы из upstream служат быстрым фильтром применимых правил. Порог энтропии из
+upstream добавляет признак `rule_public_entropy`, но не отбрасывает кандидата:
+низкая энтропия сама по себе не доказывает отсутствие секрета. Для правил без
+upstream-фильтра энтропии каталог использует 0.0 как информационный порог признака. `rule_public`
+отмечает совпадение с открытым правилом. Итоговую оценку выдаёт CatBoost;
+PEM structural bypass сохраняется. Валидаторы провайдеров, CEL-фильтры и сетевые
+проверки Betterleaks не исполняются.
+
+Training run B0 и родительский Optuna run сохраняют `rules/catalog.json`, исходники
+в `rules/source/`, `public_rules.json` и MIT-лицензию. Бандл содержит копию каталога
+и проверяет её SHA256 при загрузке. Правила native-сканеров по-прежнему находятся
+отдельно в `scanners/`.
+
+Версии экстрактора и правил — `2.3`, признаков — `2.2`; схема содержит
+30 признаков. Старые бандлы с `2.1` несовместимы с новым runtime — обучите и
+зарегистрируйте новую модель перед её назначением `champion`. Для E0/E1 также
+нужно заново подготовить эмбеддинги и обучить модели. Alias автоматически не меняется.
+
 ## Что смотреть в MLflow
 
 | Раздел | Содержимое |
 | --- | --- |
 | Эксперимент `AgenticSec / Secret Detection` | run'ы `data-*`, `train-*`, `evaluate-<модель>-<сплит>`, `select-validation`, `compare-test`, `promote-v<N>` с тегами `run_kind`, `variant`, `stage` |
+| Подбор B0 | `tune-B0-optuna` → `trial-B0-*` и финальный training run; правила и история Optuna в артефактах |
 | Датасеты run'а | `creddata-vN-<split>`: digest снапшота и ссылка на снапшот в хранилище артефактов |
 | Models эксперимента | модели `secret-detector-<вариант>` с метриками по датасетам |
 | Model Registry | версии `agenticsec-secret-detector` и alias `champion` |
@@ -85,8 +152,31 @@ Native-сканеры проверяет `scanner_smoke.py --containers`.
 ## Проверки
 
 `task scanner:check` запускает ruff, ty и тесты сервиса.
+Тест подбора использует небольшую синтетическую выборку, настоящий CatBoost,
+Optuna и временное хранилище MLflow; запущенный tracking server не нужен.
 
 ## Данные
 
 Датасеты, кэши и модели храните в `.local/`. Эта папка не попадает в git.
 Локальный MLflow работает без авторизации: не открывайте его в сеть.
+
+### Docker-сеть и coverage native-сканеров
+
+`task mlflow:up` и `task scanner:up:native` создают общую сеть
+`agenticsec-service-access`. При запуске Compose напрямую сначала создайте её:
+`docker network create agenticsec-service-access` (один раз).
+API использует `http://mlflow:5000` либо адрес native-сервиса в этой сети;
+опубликованные порты остаются доступны только на loopback хоста.
+Настройки подключения контейнеров задаются через `SECRET_SCANNER_DOCKER_*`,
+поэтому значения для локального запуска из `.env` их не переопределяют.
+`MLFLOW_HOST_PORT` учитывается и в публикации порта, и в настройке MLflow CORS.
+
+Native-каталоги содержат версионированные условия исключения файлов из закреплённых
+конфигураций сканеров. Исключённые пути, расширения, бинарное содержимое и слишком
+короткие файлы получают `skipped`, а не `scanned`. Результат такого запроса имеет
+неполное покрытие. Отсутствие находок в действительно проверенном файле остаётся
+обычным успешным результатом.
+
+Один экземпляр backend выполняет одно сканирование одновременно. Лимит
+`MAX_HTTP_REQUESTS` ограничивает приём HTTP-тел и не задаёт число параллельных
+моделей. Блокировки сохранены для синхронных вызовов и readiness-проверок.

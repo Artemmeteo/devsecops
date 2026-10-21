@@ -15,7 +15,7 @@ services:
     tmpfs: ["/tmp:rw,noexec,nosuid,size=128m,mode=1777"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    networks: [scanners]
+    networks: [scanners, service-access]
   betterleaks:
     profiles: [betterleaks]
     build:
@@ -31,7 +31,10 @@ services:
     tmpfs: ["/tmp:rw,noexec,nosuid,size=128m,mode=1777"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    networks: [scanners]
+    networks: [scanners, service-access]
 networks:
+  service-access:
+    external: true
+    name: agenticsec-service-access
   scanners:
     driver: bridge
