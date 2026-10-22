@@ -83,7 +83,7 @@ class CascadeBackend:
                     path=source.path,
                     status="scanned",
                     extraction_mode="syntax_and_text"
-                    if source.path.endswith(".py")
+                    if any(c.extraction_quality == "syntax" for c in candidates)
                     else "text_fallback",
                 )
             )

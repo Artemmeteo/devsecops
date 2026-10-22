@@ -2,20 +2,20 @@ import ast
 import hashlib
 import re
 import warnings
-from bisect import bisect_right
 from pathlib import PurePosixPath
 from typing import Literal
 
 from pydantic import SecretStr
 
-from secret_scanner.domain.models import Candidate, Position, SourceFile, Span
+from secret_scanner.domain.coordinates import line_starts, offsets_span
+from secret_scanner.domain.models import Candidate, SourceFile
 from secret_scanner.infrastructure.extraction.features import entropy
 from secret_scanner.infrastructure.extraction.public_rules import PUBLIC_RULES
 
 Quality = Literal["syntax", "text_fallback", "structured"]
 
-EXTRACTOR_VERSION = "extractor-2.3"
-RULES_VERSION = "rules-2.3"
+EXTRACTOR_VERSION = "extractor-2.4"
+RULES_VERSION = "rules-2.4"
 KEY = re.compile(r"(?i)(pass(?:word|wd)?|pwd|secret|token|credential|api.?key|auth|private.?key)")
 ASSIGN = re.compile(
     r"""(?m)(?<![\w.$-])([\w.$-]{1,128})["']?\s*[:=]\s*(?:[rubfRUBF]*["']([^\n"']+)["']|([^\s,;\#}\]]+))"""
@@ -32,21 +32,9 @@ TOKEN = re.compile(
 )
 
 
-def offsets_span(
-    text: str, start: int, end: int, line_starts: tuple[int, ...] | None = None
-) -> Span:
-    if not 0 <= start < end <= len(text):
-        raise ValueError("invalid_offsets")
-
-    starts = (
-        line_starts if line_starts is not None else (0, *(m.end() for m in re.finditer("\n", text)))
-    )
-
-    def position(offset: int) -> Position:
-        index = bisect_right(starts, offset) - 1
-        return Position(line=index + 1, column=offset - starts[index] + 1)
-
-    return Span(start=position(start), end=position(end))
+def source_offset(text: str, starts: tuple[int, ...], line: int, byte_column: int) -> int:
+    begin = starts[line - 1]
+    return begin + len(text[begin : begin + byte_column].encode()[:byte_column].decode())
 
 
 def file_type(path: str) -> str:
@@ -63,10 +51,12 @@ def make_candidate(
     *,
     variable: str = "",
     quality: Quality = "text_fallback",
-    line_starts: tuple[int, ...] | None = None,
+    starts: tuple[int, ...] | None = None,
     extra_rules: tuple[str, ...] = (),
 ) -> Candidate:
     text = source.content.get_secret_value()
+    if not 0 <= start < end <= len(text):
+        raise ValueError("invalid_offsets")
     value = text[start:end]
     prefix = text[max(0, start - 128) : start]
     if not variable:
@@ -84,7 +74,7 @@ def make_candidate(
     return Candidate(
         candidate_id=identity,
         path=source.path,
-        span=offsets_span(text, start, end, line_starts),
+        span=offsets_span(line_starts(text) if starts is None else starts, start, end),
         raw_value=SecretStr(value),
         context=SecretStr(text[max(0, start - 128) : min(len(text), end + 128)][:2048]),
         context_value_start=min(start, 128),
@@ -118,12 +108,15 @@ class TextCandidateExtractor:
             for match in pattern.finditer(text):
                 start, end = match.span(rule.secret_group)
                 spans[start, end] = ("", "structured")
-                matched_rules = public_matches.setdefault((start, end), ["token-format"])
+                matched_rules = public_matches.setdefault((start, end), [])
                 matched_rules.append("public." + rule.id)
-                if entropy(text[start:end]) > rule.entropy_threshold:
+                if (
+                    entropy(text[start:end]) > rule.entropy_threshold
+                    and "public-entropy" not in matched_rules
+                ):
                     matched_rules.append("public-entropy")
         protected = list(spans)
-        line_starts = (0, *(m.end() for m in re.finditer("\n", text)))
+        starts = line_starts(text)
         for match in ASSIGN.finditer(text):
             group = 2 if match.group(2) is not None else 3
             start, end = match.span(group)
@@ -138,10 +131,7 @@ class TextCandidateExtractor:
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", SyntaxWarning)
                     tree = ast.parse(text)
-                lines = text.splitlines(keepends=True)
-                starts = [0]
-                for line in lines:
-                    starts.append(starts[-1] + len(line))
+                python_starts = (0, *(m.end() for m in re.finditer(r"\r\n?|\n", text)))
                 for node in ast.walk(tree):
                     if (
                         isinstance(node, ast.Constant)
@@ -149,11 +139,9 @@ class TextCandidateExtractor:
                         and node.end_lineno is not None
                         and node.end_col_offset is not None
                     ):
-                        start = starts[node.lineno - 1] + len(
-                            lines[node.lineno - 1].encode()[: node.col_offset].decode()
-                        )
-                        end = starts[node.end_lineno - 1] + len(
-                            lines[node.end_lineno - 1].encode()[: node.end_col_offset].decode()
+                        start = source_offset(text, python_starts, node.lineno, node.col_offset)
+                        end = source_offset(
+                            text, python_starts, node.end_lineno, node.end_col_offset
                         )
                         segment = text[start:end]
                         quoted = re.fullmatch(r"""[rubfRUBF]*("{3}|'{3}|"|')([\s\S]*)\1""", segment)
@@ -174,7 +162,7 @@ class TextCandidateExtractor:
                     end,
                     variable=variable,
                     quality=quality,
-                    line_starts=line_starts,
+                    starts=starts,
                     extra_rules=tuple(public_matches.get((start, end), ())),
                 )
             )

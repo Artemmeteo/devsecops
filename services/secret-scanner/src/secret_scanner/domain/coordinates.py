@@ -1,3 +1,4 @@
+import re
 from bisect import bisect_right
 
 from pydantic import SecretStr
@@ -6,7 +7,7 @@ from secret_scanner.domain.models import Position, Span
 
 
 def line_starts(text: str) -> tuple[int, ...]:
-    return (0, *(index + 1 for index, char in enumerate(text) if char == "\n"))
+    return (0, *(match.end() for match in re.finditer("\n", text)))
 
 
 def span_offsets(
