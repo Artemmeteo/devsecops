@@ -44,6 +44,6 @@ async def test_tool_preserves_partial_and_backend_evidence():
 def test_agent_tool_import_is_lightweight():
     code = (
         "import sys; import agenticsec.tools.secret_scan; "
-        "assert not set(sys.modules) & {'mlflow','catboost','torch','transformers','credsweeper'}"
+        "assert not set(sys.modules) & {'mlflow','catboost','torch','transformers'}"
     )
     subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603

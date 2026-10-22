@@ -112,13 +112,13 @@ def test_oof_groups_and_full_coverage():
     assert sorted(all_hold) == list(range(24))
 
 
-def process(tmp_path, backend="betterleaks", timeout=5):
+def process(tmp_path, timeout=5):
     catalog = tmp_path / "catalog.json"
     catalog.write_text(
         json.dumps(
             {
-                "backend": backend,
-                "version": "1.9.0" if backend == "betterleaks" else "1.19.3",
+                "backend": "betterleaks",
+                "version": "1.9.0",
                 "rules": ["fixture-rule"],
                 "coverage": {
                     "path_patterns": [],
@@ -133,8 +133,8 @@ def process(tmp_path, backend="betterleaks", timeout=5):
     )
     return ScannerProcess(
         ServiceConfig(
-            backend=backend,
-            version="1.9.0" if backend == "betterleaks" else "1.19.3",
+            backend="betterleaks",
+            version="1.9.0",
             executable=Path(sys.executable),
             rules_catalog=catalog,
             rules_file=catalog,
@@ -568,12 +568,6 @@ def test_reduced_test_scope_is_reproducible_and_keeps_original_split(tmp_path):
     assert all(r.split == "test" and r.dedup_group == "shared" for r in rows[:-1])
     with pytest.raises(ValueError, match="test_subset_mismatch"):
         ensure_test_subset(tmp_path / "a.json", rows, files, "c" * 64, "b" * 64, 0.05)
-
-
-def test_credsweeper_uses_supported_pinned_cli_flags(tmp_path):
-    command = process(tmp_path, backend="credsweeper").command(tmp_path, tmp_path / "report.json")
-    assert "--no-stdout" in command and "--no-banner" not in command
-    assert "--ml_providers" in command and "CPUExecutionProvider" in command
 
 
 def test_native_temp_home_stays_short_for_macos_unix_sockets(tmp_path, monkeypatch):

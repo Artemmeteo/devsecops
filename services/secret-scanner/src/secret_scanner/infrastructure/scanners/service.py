@@ -27,11 +27,11 @@ from secret_scanner.infrastructure.scanners.reports import report_findings
 
 
 class ServiceConfig(ValueModel):
-    backend: Literal["credsweeper", "betterleaks"]
+    backend: Literal["betterleaks"]
     executable: Path
-    rules_file: Path | None = None
+    rules_file: Path
     rules_catalog: Path
-    version: Literal["1.19.3", "1.9.0"]
+    version: Literal["1.9.0"]
     timeout_seconds: float = Field(default=90, gt=0, le=120)
     report_limit: int = Field(default=8_388_608, ge=1, le=16_777_216)
 
@@ -44,9 +44,7 @@ class ScannerProcess:
         if catalog["backend"] != config.backend or catalog["version"] != config.version:
             raise ValueError("scanner_catalog_version")
         self.rules = frozenset(catalog["rules"])
-        self.coverage = NativeCoverage(
-            config.backend, NativeCoveragePolicy.model_validate(catalog["coverage"])
-        )
+        self.coverage = NativeCoverage(NativeCoveragePolicy.model_validate(catalog["coverage"]))
         self.lock = threading.Lock()
         self.last_ready = 0.0
         self.identity = BackendIdentity(
@@ -60,10 +58,7 @@ class ScannerProcess:
             "TMPDIR": str(home),
             "LANG": "C.UTF-8",
             "PYTHONPATH": str(Path(__file__).resolve().parents[3]),
-            "OMP_NUM_THREADS": "2",
-            "OPENBLAS_NUM_THREADS": "2",
             "GOMAXPROCS": "2",
-            "HF_HUB_OFFLINE": "1",
             "NO_COLOR": "1",
         }
 
@@ -72,13 +67,8 @@ class ScannerProcess:
             return True
         try:
             with tempfile.TemporaryDirectory(prefix="sr-", dir="/tmp") as directory:
-                args = [str(self.config.executable)]
-                if self.config.backend == "credsweeper":
-                    args += ["-m", "credsweeper", "--version"]
-                else:
-                    args += ["version"]
                 completed = subprocess.run(  # noqa: S603
-                    args,
+                    [str(self.config.executable), "version"],
                     env=self.environment(Path(directory)),
                     capture_output=True,
                     timeout=15,
@@ -110,29 +100,6 @@ class ScannerProcess:
 
     def command(self, source: Path, report: Path) -> list[str]:
         c = self.config
-        if c.backend == "credsweeper":
-            return [
-                str(c.executable),
-                "-m",
-                "credsweeper",
-                "--path",
-                str(source),
-                "--save-json",
-                str(report),
-                "--no-stdout",
-                "--log",
-                "CRITICAL",
-                "--jobs",
-                "1",
-                "--ml_batch_size",
-                "8",
-                "--ml_threads_limit",
-                "2",
-                "--ml_providers",
-                "CPUExecutionProvider",
-            ]
-        if c.rules_file is None:
-            raise ValueError("trusted_betterleaks_rules_required")
         return [
             str(c.executable),
             "dir",
@@ -178,8 +145,7 @@ class ScannerProcess:
                 if report.exists() and report.stat().st_size > self.config.report_limit:
                     raise OverflowError("scanner_report_limit")
                 time.sleep(0.02)
-            accepted = {0} if self.config.backend == "credsweeper" else {0, 10}
-            if process.returncode not in accepted:
+            if process.returncode not in {0, 10}:
                 raise ValueError("scanner_execution_failed")
             if (
                 not report.is_file()

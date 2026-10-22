@@ -1,23 +1,6 @@
 name: agenticsec-native-scanners
 services:
-  credsweeper:
-    profiles: [credsweeper]
-    build:
-      context: ..
-      dockerfile: scanners/Dockerfile.credsweeper
-    ports: ["127.0.0.1:8011:8011"]
-    environment:
-      SECRET_SCANNER_FINGERPRINT_KEY: ${SECRET_SCANNER_FINGERPRINT_KEY:?export a separate HMAC key}
-    mem_limit: 1536m
-    cpus: 2
-    pids_limit: 128
-    read_only: true
-    tmpfs: ["/tmp:rw,noexec,nosuid,size=128m,mode=1777"]
-    cap_drop: [ALL]
-    security_opt: [no-new-privileges:true]
-    networks: [scanners, service-access]
   betterleaks:
-    profiles: [betterleaks]
     build:
       context: ..
       dockerfile: scanners/Dockerfile.betterleaks

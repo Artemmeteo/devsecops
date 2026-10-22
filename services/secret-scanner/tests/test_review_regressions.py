@@ -152,30 +152,26 @@ def test_cli_only_dispatches_on_command_position(arguments, expected):
 
 
 @pytest.mark.parametrize(
-    "backend,path,content,reason",
+    "path,content,reason",
     [
-        ("betterleaks", ".git/config", "password=synthetic123", "unsupported_type"),
-        ("betterleaks", "empty.env", "", "unsupported_type"),
-        ("betterleaks", "go.mod", "password=synthetic123", "unsupported_type"),
-        ("betterleaks", "node_modules/pkg/a.env", "password=synthetic123", "unsupported_type"),
-        ("betterleaks", "image.PNG", "password=synthetic123", "unsupported_type"),
-        ("credsweeper", "package.json", "password=synthetic123", "unsupported_type"),
-        ("credsweeper", ".git/config", "password=synthetic123", "unsupported_type"),
-        ("credsweeper", "tiny.env", "short", "unsupported_type"),
-        ("betterleaks", "a.env", "password=synthetic123", None),
-        ("credsweeper", "a.env", "password=synthetic123", None),
-        ("betterleaks", "a.env", "hello\x00world", "binary_content"),
+        (".git/config", "password=synthetic123", "unsupported_type"),
+        ("empty.env", "", "unsupported_type"),
+        ("go.mod", "password=synthetic123", "unsupported_type"),
+        ("node_modules/pkg/a.env", "password=synthetic123", "unsupported_type"),
+        ("image.PNG", "password=synthetic123", "unsupported_type"),
+        ("a.env", "password=synthetic123", None),
+        ("a.env", "hello\x00world", "binary_content"),
     ],
 )
-def test_native_coverage_matches_pinned_prefilters(backend, path, content, reason):
+def test_native_coverage_matches_pinned_prefilters(path, content, reason):
     from pathlib import Path
 
     from secret_scanner.infrastructure.scanners.coverage import NativeCoverage, NativeCoveragePolicy
 
     catalog = json.loads(
-        (Path(__file__).parents[1] / "scanners" / f"{backend}-catalog.json").read_text()
+        (Path(__file__).parents[1] / "scanners/betterleaks-catalog.json").read_text()
     )
-    coverage = NativeCoverage(backend, NativeCoveragePolicy.model_validate(catalog["coverage"]))
+    coverage = NativeCoverage(NativeCoveragePolicy.model_validate(catalog["coverage"]))
     assert coverage.skip_reason(SourceFile(path=path, content=SecretStr(content))) == reason
 
 
@@ -186,7 +182,6 @@ def test_native_skipped_files_are_not_reported_as_scanned(tmp_path, monkeypatch)
 
     scanner = process(tmp_path)
     scanner.coverage = NativeCoverage(
-        "betterleaks",
         NativeCoveragePolicy(
             path_patterns=(r"\.png$",),
             path_substrings=(),
@@ -217,43 +212,6 @@ def test_native_skipped_files_are_not_reported_as_scanned(tmp_path, monkeypatch)
     result = scanner.scan(request.model_copy(update={"files": request.files[:1]}))
     assert result.status == "failed" and not seen
     assert result.coverage.files[0].status == "skipped"
-
-
-@pytest.mark.parametrize("separator", ["\r", "\r\n", "\n"])
-def test_credsweeper_line_normalization_maps_back_to_original_source(tmp_path, separator):
-    value = "SyntheticValue42"
-    text = "header" + separator + "🙂=" + value
-    request = ScanRequest(
-        request_id="cred-lines", files=(SourceFile(path="a.env", content=SecretStr(text)),)
-    )
-    payload = json.dumps(
-        [
-            dict(
-                rule="test",
-                severity="high",
-                line_data_list=[
-                    dict(
-                        path="a.env",
-                        line_num=2,
-                        value_start=2,
-                        value_end=2 + len(value),
-                        value=value,
-                    )
-                ],
-            )
-        ]
-    ).encode()
-    findings = report_findings(
-        payload,
-        "credsweeper",
-        request,
-        tmp_path,
-        Fingerprinter(SecretStr("s" * 32), "test"),
-        frozenset({"test"}),
-    )
-    start, end = span_offsets(request.files[0].content, findings[0].span)
-    assert text[start:end] == value
-    assert findings[0].span.start.line == (1 if separator == "\r" else 2)
 
 
 def test_mlflow_custom_host_port_controls_cors(monkeypatch):

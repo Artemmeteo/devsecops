@@ -20,7 +20,7 @@ class HttpScannerBackend:
     def __init__(
         self,
         endpoint: str,
-        backend: Literal["credsweeper", "betterleaks"],
+        backend: Literal["betterleaks"],
         version: str,
         timeout: float = 100,
     ) -> None:

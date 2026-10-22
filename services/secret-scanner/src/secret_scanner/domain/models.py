@@ -136,7 +136,7 @@ class ModelIdentity(ValueModel):
 
 
 class BackendIdentity(ValueModel):
-    name: Literal["custom", "credsweeper", "betterleaks"]
+    name: Literal["custom", "betterleaks"]
     version: Identifier
     model: ModelIdentity | None = None
     rules_version: Identifier | None = None
@@ -155,7 +155,7 @@ class BackendIdentity(ValueModel):
 
 
 class NativeEvidence(ValueModel):
-    backend: Literal["credsweeper", "betterleaks"]
+    backend: Literal["betterleaks"]
     rule_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_. /:+()-]+$")
     category: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_. /:+()-]+$")
     severity: Literal["low", "medium", "high", "critical", "info", "unknown"] | None = None

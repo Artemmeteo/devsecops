@@ -45,12 +45,12 @@ def main() -> None:
     import uvicorn
 
     parser = argparse.ArgumentParser()
-    parser.add_argument("--backend", choices=["credsweeper", "betterleaks"], required=True)
+    parser.add_argument("--backend", choices=["betterleaks"], required=True)
     parser.add_argument("--executable", type=Path, required=True)
     parser.add_argument("--catalog", type=Path, required=True)
-    parser.add_argument("--rules", type=Path)
+    parser.add_argument("--rules", type=Path, required=True)
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8011)
+    parser.add_argument("--port", type=int, default=8012)
     args = parser.parse_args()
     os.umask(0o077)
     scanner = ScannerProcess(
@@ -58,8 +58,8 @@ def main() -> None:
             backend=args.backend,
             executable=args.executable.absolute(),
             rules_catalog=args.catalog.resolve(),
-            rules_file=args.rules.resolve() if args.rules else None,
-            version="1.19.3" if args.backend == "credsweeper" else "1.9.0",
+            rules_file=args.rules.resolve(),
+            version="1.9.0",
         ),
         SecretStr(os.environ.get("SECRET_SCANNER_FINGERPRINT_KEY", "")),
     )

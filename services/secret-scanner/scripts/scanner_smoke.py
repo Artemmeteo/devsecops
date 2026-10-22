@@ -52,137 +52,123 @@ project_name = "agenticsec-native-smoke-" + secrets.token_hex(4)
 root = options.root.resolve()
 root.mkdir(parents=True, exist_ok=True)
 repo = Path.cwd()
-results = []
 key = secrets.token_hex(32)
-for backend, version, port, python, executable in [
-    ("betterleaks", "1.9.0", 8012, Path(sys.executable), root / "betterleaks"),
-    (
-        "credsweeper",
-        "1.19.3",
-        8011,
-        root / "credsweeper-venv/bin/python",
-        root / "credsweeper-venv/bin/python",
-    ),
-]:
-    args = [
-        str(python),
-        "-m",
-        "secret_scanner.presentation.http.scanner_service",
-        "--backend",
-        backend,
-        "--executable",
-        str(executable),
-        "--catalog",
-        str(repo / "scanners" / f"{backend}-catalog.json"),
-        "--port",
-        str(port),
+backend, version, port = "betterleaks", "1.9.0", 8012
+args = [
+    sys.executable,
+    "-m",
+    "secret_scanner.presentation.http.scanner_service",
+    "--backend",
+    backend,
+    "--executable",
+    str(root / "betterleaks"),
+    "--catalog",
+    str(repo / "scanners/betterleaks-catalog.json"),
+    "--rules",
+    str(repo / "scanners/betterleaks.toml"),
+    "--port",
+    str(port),
+]
+env = {**os.environ, "SECRET_SCANNER_FINGERPRINT_KEY": key, "PYTHONPATH": str(repo / "src")}
+with open(
+    root / (backend + ("-container" if options.containers else "-service") + ".log"), "wb"
+) as log:
+    compose = [
+        docker_binary,
+        "compose",
+        "--project-name",
+        project_name,
+        "-f",
+        "scanners/compose.yml",
     ]
-    if backend == "betterleaks":
-        args += ["--rules", str(repo / "scanners/betterleaks.toml")]
-    env = {**os.environ, "SECRET_SCANNER_FINGERPRINT_KEY": key, "PYTHONPATH": str(repo / "src")}
-    with open(
-        root / (backend + ("-container" if options.containers else "-service") + ".log"), "wb"
-    ) as log:
-        compose = [
-            docker_binary,
-            "compose",
-            "--project-name",
-            project_name,
-            "-f",
-            "scanners/compose.yml",
-            "--profile",
-            backend,
-        ]
-        process = None
-        try:
-            if options.containers:
-                subprocess.run(
-                    [*compose, "build", backend], env=env, stdout=log, stderr=log, check=True
-                )
-                subprocess.run(
-                    [*compose, "up", "-d", "--no-build", backend],
-                    env=env,
-                    stdout=log,
-                    stderr=log,
-                    check=True,
-                )
-                image_id = (
-                    subprocess.check_output([*compose, "images", "-q", backend], env=env, text=True)
-                    .strip()
-                    .splitlines()[0]
-                )
-                architecture = subprocess.check_output(
-                    [docker_binary, "image", "inspect", "--format", "{{.Architecture}}", image_id],
-                    text=True,
-                ).strip()
-                assert architecture == "arm64"
-            else:
-                architecture = "arm64"
-                process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
-            ready = False
-            for _ in range(50):
-                if process is not None and process.poll() is not None:
-                    break
-                try:
-                    with urlopen(f"http://127.0.0.1:{port}/readyz", timeout=100) as response:
-                        ready = response.status == 200
-                    if ready:
-                        break
-                except HTTPError:
-                    raise RuntimeError("native_service_not_ready") from None
-                except OSError:
-                    time.sleep(0.2)
-            if not ready:
-                raise RuntimeError("native_service_not_ready")
-            text = (
-                'github_token="ghp_'
-                + "".join("aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5")
-                + '"\npassword="SyntheticallyStrongP4ssword!42"\n'
+    process = None
+    try:
+        if options.containers:
+            subprocess.run(
+                [*compose, "build", backend], env=env, stdout=log, stderr=log, check=True
             )
-            request = ScanRequest(
-                request_id="native-smoke",
-                files=(SourceFile(path="fixture.env", content=SecretStr(text)),),
+            subprocess.run(
+                [*compose, "up", "-d", "--no-build", backend],
+                env=env,
+                stdout=log,
+                stderr=log,
+                check=True,
             )
-            adapter = HttpScannerBackend(f"http://127.0.0.1:{port}", backend, version)
+            image_id = (
+                subprocess.check_output([*compose, "images", "-q", backend], env=env, text=True)
+                .strip()
+                .splitlines()[0]
+            )
+            architecture = subprocess.check_output(
+                [docker_binary, "image", "inspect", "--format", "{{.Architecture}}", image_id],
+                text=True,
+            ).strip()
+            assert architecture == "arm64"
+        else:
+            architecture = "arm64"
+            process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
+        ready = False
+        for _ in range(50):
+            if process is not None and process.poll() is not None:
+                break
             try:
-                result = adapter.scan(request)
-            finally:
-                adapter.close()
-            asyncio.run(
-                api_parity(
-                    backend, port, request, result.model_dump(mode="json", exclude={"duration_ms"})
-                )
-            )
-            assert result.status == "completed" and result.findings
-            assert all(
-                f.secret_type is None and f.score is None and f.native.backend == backend
-                for f in result.findings
-            )
-            assert all(f.validity_status == "not_checked" for f in result.findings)
-            assert text not in result.model_dump_json() and "ghp_" not in result.model_dump_json()
-            results.append(
-                {
-                    "backend": backend,
-                    "architecture": architecture,
-                    "runtime": "linux-arm64-container" if options.containers else "macos-arm64",
-                    "version": version,
-                    "ready": ready,
-                    "status": result.status,
-                    "safe_findings": len(result.findings),
-                    "native_rules": sorted({f.native.rule_id for f in result.findings}),
-                    "mlflow_used": False,
-                    "service_endpoint": f"http://127.0.0.1:{port}",
-                    "duration_ms": result.duration_ms,
-                }
-            )
+                with urlopen(f"http://127.0.0.1:{port}/readyz", timeout=100) as response:
+                    ready = response.status == 200
+                if ready:
+                    break
+            except HTTPError:
+                raise RuntimeError("native_service_not_ready") from None
+            except OSError:
+                time.sleep(0.2)
+        if not ready:
+            raise RuntimeError("native_service_not_ready")
+        text = (
+            'github_token="ghp_'
+            + "".join("aB3dE5fG7hI9jK1mN3pQ5rS7tU9vW1xY3zA5")
+            + '"\npassword="SyntheticallyStrongP4ssword!42"\n'
+        )
+        request = ScanRequest(
+            request_id="native-smoke",
+            files=(SourceFile(path="fixture.env", content=SecretStr(text)),),
+        )
+        adapter = HttpScannerBackend(f"http://127.0.0.1:{port}", backend, version)
+        try:
+            result = adapter.scan(request)
         finally:
-            if process is not None:
-                process.terminate()
-                try:
-                    process.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
-            if options.containers:
-                subprocess.run([*compose, "down"], env=env, stdout=log, stderr=log, check=True)
-print(json.dumps(results, indent=2))
+            adapter.close()
+        asyncio.run(
+            api_parity(
+                backend, port, request, result.model_dump(mode="json", exclude={"duration_ms"})
+            )
+        )
+        assert result.status == "completed" and result.findings
+        assert all(
+            f.secret_type is None and f.score is None and f.native.backend == backend
+            for f in result.findings
+        )
+        assert all(f.validity_status == "not_checked" for f in result.findings)
+        assert text not in result.model_dump_json() and "ghp_" not in result.model_dump_json()
+        summary = {
+            "backend": backend,
+            "architecture": architecture,
+            "runtime": "linux-arm64-container" if options.containers else "macos-arm64",
+            "version": version,
+            "ready": ready,
+            "status": result.status,
+            "safe_findings": len(result.findings),
+            "native_rules": sorted({f.native.rule_id for f in result.findings}),
+            "mlflow_used": False,
+            "service_endpoint": f"http://127.0.0.1:{port}",
+            "duration_ms": result.duration_ms,
+        }
+    finally:
+        if process is not None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+        if options.containers:
+            subprocess.run([*compose, "down"], env=env, stdout=log, stderr=log, check=True)
+print(json.dumps(summary, indent=2))

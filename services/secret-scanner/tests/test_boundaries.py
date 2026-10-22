@@ -20,7 +20,7 @@ from secret_scanner.presentation.http.dto import ProcessRequestDTO
 
 def test_architecture_and_optional_import_boundaries():
     root = Path(__file__).parents[1] / "src/secret_scanner"
-    forbidden = {"fastapi", "mlflow", "catboost", "transformers", "torch", "credsweeper"}
+    forbidden = {"fastapi", "mlflow", "catboost", "transformers", "torch"}
     for layer in ("domain", "application"):
         for file in (root / layer).rglob("*.py"):
             for node in ast.walk(ast.parse(file.read_text())):
@@ -43,7 +43,7 @@ def test_architecture_and_optional_import_boundaries():
     code = (
         "import sys; import secret_scanner.application.use_cases.scan; "
         "import secret_scanner.bootstrap.settings; assert not set(sys.modules) & "
-        "{'torch','mlflow','fastapi','catboost','transformers','credsweeper'}"
+        "{'torch','mlflow','fastapi','catboost','transformers'}"
     )
     subprocess.run([sys.executable, "-c", code], check=True)  # noqa: S603
 

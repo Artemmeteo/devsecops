@@ -18,32 +18,23 @@ class NativeCoveragePolicy(ValueModel):
 
 
 class NativeCoverage:
-    def __init__(self, backend: str, policy: NativeCoveragePolicy) -> None:
-        self.backend = backend
+    def __init__(self, policy: NativeCoveragePolicy) -> None:
         self.policy = policy
-        self.patterns = tuple(
-            re.compile(pattern, re.IGNORECASE if backend == "credsweeper" else re.ASCII)
-            for pattern in policy.path_patterns
-        )
+        self.patterns = tuple(re.compile(pattern, re.ASCII) for pattern in policy.path_patterns)
 
     def skip_reason(
         self, source: SourceFile
     ) -> Literal["binary_content", "unsupported_type"] | None:
         text = source.content.get_secret_value()
-        if "\x00" in text or (
-            self.backend == "betterleaks" and text.startswith(("%PDF-", "{\\rtf", "%!PS"))
-        ):
+        if "\x00" in text or text.startswith(("%PDF-", "{\\rtf", "%!PS")):
             return "binary_content"
-        # Match the absolute staging path shape used by both native directory scanners.
+        # Match the absolute staging path shape seen by Betterleaks.
         path = "/input/" + source.path
-        if self.backend == "credsweeper":
-            matched = any(pattern.match(path.lower()) for pattern in self.patterns)
-        else:
-            matched = any(
-                pattern.search(str(candidate))
-                for candidate in (PurePosixPath(path), *PurePosixPath(path).parents)
-                for pattern in self.patterns
-            )
+        matched = any(
+            pattern.search(str(candidate))
+            for candidate in (PurePosixPath(path), *PurePosixPath(path).parents)
+            for pattern in self.patterns
+        )
         if (
             matched
             or any(part in path for part in self.policy.path_substrings)

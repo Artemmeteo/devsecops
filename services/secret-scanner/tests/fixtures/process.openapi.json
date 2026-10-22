@@ -194,7 +194,6 @@
             "type": "string",
             "enum": [
               "custom",
-              "credsweeper",
               "betterleaks"
             ],
             "title": "Name"
@@ -269,7 +268,6 @@
             "type": "string",
             "enum": [
               "custom",
-              "credsweeper",
               "betterleaks"
             ],
             "title": "Name"
@@ -732,10 +730,7 @@
         "properties": {
           "backend": {
             "type": "string",
-            "enum": [
-              "credsweeper",
-              "betterleaks"
-            ],
+            "const": "betterleaks",
             "title": "Backend"
           },
           "rule_id": {

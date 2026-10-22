@@ -10,13 +10,13 @@
 | Вариант | Команда | Бэкенд | Зависимости образа |
 | --- | --- | --- | --- |
 | custom | `task scanner:up:custom` | своя модель из MLflow по alias `champion` | `registry`, `b0` |
-| native | `task scanner:up:native` | CredSweeper, или Betterleaks с `SCANNER=betterleaks` | `client` |
+| native | `task scanner:up:native` | Betterleaks | `client` |
 
 - Для custom нужны MLflow, модель с alias `champion` и
   `SECRET_SCANNER_FINGERPRINT_KEY` длиной от 32 случайных байт.
-- Для native MLflow не нужен. Контейнерам сканеров нужен
+- Для native MLflow не нужен. Контейнеру сканера нужен
   `SECRET_SCANNER_FINGERPRINT_KEY`.
-- `task scanner:down` останавливает API и сканеры.
+- `task scanner:down` останавливает API и сканер.
 
 ## API
 
@@ -124,7 +124,7 @@ PEM structural bypass сохраняется. Валидаторы провай�
 
 Training run B0 и родительский Optuna run сохраняют `rules/catalog.json`, исходники
 в `rules/source/`, `public_rules.json` и MIT-лицензию. Бандл содержит копию каталога
-и проверяет её SHA256 при загрузке. Правила native-сканеров по-прежнему находятся
+и проверяет её SHA256 при загрузке. Правила native-сканера по-прежнему находятся
 отдельно в `scanners/`.
 
 Версии экстрактора и правил — `2.3`, признаков — `2.2`; схема содержит
@@ -147,7 +147,7 @@ Training run B0 и родительский Optuna run сохраняют `rules
 `training_run_id` — параметры, `dependency_lock_sha256` — окружение,
 `embeddings_uri` — эмбеддинги гибрида.
 
-Native-сканеры проверяет `scanner_smoke.py --containers`.
+Native-сканер проверяет `scanner_smoke.py --containers`.
 
 ## Проверки
 
@@ -160,7 +160,7 @@ Optuna и временное хранилище MLflow; запущенный tra
 Датасеты, кэши и модели храните в `.local/`. Эта папка не попадает в git.
 Локальный MLflow работает без авторизации: не открывайте его в сеть.
 
-### Docker-сеть и coverage native-сканеров
+### Docker-сеть и coverage native-сканера
 
 `task mlflow:up` и `task scanner:up:native` создают общую сеть
 `agenticsec-service-access`. При запуске Compose напрямую сначала создайте её:
@@ -171,8 +171,8 @@ API использует `http://mlflow:5000` либо адрес native-сер�
 поэтому значения для локального запуска из `.env` их не переопределяют.
 `MLFLOW_HOST_PORT` учитывается и в публикации порта, и в настройке MLflow CORS.
 
-Native-каталоги содержат версионированные условия исключения файлов из закреплённых
-конфигураций сканеров. Исключённые пути, расширения, бинарное содержимое и слишком
+Native-каталог содержит версионированные условия исключения файлов из закреплённой
+конфигурации сканера. Исключённые пути, расширения, бинарное содержимое и слишком
 короткие файлы получают `skipped`, а не `scanned`. Результат такого запроса имеет
 неполное покрытие. Отсутствие находок в действительно проверенном файле остаётся
 обычным успешным результатом.

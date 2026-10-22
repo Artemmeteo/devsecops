@@ -18,7 +18,7 @@ class Settings(BaseSettings):
         frozen=True,
         env_file=None,
     )
-    backend: Literal["custom", "credsweeper", "betterleaks"] = "custom"
+    backend: Literal["custom", "betterleaks"] = "custom"
     device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
     in_container: bool = False
     fingerprint_key: SecretStr | None = Field(default=None, repr=False)
@@ -108,13 +108,8 @@ def external_backend(settings: Settings) -> HttpScannerBackend:
     if settings.backend == "custom":
         raise ValueError("external_backend_required")
     return HttpScannerBackend(
-        settings.scanner_service_url
-        or (
-            "http://127.0.0.1:8011"
-            if settings.backend == "credsweeper"
-            else "http://127.0.0.1:8012"
-        ),
+        settings.scanner_service_url or "http://127.0.0.1:8012",
         settings.backend,
-        "1.19.3" if settings.backend == "credsweeper" else "1.9.0",
+        "1.9.0",
         settings.scanner_service_timeout,
     )
