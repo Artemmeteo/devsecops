@@ -11,6 +11,8 @@ from pathlib import Path
 import httpx
 from mlflow import MlflowClient
 
+from secret_scanner.infrastructure.ml.experiments import EXPERIMENT
+
 
 def main() -> None:
     parser = argparse.ArgumentParser()
@@ -18,15 +20,14 @@ def main() -> None:
     parser.add_argument("--name", default="agenticsec-secret-detector")
     parser.add_argument("--first", required=True)
     parser.add_argument("--second", required=True)
-    parser.add_argument("--restore", required=True)
     parser.add_argument("--port", type=int, default=18001)
     args = parser.parse_args()
     registry = MlflowClient(tracking_uri=args.tracking_uri, registry_uri=args.tracking_uri)
     original = registry.get_model_version_by_alias(args.name, "champion").version
-    for version in (args.first, args.second, args.restore):
+    for version in (args.first, args.second):
         if registry.get_model_version(args.name, version).status != "READY":
             raise RuntimeError("version_not_ready")
-    experiment = registry.get_experiment_by_name("AgenticSec / Secret Detection")
+    experiment = registry.get_experiment_by_name(EXPERIMENT)
     if experiment is None:
         raise RuntimeError("experiment_not_found")
     run = registry.create_run(
@@ -37,7 +38,7 @@ def main() -> None:
         },
     )
     registry.log_param(run.info.run_id, "previous_champion", original)
-    registry.log_param(run.info.run_id, "restored_champion", args.restore)
+    registry.log_param(run.info.run_id, "restored_champion", original)
     process = None
     success = False
     with tempfile.TemporaryDirectory(prefix="scanner-runtime-smoke-") as directory:
@@ -138,13 +139,13 @@ def main() -> None:
                 process.terminate()
                 process.wait(timeout=150)
             client.close()
-            registry.set_registered_model_alias(args.name, "champion", args.restore)
+            registry.set_registered_model_alias(args.name, "champion", original)
             registry.set_terminated(run.info.run_id, "FINISHED" if success else "FAILED")
     print(
         json.dumps(
             {
                 "restart_pin_verified": success,
-                "champion": args.restore,
+                "champion": original,
                 "audit_run_id": run.info.run_id,
             }
         )

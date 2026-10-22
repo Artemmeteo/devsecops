@@ -104,12 +104,15 @@ class MlflowModelRegistry:
             or location.fragment
         ):
             raise RegistryError
+        manifest_sha256 = getattr(record, "tags", {}).get("manifest_sha256")
+        if manifest_sha256 is None:
+            raise RegistryError
         return ResolvedModel(
             identity=ModelIdentity(
                 name=name,
                 version=str(record.version),
                 run_id=record.run_id,
-                bundle_sha256=getattr(record, "tags", {}).get("manifest_sha256"),
+                bundle_sha256=manifest_sha256,
             ),
             artifact_uri=logged.artifact_location.rstrip("/") + "/artifacts/bundle",
         )
@@ -151,7 +154,7 @@ class MlflowModelLoader:
             raise RegistryError
         payload = manifest_path.read_bytes()
         checksum = hashlib.sha256(payload).hexdigest()
-        if model.identity.bundle_sha256 is not None and model.identity.bundle_sha256 != checksum:
+        if model.identity.bundle_sha256 != checksum:
             raise RegistryError
         manifest = BundleManifest.model_validate_json(payload)
         if manifest.provenance.training_run_id != model.identity.run_id:

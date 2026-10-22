@@ -161,6 +161,16 @@ class B0TrainResult(TypedDict):
     pyfunc_parity: NotRequired[bool]
 
 
+def git_state(directory: Path) -> tuple[str, bool]:
+    commit = subprocess.check_output(
+        ["git", "rev-parse", "HEAD"],  # noqa: S607
+        cwd=directory,
+        text=True,
+    ).strip()
+    status = subprocess.check_output(["git", "status", "--porcelain"], cwd=directory, text=True)  # noqa: S607
+    return commit, bool(status)
+
+
 def start_tracking(uri: str) -> None:
     import mlflow
 
@@ -428,12 +438,7 @@ def train(
 
     start_tracking(tracking_uri)
     output.mkdir(parents=True, exist_ok=True)
-    git_commit = subprocess.check_output(
-        ["git", "rev-parse", "HEAD"],  # noqa: S607
-        cwd=project,
-        text=True,
-    ).strip()
-    dirty = bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=project, text=True))  # noqa: S607
+    git_commit, dirty = git_state(project)
     params = b0_parameters(config)
     with mlflow.start_run(run_name=config.run_name(), nested=nested) as run:
         mlflow.set_tags({"run_kind": "training", "variant": "B0", "stage": "02"})

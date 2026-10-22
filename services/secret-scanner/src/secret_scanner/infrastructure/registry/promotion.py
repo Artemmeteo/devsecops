@@ -11,6 +11,7 @@ from secret_scanner.infrastructure.data.snapshot import dataset_version, sha
 from secret_scanner.infrastructure.ml.b0 import build_backend
 from secret_scanner.infrastructure.ml.bundles import load, verify
 from secret_scanner.infrastructure.ml.evaluation import PROTOCOL
+from secret_scanner.infrastructure.ml.experiments import start_tracking
 from secret_scanner.infrastructure.registry.mlflow import (
     MlflowModelLoader,
     MlflowModelRegistry,
@@ -200,8 +201,7 @@ def promote(
     }
     import mlflow
 
-    mlflow.set_tracking_uri(tracking)
-    mlflow.set_experiment("AgenticSec / Secret Detection")
+    start_tracking(tracking)
     with mlflow.start_run(run_name="promote-v" + version) as run:
         mlflow.set_tags(
             {"run_kind": "promotion", "stage": "03", "family": name, "target_version": version}

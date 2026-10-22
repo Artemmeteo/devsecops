@@ -29,7 +29,7 @@ if TYPE_CHECKING:
 def main() -> None:
     os.umask(0o077)
     use_artifact_proxy()
-    parser = argparse.ArgumentParser(prog="secret-scanner")
+    parser = argparse.ArgumentParser(prog="secret-scanner", allow_abbrev=False)
     parser.add_argument(
         "command",
         choices=[
@@ -62,8 +62,10 @@ def main() -> None:
     args = parser.parse_args()
     try:
         result = run(args)
-    except Exception:  # noqa: BLE001
-        print(json.dumps({"error": "model_operation_failed"}), file=sys.stderr)
+    except Exception as error:  # noqa: BLE001
+        from secret_scanner.bootstrap.cli import failure
+
+        print(failure(args.command, error), file=sys.stderr)
         raise SystemExit(1) from None
     print(json.dumps(result, indent=2))
 

@@ -2,6 +2,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -41,7 +42,7 @@ class SplitCheck(TypedDict):
 
 
 def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(prog="secret-scanner")
+    result = argparse.ArgumentParser(prog="secret-scanner", allow_abbrev=False)
     result.add_argument("--tracking-uri", default="http://127.0.0.1:5001")
     commands = result.add_subparsers(dest="command", required=True)
     prepare = commands.add_parser("prepare")
@@ -214,6 +215,12 @@ def command_name(argv: list[str]) -> str | None:
     return None
 
 
+def failure(command: str, error: Exception) -> str:
+    message = str(error)
+    reason = message if re.fullmatch(r"[a-z][a-z0-9_]{2,63}", message) else None
+    return json.dumps({"error": "command_failed", "command": command, "reason": reason})
+
+
 def main() -> None:
     os.umask(0o077)
     use_artifact_proxy()
@@ -232,8 +239,8 @@ def main() -> None:
     args = parser().parse_args()
     try:
         result = execute(args)
-    except Exception:  # noqa: BLE001
-        print(json.dumps({"error": "dataset_operation_failed"}), file=sys.stderr)
+    except Exception as error:  # noqa: BLE001
+        print(failure(args.command, error), file=sys.stderr)
         raise SystemExit(1) from None
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

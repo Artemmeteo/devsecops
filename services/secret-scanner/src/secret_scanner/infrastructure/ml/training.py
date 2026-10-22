@@ -12,6 +12,7 @@ from secret_scanner.infrastructure.ml.bundles import load
 from secret_scanner.infrastructure.ml.evaluation import PROTOCOL, candidate_metrics
 from secret_scanner.infrastructure.ml.experiments import (
     fixed_candidates,
+    git_state,
     start_tracking,
 )
 from secret_scanner.infrastructure.ml.judged_evaluation import JudgedEvaluation
@@ -54,6 +55,7 @@ def benchmark(
     scorer, manifest = load(bundle)
     if ref["digest"] not in manifest.provenance.dataset_fingerprints:
         raise ValueError("benchmark_snapshot_mismatch")
+    git_commit, dirty = git_state(Path(__file__).resolve().parent)
     import mlflow
 
     start_tracking(tracking)
@@ -73,6 +75,8 @@ def benchmark(
                 "threshold": manifest.thresholds.secret_min,
                 "evaluator": PROTOCOL["version"],
                 "bypass_enabled": bypass_enabled,
+                "git_revision": git_commit,
+                "git_dirty": dirty,
             }
         )
         from secret_scanner.infrastructure.ml.scope import ensure_scope

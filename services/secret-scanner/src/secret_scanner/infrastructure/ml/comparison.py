@@ -122,7 +122,7 @@ def freeze(root: Path, tracking: str) -> FrozenSelection:
     destination = root / "frozen-configs.json"
     if destination.exists():
         raise ValueError("selection_already_frozen")
-    destination.write_text(json.dumps(result, indent=2))
+    frozen = json.dumps(result, indent=2)
     import mlflow
 
     start_tracking(tracking)
@@ -131,6 +131,7 @@ def freeze(root: Path, tracking: str) -> FrozenSelection:
         mlflow.log_dict(dict(result), "comparison/frozen-configs.json")
         mlflow.log_dict(rows, "comparison/validation.json")
         result["run_id"] = run.info.run_id
+    destination.write_text(frozen)
     (root / "selection-reference.json").write_text(json.dumps(result, indent=2))
     return result
 
@@ -202,8 +203,10 @@ def comparison(root: Path, tracking: str) -> ComparisonReport:
         raise ValueError("comparison_test_subset_changed")
     ref, snapshot = experiment_snapshot(root, tracking)
     records, _ = read_snapshot(snapshot, ref["digest"])
+    if (root / "comparison-reference.json").exists():
+        raise ValueError("comparison_already_done")
     output = root / "comparison"
-    output.mkdir(exist_ok=False)
+    output.mkdir(exist_ok=True)
     with (output / "metrics.csv").open("w", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
         writer.writeheader()
