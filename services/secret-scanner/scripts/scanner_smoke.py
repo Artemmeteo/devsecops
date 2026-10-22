@@ -2,6 +2,7 @@ import argparse
 import asyncio
 import json
 import os
+import platform
 import secrets
 import shutil
 import subprocess
@@ -103,9 +104,12 @@ with open(
                 [docker_binary, "image", "inspect", "--format", "{{.Architecture}}", image_id],
                 text=True,
             ).strip()
-            assert architecture == "arm64"
+            host_architecture = subprocess.check_output(
+                [docker_binary, "version", "--format", "{{.Server.Arch}}"], text=True
+            ).strip()
+            assert architecture == host_architecture
         else:
-            architecture = "arm64"
+            architecture = platform.machine()
             process = subprocess.Popen(args, env=env, stdout=log, stderr=log)
         ready = False
         for _ in range(50):
@@ -151,7 +155,9 @@ with open(
         summary = {
             "backend": backend,
             "architecture": architecture,
-            "runtime": "linux-arm64-container" if options.containers else "macos-arm64",
+            "runtime": f"linux-{architecture}-container"
+            if options.containers
+            else f"{platform.system().lower()}-{architecture}",
             "version": version,
             "ready": ready,
             "status": result.status,

@@ -99,7 +99,9 @@ def import_creddata(root: Path, revision: str) -> tuple[list[CanonicalSample], d
     records = []
     files = {}
     for meta in sorted((root / "meta").glob("*.csv")):
-        for row in csv.DictReader(meta.open()):
+        with meta.open(encoding="utf-8", newline="") as handle:
+            rows = list(csv.DictReader(handle))
+        for row in rows:
             label = map_label(
                 "creddata", row["GroundTruth"], row["Category"], row["CryptographyKey"]
             )

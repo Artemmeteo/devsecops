@@ -14,9 +14,13 @@ repos:
       - id: check-toml
       - id: check-yaml
       - id: detect-private-key
+      # Vendored upstream files must stay byte-identical.
       - id: end-of-file-fixer
+        exclude: &vendored ^services/secret-scanner/(scanners/(betterleaks\.toml|Betterleaks-LICENSE)|src/secret_scanner/infrastructure/extraction/Betterleaks-LICENSE)$
       - id: mixed-line-ending
+        exclude: *vendored
       - id: trailing-whitespace
+        exclude: *vendored
 
   - repo: https://github.com/astral-sh/ruff-pre-commit
     rev: v0.15.22

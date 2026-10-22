@@ -498,6 +498,6 @@
     "extensions": [],
     "min_bytes": 1,
     "source": "config/betterleaks.toml global prefilter (1.9.0)",
-    "source_sha256": "167049ee377c879ce3d26ed1c0344a7d50d9dac2a28acaa5adfb78745a16cb8b"
+    "source_sha256": "a8f553eb634ac3c5c1ca3f0dc95e2b8abdea7d14b622604c5af07f30ce7926ef"
   }
 }

@@ -12,7 +12,7 @@ import tempfile
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Literal, NotRequired, TypedDict
 
 
 def acquire(
@@ -84,13 +84,30 @@ def acquire(
     return len(files), total
 
 
-def fetch(item: tuple[str, str], root: Path, cap: int) -> dict[str, Any]:
+class AcquisitionStatus(TypedDict):
+    repo_id: str
+    commit: str
+    url: str
+    files_expected: int
+    status: NotRequired[Literal["available", "excluded"]]
+    reason: NotRequired[str]
+    files: NotRequired[int]
+    archive_bytes: NotRequired[int]
+
+
+def fetch(item: tuple[str, str], root: Path, cap: int) -> AcquisitionStatus:
     key, url = item
     repo = f"{binascii.crc32(bytes.fromhex(key)):08x}"
     meta = root / "meta" / f"{repo}.csv"
-    rows = list(csv.DictReader(meta.open()))
+    with meta.open(encoding="utf-8", newline="") as handle:
+        rows = list(csv.DictReader(handle))
     wanted = {r["FileID"]: r["FilePath"] for r in rows}
-    status = {"repo_id": repo, "commit": key[:40], "url": url, "files_expected": len(wanted)}
+    status: AcquisitionStatus = {
+        "repo_id": repo,
+        "commit": key[:40],
+        "url": url,
+        "files_expected": len(wanted),
+    }
     receipt = root / "receipts" / f"{repo}.json"
     if receipt.exists():
         return json.loads(receipt.read_text())
