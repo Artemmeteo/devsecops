@@ -64,7 +64,7 @@ def parser() -> argparse.ArgumentParser:
             command.add_argument("--n-trials", type=int, default=20)
             command.add_argument("--seed", type=int, default=20261016)
             command.add_argument("--timeout", type=float)
-            command.add_argument("--min-validation-f2", type=float, default=0.65)
+            command.add_argument("--min-f2", type=float, default=0.65)
     return result
 
 
@@ -172,7 +172,7 @@ def execute(
                 n_trials=args.n_trials,
                 seed=args.seed,
                 timeout=args.timeout,
-                min_validation_f2=args.min_validation_f2,
+                min_f2=args.min_f2,
             ),
         )
     if args.command == "train":

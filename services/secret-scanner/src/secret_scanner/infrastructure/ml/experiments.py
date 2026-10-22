@@ -12,9 +12,9 @@ from typing import TYPE_CHECKING, Literal, NotRequired, TypedDict
 from pydantic import Field, SecretStr
 
 from secret_scanner.domain.base import ValueModel
-from secret_scanner.domain.bundle import ClassMapping, Thresholds
+from secret_scanner.domain.bundle import Thresholds
 from secret_scanner.domain.dataset import CanonicalSample
-from secret_scanner.domain.models import Candidate, Finding, ScanRequest, SecretType, SourceFile
+from secret_scanner.domain.models import Candidate, Finding, ScanRequest, SourceFile
 from secret_scanner.infrastructure.data.snapshot import dataset_version, log_inputs, read_snapshot
 from secret_scanner.infrastructure.extraction.candidates import (
     EXTRACTOR_VERSION,
@@ -28,7 +28,7 @@ from secret_scanner.infrastructure.extraction.features import (
     entropy,
 )
 from secret_scanner.infrastructure.ml.b0 import B0Scorer, build_backend, save_bundle
-from secret_scanner.infrastructure.ml.bundles import load
+from secret_scanner.infrastructure.ml.bundles import CLASS_ORDER, load
 from secret_scanner.infrastructure.ml.evaluation import (
     FULL_SCAN_PROTOCOL,
     PROTOCOL,
@@ -71,6 +71,41 @@ def b0_parameters(config: B0Config) -> dict[str, int | float | str | bool]:
     }
 
 
+def fit_catboost(
+    config: B0Config, features: tuple[tuple[float, ...], ...], labels: list[int]
+) -> CatBoostClassifier:
+    from catboost import CatBoostClassifier
+
+    model = CatBoostClassifier(**b0_parameters(config))
+    model.fit(list(features), labels)
+    return model
+
+
+def credential_scores(
+    model: CatBoostClassifier, features: tuple[tuple[float, ...], ...]
+) -> list[float]:
+    scorer = B0Scorer(model, Thresholds(non_secret_max=0.25, secret_min=0.5), CLASS_ORDER)
+    return scorer.probabilities(features)
+
+
+def select_threshold(
+    labels: list[int],
+    scores: list[float],
+    objective: Literal["f2", "recall"],
+    min_f2: float,
+) -> tuple[dict[str, float], float]:
+    options = [
+        (candidate_metrics(labels, scores, threshold), threshold)
+        for threshold in PROTOCOL["threshold_grid"]
+    ]
+    feasible = [option for option in options if option[0]["f2"] >= min_f2]
+    if not feasible:
+        raise ValueError("no_feasible_threshold")
+    return max(
+        feasible, key=lambda option: (option[0][objective], option[0]["precision"], option[1])
+    )
+
+
 def fit_b0(
     config: B0Config,
     train_features: tuple[tuple[float, ...], ...],
@@ -81,26 +116,22 @@ def fit_b0(
     objective: Literal["f2", "recall"] = "f2",
     min_validation_f2: float = 0.0,
 ) -> tuple[CatBoostClassifier, dict[str, float], float, list[float]]:
-    from catboost import CatBoostClassifier
-
-    if set(train_labels) != {0, 1} or set(validation_labels) != {0, 1}:
-        raise ValueError("insufficient_binary_support")
-    model = CatBoostClassifier(**b0_parameters(config))
-    model.fit(list(train_features), train_labels)
-    scores = [
-        float(row[1]) for row in model.predict_proba(list(validation_features), thread_count=2)
-    ]
-    thresholds = [
-        (candidate_metrics(validation_labels, scores, threshold), threshold)
-        for threshold in PROTOCOL["threshold_grid"]
-    ]
-    feasible = [pair for pair in thresholds if pair[0]["f2"] >= min_validation_f2]
-    if not feasible:
-        raise ValueError("no_feasible_threshold")
-    metrics, threshold = max(
-        feasible, key=lambda pair: (pair[0][objective], pair[0]["precision"], pair[1])
-    )
+    model = fit_catboost(config, train_features, train_labels)
+    scores = credential_scores(model, validation_features)
+    metrics, threshold = select_threshold(validation_labels, scores, objective, min_validation_f2)
     return model, metrics, threshold, scores
+
+
+class TrainingData(TypedDict):
+    records: list[CanonicalSample]
+    files: dict[str, str]
+    train_candidates: tuple[Candidate, ...]
+    train_labels: list[int]
+    train_stats: dict[str, int]
+    train_features: tuple[tuple[float, ...], ...]
+    validation_labels: list[int]
+    validation_stats: dict[str, int]
+    validation_features: tuple[tuple[float, ...], ...]
 
 
 class ClassSupport(TypedDict):
@@ -336,6 +367,28 @@ def fixed_candidates(
     return tuple(result), labels, dict(stats)
 
 
+def training_data(snapshot: Path, digest: str) -> TrainingData:
+    records, files = read_snapshot(snapshot, digest)
+    train_candidates, train_labels, train_stats = fixed_candidates(records, files, "train")
+    validation_candidates, validation_labels, validation_stats = fixed_candidates(
+        records, files, "validation"
+    )
+    if set(train_labels) != {0, 1} or set(validation_labels) != {0, 1}:
+        raise ValueError("insufficient_binary_support")
+    features = HandcraftedFeatures()
+    return {
+        "records": records,
+        "files": files,
+        "train_candidates": train_candidates,
+        "train_labels": train_labels,
+        "train_stats": train_stats,
+        "train_features": features.extract(train_candidates),
+        "validation_labels": validation_labels,
+        "validation_stats": validation_stats,
+        "validation_features": features.extract(validation_candidates),
+    }
+
+
 def evaluate_files(
     records: list[CanonicalSample],
     files: dict[str, str],
@@ -421,20 +474,22 @@ def train(
     project: Path,
     config: B0Config,
     *,
+    data: TrainingData | None = None,
     nested: bool = False,
     objective: Literal["f2", "recall"] = "f2",
     min_validation_f2: float = 0.0,
     selection: str = "validation F2; threshold grid 0.05..0.95 step 0.05; fixed hyperparameters",
 ) -> B0TrainResult:
-    records, files = read_snapshot(snapshot, digest)
     started = time.perf_counter()
-    train_c, train_y, train_stats = fixed_candidates(records, files, "train")
-    val_c, val_y, val_stats = fixed_candidates(records, files, "validation")
-    if set(train_y) != {0, 1} or set(val_y) != {0, 1}:
-        raise ValueError("insufficient_binary_support")
-    features = HandcraftedFeatures()
-    train_x = features.extract(train_c)
-    val_x = features.extract(val_c)
+    data = training_data(snapshot, digest) if data is None else data
+    records, files = data["records"], data["files"]
+    train_x, train_y, train_stats = (
+        data["train_features"],
+        data["train_labels"],
+        data["train_stats"],
+    )
+    val_x, val_y = data["validation_features"], data["validation_labels"]
+    val_stats = data["validation_stats"]
     import mlflow
 
     start_tracking(tracking_uri)
@@ -454,7 +509,6 @@ def train(
                 "snapshot_uri": snapshot_uri,
                 "git_revision": git_commit,
                 "git_dirty": dirty,
-                "runtime_device": "cpu",
                 "extractor_version": EXTRACTOR_VERSION,
                 "rules_version": RULES_VERSION,
                 "features_version": FEATURE_VERSION,
@@ -475,12 +529,8 @@ def train(
             objective=objective,
             min_validation_f2=min_validation_f2,
         )
-        class_order = (
-            ClassMapping(label="0", secret_type=SecretType.non_secret),
-            ClassMapping(label="1", secret_type=SecretType.credential),
-        )
         scorer = B0Scorer(
-            model, Thresholds(non_secret_max=threshold / 2, secret_min=threshold), class_order
+            model, Thresholds(non_secret_max=threshold / 2, secret_min=threshold), CLASS_ORDER
         )
         bundle = output / "bundle"
         save_bundle(bundle, scorer, run.info.run_id, digest, git_commit, project / "uv.lock")

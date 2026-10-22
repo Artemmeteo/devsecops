@@ -71,19 +71,22 @@ uv sync --project services/secret-scanner --frozen --extra b0 --extra tuning --e
 uv run --project services/secret-scanner --frozen --extra b0 --extra tuning --extra data --extra evaluation secret-scanner \
   --tracking-uri http://127.0.0.1:5001 tune-b0 \
   --snapshot-uri <snapshot_uri> --digest <digest> \
-  --output .local/experiments/B0-optuna --n-trials 20 --seed 20261016
+  --output .local/experiments/B0 --n-trials 20 --seed 20261016
 ```
 
-Укажите новую папку `--output`. `--timeout <секунды>` ограничивает время поиска;
+Укажите новую папку `--output`: бандл ляжет в `<output>/bundle`, а `freeze` и
+`benchmark --split test` ищут его в `.local/experiments/B0/bundle`. `--timeout <секунды>` ограничивает время поиска;
 завершение текущего trial и финальное обучение могут выйти за этот лимит.
 Первый trial проверяет исходную конфигурацию B0. Затем TPESampler подбирает
 `iterations` (100–1000, шаг 50), `depth` (4–10), `learning_rate` (0.01–0.3,
 логарифмическая шкала) и `class_weights` (`none`/`balanced`). Поиск идёт последовательно
 с фиксированным seed; CatBoost использует CPU и два потока.
 
-Критерий — максимальный candidate recall на validation. В каждом trial порог выбирается
-по validation-сетке 0.05–0.95 с шагом 0.05 среди порогов с candidate F2 ≥ 0,65
-(`--min-validation-f2`, по умолчанию 0.65). При одинаковом recall выбирается
+Критерий — максимальный candidate recall на групповой кросс-валидации train: 5 фолдов
+по репозиториям, фолды одни для всех trial. Validation в подборе не участвует. В каждом
+trial порог выбирается по сетке 0.05–0.95 с шагом 0.05 на out-of-fold предсказаниях среди
+порогов с candidate F2 ≥ 0,65 (`--min-f2`, по умолчанию 0.65). Тот же минимум F2 действует
+при выборе порога финальной модели на validation. При одинаковом recall выбирается
 более высокий precision, затем более высокий порог; при равенстве trial — более ранний.
 Конфигурации без допустимого порога пропускаются. Обычный `train` сохраняет выбор по F2.
 Перед назначением champion отдельно проверяется end-to-end F2 ≥ 0,65.
