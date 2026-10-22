@@ -14,10 +14,8 @@ services:
     tmpfs: ["/tmp:rw,noexec,nosuid,size=128m,mode=1777"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    networks: [scanners, service-access]
+    networks: [scanner-access]
 networks:
-  service-access:
+  scanner-access:
     external: true
-    name: agenticsec-service-access
-  scanners:
-    driver: bridge
+    name: agenticsec-scanner-access

@@ -186,11 +186,12 @@ Optuna и временное хранилище MLflow; запущенный tra
 
 ### Docker-сеть и coverage native-сканера
 
-`task mlflow:up` и `task scanner:up:native` создают общую сеть
-`agenticsec-service-access`. При запуске Compose напрямую сначала создайте её:
-`docker network create agenticsec-service-access` (один раз).
-API использует `http://mlflow:5000` либо адрес native-сервиса в этой сети;
-опубликованные порты остаются доступны только на loopback хоста.
+`task mlflow:up` и `task scanner:up:custom` создают сеть `agenticsec-service-access`
+для API и MLflow, `task scanner:up:native` — сеть `agenticsec-scanner-access` для API
+и Betterleaks. Сканер не видит MLflow. При запуске Compose напрямую сначала создайте
+нужную сеть: `docker network create <имя>` (один раз). API обращается к
+`http://mlflow:5000` или `http://betterleaks:8012`; опубликованные порты доступны
+только на loopback хоста.
 Настройки подключения контейнеров задаются через `SECRET_SCANNER_DOCKER_*`,
 поэтому значения для локального запуска из `.env` их не переопределяют.
 `MLFLOW_HOST_PORT` учитывается и в публикации порта, и в настройке MLflow CORS.

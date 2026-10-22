@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import signal
@@ -44,9 +45,11 @@ class ScannerProcess:
         if catalog["backend"] != config.backend or catalog["version"] != config.version:
             raise ValueError("scanner_catalog_version")
         self.rules = frozenset(catalog["rules"])
-        self.coverage = NativeCoverage(NativeCoveragePolicy.model_validate(catalog["coverage"]))
+        policy = NativeCoveragePolicy.model_validate(catalog["coverage"])
+        if hashlib.sha256(config.rules_file.read_bytes()).hexdigest() != policy.source_sha256:
+            raise ValueError("scanner_rules_mismatch")
+        self.coverage = NativeCoverage(policy)
         self.lock = threading.Lock()
-        self.last_ready = 0.0
         self.identity = BackendIdentity(
             name=config.backend, version=config.version, rules_version="native-" + config.version
         )
@@ -63,8 +66,6 @@ class ScannerProcess:
         }
 
     def ready(self) -> bool:
-        if time.monotonic() - self.last_ready < 60:
-            return True
         try:
             with tempfile.TemporaryDirectory(prefix="sr-", dir="/tmp") as directory:
                 completed = subprocess.run(  # noqa: S603
@@ -93,7 +94,6 @@ class ScannerProcess:
             )
             if probe.status != "completed":
                 return False
-            self.last_ready = time.monotonic()
         except Exception:  # noqa: BLE001
             return False
         return True
@@ -165,9 +165,10 @@ class ScannerProcess:
             home = Path(directory).resolve()
             source = home / "input"
             source.mkdir(mode=0o700)
-            for file in request.files:
-                target = source / file.path
-                if not target.resolve().is_relative_to(source):
+            for index, file in enumerate(request.files):
+                root = source / str(index)
+                target = root / file.path
+                if not target.resolve().is_relative_to(root):
                     raise ValueError("unsafe_scanner_path")
                 target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
                 with target.open("x", encoding="utf-8", newline="") as stream:

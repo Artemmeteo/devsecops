@@ -84,12 +84,13 @@ tasks:
   scanner:up:custom:
     desc: Start the scanner API with the MLflow champion model
     cmds:
+      - docker network inspect agenticsec-service-access >/dev/null 2>&1 || docker network create agenticsec-service-access
       - docker compose -f services/secret-scanner/compose.yml -f services/secret-scanner/compose.custom.yml up --build --detach --wait
 
   scanner:up:native:
     desc: Start the scanner API with the Betterleaks native scanner
     cmds:
-      - docker network inspect agenticsec-service-access >/dev/null 2>&1 || docker network create agenticsec-service-access
+      - docker network inspect agenticsec-scanner-access >/dev/null 2>&1 || docker network create agenticsec-scanner-access
       - docker compose -f services/secret-scanner/scanners/compose.yml up --build --detach --wait
       - docker compose -f services/secret-scanner/compose.yml -f services/secret-scanner/compose.native.yml up --build --detach --wait
 

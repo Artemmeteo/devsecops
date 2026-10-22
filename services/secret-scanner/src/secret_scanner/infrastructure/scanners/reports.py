@@ -50,8 +50,14 @@ def report_findings(
             path = source_root / path
         if path.is_symlink() or not path.resolve().is_relative_to(source_root.resolve()):
             raise ValueError("native_report_path")
-        relative = path.resolve().relative_to(source_root.resolve()).as_posix()
-        if relative not in files:
+        index, _, relative = (
+            path.resolve().relative_to(source_root.resolve()).as_posix().partition("/")
+        )
+        if (
+            not index.isdigit()
+            or int(index) >= len(request.files)
+            or request.files[int(index)].path != relative
+        ):
             raise ValueError("native_report_unknown_file")
         return relative
 

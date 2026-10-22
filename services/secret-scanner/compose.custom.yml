@@ -11,3 +11,8 @@ services:
       SECRET_SCANNER_MODEL_NAME: ${SECRET_SCANNER_MODEL_NAME:-agenticsec-secret-detector}
       SECRET_SCANNER_MAX_CANDIDATES_PER_FILE: ${SECRET_SCANNER_MAX_CANDIDATES_PER_FILE:-2000}
       SECRET_SCANNER_MAX_CANDIDATES: ${SECRET_SCANNER_MAX_CANDIDATES:-4000}
+    networks: [service-access]
+networks:
+  service-access:
+    external: true
+    name: agenticsec-service-access

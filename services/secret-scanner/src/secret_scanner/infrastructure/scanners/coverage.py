@@ -4,7 +4,7 @@ from typing import Literal
 
 from pydantic import Field
 
-from secret_scanner.domain.base import ValueModel
+from secret_scanner.domain.base import Sha256, ValueModel
 from secret_scanner.domain.models import SourceFile
 
 
@@ -14,7 +14,7 @@ class NativeCoveragePolicy(ValueModel):
     extensions: tuple[str, ...]
     min_bytes: int = Field(ge=0)
     source: str
-    source_sha256: str
+    source_sha256: Sha256
 
 
 class NativeCoverage:
