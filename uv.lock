@@ -66,9 +66,11 @@ client = [
 
 [package.metadata]
 requires-dist = [
+    { name = "asyncpg", marker = "extra == 'tasks'", specifier = ">=0.30,<1" },
     { name = "catboost", marker = "extra == 'b0'", specifier = "==1.2.10" },
     { name = "cryptography", marker = "extra == 'b0'", specifier = ">=44" },
     { name = "fastapi", marker = "extra == 'http'", specifier = ">=0.119,<1" },
+    { name = "faststream", extras = ["rabbit"], marker = "extra == 'tasks'", specifier = ">=0.6,<0.7" },
     { name = "httpx", marker = "extra == 'client'", specifier = ">=0.28,<1" },
     { name = "httpx", marker = "extra == 'http'", specifier = ">=0.28,<1" },
     { name = "matplotlib", marker = "extra == 'evaluation'", specifier = ">=3.8" },
@@ -83,7 +85,7 @@ requires-dist = [
     { name = "scikit-learn", marker = "extra == 'evaluation'", specifier = ">=1.4" },
     { name = "uvicorn", marker = "extra == 'http'", specifier = ">=0.37,<1" },
 ]
-provides-extras = ["client", "http", "registry", "data", "b0", "tuning", "evaluation"]
+provides-extras = ["client", "http", "registry", "data", "b0", "tuning", "evaluation", "tasks"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -91,6 +93,7 @@ dev = [
     { name = "pytest", specifier = ">=8.4,<10" },
     { name = "pytest-asyncio", specifier = ">=1.2,<2" },
     { name = "ruff", specifier = ">=0.15,<0.16" },
+    { name = "testcontainers", extras = ["rabbitmq"], specifier = ">=4.10,<5" },
     { name = "ty", specifier = "==0.0.89" },
 ]
 

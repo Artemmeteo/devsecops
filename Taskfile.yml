@@ -64,7 +64,7 @@ tasks:
     desc: Run Secret Scanner lint, type checks and tests
     dir: services/secret-scanner
     cmds:
-      - uv sync --frozen --inexact --extra http --extra registry --extra b0 --extra tuning --extra data --extra evaluation
+      - uv sync --frozen --inexact --extra http --extra registry --extra b0 --extra tuning --extra data --extra evaluation --extra tasks
       - uv run --no-sync ruff check .
       - uv run --no-sync ruff format --check .
       - uv run --no-sync ty check
@@ -93,6 +93,17 @@ tasks:
       - docker network inspect agenticsec-scanner-access >/dev/null 2>&1 || docker network create agenticsec-scanner-access
       - docker compose -f services/secret-scanner/scanners/compose.yml up --build --detach --wait
       - docker compose -f services/secret-scanner/compose.yml -f services/secret-scanner/compose.native.yml up --build --detach --wait
+
+  tasks:up:
+    desc: Start the task pipeline (RabbitMQ, PostgreSQL, task API and worker with the MLflow champion)
+    cmds:
+      - docker network inspect agenticsec-service-access >/dev/null 2>&1 || docker network create agenticsec-service-access
+      - docker compose -f services/secret-scanner/compose.tasks.yml up --build --detach --wait --scale worker={{.WORKERS | default 1}}
+
+  tasks:down:
+    desc: Stop the task pipeline and keep its volumes
+    cmds:
+      - docker compose -f services/secret-scanner/compose.tasks.yml down
 
   scanner:down:
     desc: Stop the scanner API and the native scanner

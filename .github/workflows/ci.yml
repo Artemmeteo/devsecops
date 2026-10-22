@@ -94,7 +94,7 @@ jobs:
         run: uv run --no-sync ty check
 
       - name: Install ML dependencies
-        run: uv sync --frozen --extra http --extra registry --extra b0 --extra tuning --extra data --extra evaluation
+        run: uv sync --frozen --extra http --extra registry --extra b0 --extra tuning --extra data --extra evaluation --extra tasks
 
       - name: Type check with ML packages
         run: uv run --no-sync ty check

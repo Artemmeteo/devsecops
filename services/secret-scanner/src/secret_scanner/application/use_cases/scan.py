@@ -1,5 +1,3 @@
-import threading
-
 from secret_scanner.application.errors import ScanUnavailableError
 from secret_scanner.application.execution import BoundedExecutor
 from secret_scanner.application.ports.scanning import ScannerBackend
@@ -10,17 +8,15 @@ from secret_scanner.domain.models import ScanRequest, ScanResult
 class ScanService:
     def __init__(self, backend: ScannerBackend) -> None:
         self._backend = backend
-        self._lock = threading.Lock()
 
     def execute(self, request: ScanRequest) -> ScanResult:
-        with self._lock:
-            try:
-                result = self._backend.scan(request)
-            except ScanUnavailableError:
-                raise
-            except Exception:  # noqa: BLE001
-                raise ScanUnavailableError from None
-            return validate_result(request, result)
+        try:
+            result = self._backend.scan(request)
+        except ScanUnavailableError:
+            raise
+        except Exception:  # noqa: BLE001
+            raise ScanUnavailableError from None
+        return validate_result(request, result)
 
 
 def validate_result(request: ScanRequest, result: ScanResult) -> ScanResult:
