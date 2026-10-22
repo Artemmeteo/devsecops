@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import Field
 
 from secret_scanner.domain.base import Sha256, ValueModel
-from secret_scanner.domain.models import SourceFile
+from secret_scanner.domain.models import SourceFile, is_binary
 
 
 class NativeCoveragePolicy(ValueModel):
@@ -26,7 +26,7 @@ class NativeCoverage:
         self, source: SourceFile
     ) -> Literal["binary_content", "unsupported_type"] | None:
         text = source.content.get_secret_value()
-        if "\x00" in text or text.startswith(("%PDF-", "{\\rtf", "%!PS")):
+        if is_binary(text) or text.startswith(("%PDF-", "{\\rtf", "%!PS")):
             return "binary_content"
         # Match the absolute staging path shape seen by Betterleaks.
         path = "/input/" + source.path

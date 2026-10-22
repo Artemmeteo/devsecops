@@ -17,6 +17,7 @@ from secret_scanner.domain.models import (
     ScanRequest,
     ScanResult,
     SecretType,
+    is_binary,
 )
 
 
@@ -52,7 +53,7 @@ class CascadeBackend:
         findings = []
         candidate_count = 0
         for source in request.files:
-            if "\x00" in source.content.get_secret_value():
+            if is_binary(source.content.get_secret_value()):
                 coverage.append(
                     FileCoverage(path=source.path, status="skipped", reason="binary_content")
                 )
@@ -88,10 +89,9 @@ class CascadeBackend:
                 )
             )
             findings.extend(current)
-        unique = {(f.path, f.span): f for f in reversed(findings)}
         file_order = {source.path: index for index, source in enumerate(request.files)}
         ordered = sorted(
-            unique.values(),
+            findings,
             key=lambda finding: (
                 file_order[finding.path],
                 finding.span.start.line,

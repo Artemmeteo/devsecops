@@ -165,16 +165,16 @@ def promote(
     if record.status != "READY":
         raise ValueError("target_not_ready")
     validation = client.get_run(record.tags["validation_run_id"])
-    p = validation.data.params
+    params = validation.data.params
     metrics = validation.data.metrics
     if (
-        p.get("split") != "validation"
-        or p.get("test_evaluated", "").lower() != "false"
-        or p.get("training_run_id") != record.run_id
-        or p.get("snapshot_sha256") != record.tags["snapshot_sha256"]
-        or p.get("bundle_sha256") != record.tags["manifest_sha256"]
-        or p.get("evaluator") != PROTOCOL["version"]
-        or p.get("bypass_enabled", "").lower() != "true"
+        params.get("split") != "validation"
+        or params.get("test_evaluated", "").lower() != "false"
+        or params.get("training_run_id") != record.run_id
+        or params.get("snapshot_sha256") != record.tags["snapshot_sha256"]
+        or params.get("bundle_sha256") != record.tags["manifest_sha256"]
+        or params.get("evaluator") != PROTOCOL["version"]
+        or params.get("bypass_enabled", "").lower() != "true"
     ):
         raise ValueError("promotion_validation_provenance")
     if (
@@ -183,11 +183,11 @@ def promote(
         or metrics["e2e_runtime_seconds"] > criteria.max_e2e_seconds
     ):
         raise ValueError("promotion_metric_criteria_failed")
-    with tempfile.TemporaryDirectory(prefix="registry-smoke-") as temp:
-        loaded = load_version(tracking, name, version, Path(temp))
+    with tempfile.TemporaryDirectory(prefix="registry-smoke-") as workspace:
+        loaded = load_version(tracking, name, version, Path(workspace))
     if loaded["bundle_sha256"] != record.tags["manifest_sha256"] or str(
         loaded["threshold"]
-    ) != p.get("threshold"):
+    ) != params.get("threshold"):
         raise ValueError("promotion_bundle_digest")
     current = client.get_registered_model(name).aliases.get("champion")
     audit: PromotionAudit = {

@@ -59,6 +59,4 @@ def log_rule_artifacts() -> None:
     for name, source in sources.items():
         mlflow.log_text(source, "rules/source/" + name)
     mlflow.log_artifact(str(public_rules.PUBLIC_RULES_PATH), "rules")
-    mlflow.log_artifact(
-        str(public_rules.PUBLIC_RULES_PATH.with_name("Betterleaks-LICENSE")), "rules"
-    )
+    mlflow.log_artifact(str(public_rules.PUBLIC_RULES_LICENSE_PATH), "rules")

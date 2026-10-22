@@ -8,7 +8,7 @@ from typing import Literal
 from pydantic import SecretStr
 
 from secret_scanner.domain.coordinates import line_starts, offsets_span
-from secret_scanner.domain.models import Candidate, SourceFile
+from secret_scanner.domain.models import Candidate, SourceFile, is_binary
 from secret_scanner.infrastructure.extraction.features import entropy
 from secret_scanner.infrastructure.extraction.public_rules import PUBLIC_RULES
 
@@ -93,7 +93,7 @@ class TextCandidateExtractor:
 
     def extract(self, source: SourceFile) -> tuple[Candidate, ...]:
         text = source.content.get_secret_value()
-        if "\x00" in text:
+        if is_binary(text):
             raise ValueError("binary_content")
         spans: dict[tuple[int, int], tuple[str, Quality]] = {}
         public_matches: dict[tuple[int, int], list[str]] = {}

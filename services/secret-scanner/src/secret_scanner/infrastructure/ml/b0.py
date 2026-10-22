@@ -40,7 +40,8 @@ from secret_scanner.infrastructure.extraction.features import (
     HandcraftedFeatures,
 )
 from secret_scanner.infrastructure.extraction.public_rules import (
-    PUBLIC_RULES_PATH,
+    PUBLIC_RULES_BYTES,
+    PUBLIC_RULES_LICENSE_PATH,
     PUBLIC_RULES_SHA256,
 )
 from secret_scanner.infrastructure.extraction.rules import BYPASS_ALLOWLIST, StructuralBypass
@@ -138,10 +139,8 @@ def save_bundle(
     }
     for name, value in configs.items():
         (directory / name).write_text(json.dumps(value, sort_keys=True))
-    (directory / "public_rules.json").write_bytes(PUBLIC_RULES_PATH.read_bytes())
-    (directory / "Betterleaks-LICENSE").write_bytes(
-        PUBLIC_RULES_PATH.with_name("Betterleaks-LICENSE").read_bytes()
-    )
+    (directory / "public_rules.json").write_bytes(PUBLIC_RULES_BYTES)
+    (directory / "Betterleaks-LICENSE").write_bytes(PUBLIC_RULES_LICENSE_PATH.read_bytes())
     (directory / "dependencies.lock").write_bytes(lock.read_bytes())
     role: dict[str, Literal["scorer", "extractor", "features", "rules"]] = {
         "model.cbm": "scorer",

@@ -1,5 +1,4 @@
 from pathlib import Path
-from typing import Protocol
 
 from pydantic import Field
 
@@ -17,13 +16,3 @@ class DownloadedBundle(ValueModel):
     identity: ModelIdentity
     directory: Path = Field(repr=False)
     manifest: BundleManifest
-
-
-class ModelRegistry(Protocol):
-    def resolve(
-        self, name: str, *, version: str | None = None, alias: str | None = None
-    ) -> ResolvedModel: ...
-
-
-class ModelLoader(Protocol):
-    def download(self, model: ResolvedModel, destination: Path) -> DownloadedBundle: ...

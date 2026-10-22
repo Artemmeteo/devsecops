@@ -13,6 +13,10 @@ MAX_CANDIDATES_PER_FILE = 2000
 MAX_CANDIDATES = 4000
 
 
+def is_binary(text: str) -> bool:
+    return "\x00" in text
+
+
 class SecretType(StrEnum):
     non_secret = "non_secret"  # noqa: S105
     credential = "credential"

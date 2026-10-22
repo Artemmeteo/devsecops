@@ -29,6 +29,8 @@ class PublicRuleSet(ValueModel):
 
 
 PUBLIC_RULES_PATH = Path(__file__).with_name("public_rules.json")
-PUBLIC_RULES_SHA256 = hashlib.sha256(PUBLIC_RULES_PATH.read_bytes()).hexdigest()
-PUBLIC_RULE_SET = PublicRuleSet.model_validate_json(PUBLIC_RULES_PATH.read_bytes())
+PUBLIC_RULES_LICENSE_PATH = Path(__file__).with_name("Betterleaks-LICENSE")
+PUBLIC_RULES_BYTES = PUBLIC_RULES_PATH.read_bytes()
+PUBLIC_RULES_SHA256 = hashlib.sha256(PUBLIC_RULES_BYTES).hexdigest()
+PUBLIC_RULE_SET = PublicRuleSet.model_validate_json(PUBLIC_RULES_BYTES)
 PUBLIC_RULES = tuple((rule, re.compile(rule.regex, re.ASCII)) for rule in PUBLIC_RULE_SET.rules)

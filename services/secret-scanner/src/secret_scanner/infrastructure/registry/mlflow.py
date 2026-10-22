@@ -44,11 +44,11 @@ def logged_model_id(tracking_uri: str, run_id: str, manifest_sha256: str) -> str
     for model in client.search_logged_models(
         [experiment_id], filter_string=f"source_run_id = '{run_id}'"
     ):
-        with TemporaryDirectory() as temp:
+        with TemporaryDirectory() as workspace:
             remote = download_artifacts(
                 artifact_uri=model.artifact_location.rstrip("/")
                 + "/artifacts/bundle/manifest.json",
-                dst_path=temp,
+                dst_path=workspace,
                 tracking_uri=uri,
             )
             if hashlib.sha256(Path(remote).read_bytes()).hexdigest() == manifest_sha256:
