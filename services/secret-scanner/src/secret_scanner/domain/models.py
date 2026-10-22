@@ -9,6 +9,8 @@ from secret_scanner.domain.base import Identifier, Probability, RelativePath, Va
 MAX_FILES = 100
 MAX_FILE_BYTES = 262_144
 MAX_TOTAL_BYTES = 2_097_152
+MAX_CANDIDATES_PER_FILE = 2000
+MAX_CANDIDATES = 4000
 
 
 class SecretType(StrEnum):

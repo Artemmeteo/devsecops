@@ -229,7 +229,6 @@ def log_inputs(
             pd.DataFrame(rows),
             source=SnapshotSource(snapshot_uri, digest, mlflow.get_tracking_uri()),
             name=f"creddata-{version}-{split}",
-            digest=digest[:12],
         )
         mlflow.log_input(
             data,

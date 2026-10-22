@@ -19,6 +19,8 @@ from secret_scanner.domain.bundle import (
     Thresholds,
 )
 from secret_scanner.domain.models import (
+    MAX_CANDIDATES,
+    MAX_CANDIDATES_PER_FILE,
     BackendIdentity,
     Candidate,
     CandidatePrediction,
@@ -207,8 +209,8 @@ def build_backend(
     bypass_enabled: bool = True,
     key_id: str = "b0-v1",
     identity: BackendIdentity | None = None,
-    max_candidates_per_file: int = 10000,
-    max_candidates: int = 1000000,
+    max_candidates_per_file: int = MAX_CANDIDATES_PER_FILE,
+    max_candidates: int = MAX_CANDIDATES,
 ) -> CascadeBackend:
     return CascadeBackend(
         TextCandidateExtractor(max_candidates_per_file),

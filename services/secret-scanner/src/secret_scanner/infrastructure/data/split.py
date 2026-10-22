@@ -86,6 +86,8 @@ def split_records(
             continue
         anchors = sorted(shingles)[:3]
         for anchor in anchors:
+            # Ceiling: an anchor stops collecting files after 100 entries, so larger template
+            # families are not near-dup joined; use MinHash LSH to lift it.
             if len(sketches[anchor]) >= 100:
                 continue
             for other, repo in sketches[anchor]:

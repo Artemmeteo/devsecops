@@ -6,7 +6,14 @@ from typing import TypedDict
 from pydantic import SecretStr
 
 from secret_scanner.domain.dataset import CanonicalSample
-from secret_scanner.domain.models import Candidate, Finding, ScanRequest, SourceFile, Span
+from secret_scanner.domain.models import (
+    MAX_CANDIDATES_PER_FILE,
+    Candidate,
+    Finding,
+    ScanRequest,
+    SourceFile,
+    Span,
+)
 from secret_scanner.infrastructure.extraction.candidates import TextCandidateExtractor, file_type
 from secret_scanner.infrastructure.ml.b0 import B0Scorer, build_backend
 from secret_scanner.infrastructure.ml.evaluation import binary_counts, end_to_end, overlap
@@ -99,7 +106,7 @@ def evaluate_judged(
     for r in records:
         if r.split == split:
             annotations[r.path].append(r)
-    extractor = TextCandidateExtractor()
+    extractor = TextCandidateExtractor(MAX_CANDIDATES_PER_FILE)
     backend = build_backend(scorer, SecretStr(secrets.token_hex(32)), bypass_enabled=bypass_enabled)
     totals: Counter[str] = Counter()
     by_type: dict[str, Counter[str]] = defaultdict(Counter)

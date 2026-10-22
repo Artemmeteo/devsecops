@@ -3,6 +3,8 @@ from typing import TYPE_CHECKING, Literal
 from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from secret_scanner.domain.models import MAX_CANDIDATES, MAX_CANDIDATES_PER_FILE
+
 if TYPE_CHECKING:
     from secret_scanner.infrastructure.scanners.http import HttpScannerBackend
 from secret_scanner.infrastructure.registry.mlflow import validate_tracking_uri
@@ -27,8 +29,8 @@ class Settings(BaseSettings):
     request_timeout: float = Field(default=120, gt=0, le=600)
     body_timeout: float = Field(default=10, gt=0, le=60)
     max_http_requests: int = Field(default=4, ge=1, le=16)
-    max_candidates_per_file: int = Field(default=2000, ge=1, le=10000)
-    max_candidates: int = Field(default=4000, ge=1, le=10000)
+    max_candidates_per_file: int = Field(default=MAX_CANDIDATES_PER_FILE, ge=1, le=10000)
+    max_candidates: int = Field(default=MAX_CANDIDATES, ge=1, le=10000)
 
     @model_validator(mode="before")
     @classmethod

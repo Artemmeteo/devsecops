@@ -17,15 +17,9 @@ class SnapshotSource(DatasetSource):
     def _get_source_type() -> str:
         return "agenticsec_snapshot_v2"
 
-    def load(self) -> str:
-        return str(
-            fetch_snapshot(
-                self.uri,
-                self.digest,
-                Path(mkdtemp(prefix="secret-scanner-snapshot-")),
-                self.tracking_uri,
-            )
-        )
+    def load(self, dst_path: str | None = None) -> str:
+        cache = Path(dst_path) if dst_path else Path(mkdtemp(prefix="secret-scanner-snapshot-"))
+        return str(fetch_snapshot(self.uri, self.digest, cache, self.tracking_uri))
 
     @staticmethod
     def _can_resolve(raw_source: object) -> bool:

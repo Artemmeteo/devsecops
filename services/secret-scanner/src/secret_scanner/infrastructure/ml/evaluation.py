@@ -154,6 +154,9 @@ def end_to_end(
         any(overlap(span, c.span) for c in candidates_by_path[path]) for path, span in positives
     )
     remaining = set(judged)
+    judged_by_path: dict[str, list[tuple[str, Span]]] = defaultdict(list)
+    for key in judged:
+        judged_by_path[key[0]].append(key)
     tp = fp = unjudged = bypass_tp = bypass_fp = bypass_unjudged = review = 0
     seen = set()
     for finding in sorted(
@@ -167,7 +170,9 @@ def end_to_end(
             continue
         seen.add(marker)
         matches = [
-            key for key in remaining if key[0] == finding.path and overlap(key[1], finding.span)
+            key
+            for key in judged_by_path[finding.path]
+            if key in remaining and overlap(key[1], finding.span)
         ]
         matches.sort(
             key=lambda k: (
@@ -187,7 +192,7 @@ def end_to_end(
             else:
                 fp += 1
                 bypass_fp += finding.decision_source == "rule"
-        elif any(key[0] == finding.path and overlap(key[1], finding.span) for key in judged):
+        elif any(overlap(key[1], finding.span) for key in judged_by_path[finding.path]):
             continue
         else:
             unjudged += 1

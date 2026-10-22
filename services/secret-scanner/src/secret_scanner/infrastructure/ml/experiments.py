@@ -190,10 +190,11 @@ def eda(
     import matplotlib.pyplot as plt
 
     records, files = read_snapshot(snapshot, digest)
+    train = [r for r in records if r.split == "train"]
     output.mkdir(parents=True, exist_ok=True)
     table = []
     grouped: dict[tuple[str, str, str, str], list[CanonicalSample]] = defaultdict(list)
-    for r in records:
+    for r in train:
         grouped[r.source, r.split, r.normalized_category, file_type(r.path)].append(r)
     for (source, split, category, language), rows in sorted(grouped.items()):
         table.append(
@@ -210,12 +211,12 @@ def eda(
     support: dict[str, ClassSupport] = {
         category: {
             "samples": sum(
-                r.normalized_category == category and r.binary_label is True for r in records
+                r.normalized_category == category and r.binary_label is True for r in train
             ),
             "repositories": len(
                 {
                     r.repository_id
-                    for r in records
+                    for r in train
                     if r.normalized_category == category and r.binary_label is True
                 }
             ),
@@ -226,15 +227,13 @@ def eda(
         "files": len(files),
         "annotations": len(records),
         "repositories": len({r.repository_id for r in records if r.path in files}),
-        "original_labels": dict(Counter(r.original_label for r in records)),
-        "normalized_binary": dict(Counter(str(r.binary_label) for r in records)),
-        "context_status": dict(Counter(r.context_status for r in records)),
+        "original_labels": dict(Counter(r.original_label for r in train)),
+        "normalized_binary": dict(Counter(str(r.binary_label) for r in train)),
+        "context_status": dict(Counter(r.context_status for r in train)),
         "splits": dict(Counter(r.split for r in records)),
-        "multiline": sum(
-            r.span is not None and r.span.end.line > r.span.start.line for r in records
-        ),
+        "multiline": sum(r.span is not None and r.span.end.line > r.span.start.line for r in train),
         "class_suggestions": support,
-        "audit_reasons": dict(Counter(reason for r in records for reason in r.audit_reasons)),
+        "audit_reasons": dict(Counter(reason for r in train for reason in r.audit_reasons)),
         "duplicate_file_contents": len(files)
         - len({hashlib.sha256(text.encode()).hexdigest() for text in files.values()}),
         "duplicate_annotation_values": sum(r.context_status == "available" for r in records)
@@ -243,12 +242,13 @@ def eda(
             "CredData obtained subset; source rule categories are not confirmed "
             "multiclass labels; X/conflicting public identifiers excluded; positives "
             "obfuscated by upstream, may contain residuals; no validity checks; "
-            "incomplete annotations"
+            "incomplete annotations; label, value and character statistics use only the "
+            "train split, structure and duplicate counts use all splits"
         ),
     }
     (output / "summary.json").write_text(json.dumps(summary, indent=2))
     (output / "distribution.json").write_text(json.dumps(table, indent=2))
-    values = [r.raw_value.get_secret_value() for r in records if r.context_status == "available"]
+    values = [r.raw_value.get_secret_value() for r in train if r.context_status == "available"]
     figure, axes = plt.subplots(2, 2, figsize=(11, 7))
     axes[0, 0].hist([min(len(v), 512) for v in values], bins=40)
     axes[0, 0].set_title("Value length (capped at 512)")
@@ -257,7 +257,7 @@ def eda(
     axes[1, 0].bar(list(summary["splits"]), list(summary["splits"].values()))
     axes[1, 0].set_title("Annotations by split")
     axes[1, 1].bar(list(summary["original_labels"]), list(summary["original_labels"].values()))
-    axes[1, 1].set_title("Original labels")
+    axes[1, 1].set_title("Original labels (train)")
     figure.tight_layout()
     figure.savefig(output / "eda.png")
     plt.close(figure)
@@ -352,7 +352,7 @@ def evaluate_files(
     candidates: list[Candidate] = []
     coverage: Counter[str] = Counter()
     byte_count = 0
-    started = time.perf_counter()
+    scan_seconds = 0.0
     for index, path in enumerate(paths):
         text = files.get(path)
         if text is None:
@@ -365,6 +365,7 @@ def evaluate_files(
             coverage["resource_limit"] += 1
             continue
         result = backend.scan(ScanRequest(request_id=f"eval-{index}", files=(source,)))
+        scan_seconds += result.duration_ms / 1000
         findings.extend(result.findings)
         coverage[result.coverage.files[0].status] += 1
         if result.coverage.files[0].status == "scanned":
@@ -379,7 +380,7 @@ def evaluate_files(
                 for c in backend.extractor.extract(source)
             )
     metrics = end_to_end(findings, candidates, annotations, len(paths), byte_count)
-    metrics["runtime_seconds"] = time.perf_counter() - started
+    metrics["runtime_seconds"] = scan_seconds
     import resource
 
     metrics["peak_rss_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (
