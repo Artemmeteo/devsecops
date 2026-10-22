@@ -87,10 +87,16 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Install locked dependencies
+      - name: Install core dependencies
+        run: uv sync --frozen --extra http --extra registry
+
+      - name: Type check without ML packages
+        run: uv run --no-sync ty check
+
+      - name: Install ML dependencies
         run: uv sync --frozen --extra http --extra registry --extra b0 --extra tuning --extra data --extra evaluation
 
-      - name: Type check
+      - name: Type check with ML packages
         run: uv run --no-sync ty check
 
       - name: Test

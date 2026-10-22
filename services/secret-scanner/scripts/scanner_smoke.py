@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import Literal
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
@@ -18,7 +19,9 @@ from secret_scanner.domain.models import ScanRequest, SourceFile
 from secret_scanner.infrastructure.scanners.http import HttpScannerBackend
 
 
-async def api_parity(backend: str, port: int, request: ScanRequest, expected: dict) -> None:
+async def api_parity(
+    backend: Literal["betterleaks"], port: int, request: ScanRequest, expected: dict
+) -> None:
     import httpx
 
     from secret_scanner.bootstrap.settings import Settings
@@ -54,7 +57,8 @@ root = options.root.resolve()
 root.mkdir(parents=True, exist_ok=True)
 repo = Path.cwd()
 key = secrets.token_hex(32)
-backend, version, port = "betterleaks", "1.9.0", 8012
+backend: Literal["betterleaks"] = "betterleaks"
+version, port = "1.9.0", 8012
 args = [
     sys.executable,
     "-m",
@@ -147,7 +151,10 @@ with open(
         )
         assert result.status == "completed" and result.findings
         assert all(
-            f.secret_type is None and f.score is None and f.native.backend == backend
+            f.secret_type is None
+            and f.score is None
+            and f.native is not None
+            and f.native.backend == backend
             for f in result.findings
         )
         assert all(f.validity_status == "not_checked" for f in result.findings)
@@ -162,7 +169,9 @@ with open(
             "ready": ready,
             "status": result.status,
             "safe_findings": len(result.findings),
-            "native_rules": sorted({f.native.rule_id for f in result.findings}),
+            "native_rules": sorted(
+                {f.native.rule_id for f in result.findings if f.native is not None}
+            ),
             "mlflow_used": False,
             "service_endpoint": f"http://127.0.0.1:{port}",
             "duration_ms": result.duration_ms,

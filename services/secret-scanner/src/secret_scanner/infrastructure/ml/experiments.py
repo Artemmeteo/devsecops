@@ -2,7 +2,6 @@ import hashlib
 import importlib.metadata
 import json
 import os
-import resource
 import secrets
 import subprocess
 import time
@@ -371,6 +370,8 @@ def evaluate_files(
             )
     metrics = end_to_end(findings, candidates, annotations, len(paths), byte_count)
     metrics["runtime_seconds"] = time.perf_counter() - started
+    import resource
+
     metrics["peak_rss_mib"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (
         1048576 if os.uname().sysname == "Darwin" else 1024
     )

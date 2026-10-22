@@ -26,8 +26,11 @@ def main() -> None:
     for version in (args.first, args.second, args.restore):
         if registry.get_model_version(args.name, version).status != "READY":
             raise RuntimeError("version_not_ready")
+    experiment = registry.get_experiment_by_name("AgenticSec / Secret Detection")
+    if experiment is None:
+        raise RuntimeError("experiment_not_found")
     run = registry.create_run(
-        registry.get_experiment_by_name("AgenticSec / Secret Detection").experiment_id,
+        experiment.experiment_id,
         tags={
             "mlflow.runName": "verify-runtime",
             "run_kind": "verification",

@@ -16,7 +16,7 @@ def verify_files(directory: Path, manifest: BundleManifest) -> None:
             actual.add(path.relative_to(directory).as_posix())
     if actual != declared:
         raise ValueError("bundle_file_set")
-    if sum((directory / p).stat().st_size for p in declared) > 2_000_000_000:
+    if sum((directory / p).stat().st_size for p in declared) > 268_435_456:
         raise ValueError("bundle_size_limit")
     for component in manifest.components:
         with (directory / component.path).open("rb") as stream:

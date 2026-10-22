@@ -64,7 +64,7 @@ tasks:
     desc: Run Secret Scanner lint, type checks and tests
     dir: services/secret-scanner
     cmds:
-      - uv sync --frozen --extra http --extra registry --extra b0 --extra tuning --extra data --extra evaluation
+      - uv sync --frozen --inexact --extra http --extra registry --extra b0 --extra tuning --extra data --extra evaluation
       - uv run --no-sync ruff check .
       - uv run --no-sync ruff format --check .
       - uv run --no-sync ty check

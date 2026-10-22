@@ -48,7 +48,7 @@ extend = "../../pyproject.toml"
 python-platform = "linux"
 
 [tool.ty.src]
-include = ["src"]
+include = ["src", "scripts"]
 
 [tool.ty.analysis]
 allowed-unresolved-imports = [

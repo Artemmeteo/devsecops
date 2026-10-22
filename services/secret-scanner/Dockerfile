@@ -11,5 +11,5 @@ COPY src ./src
 RUN --mount=type=cache,target=/root/.cache/uv uv sync --frozen --no-dev --extra http ${BACKEND_EXTRAS}
 USER 10001:10001
 EXPOSE 8001
-HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=3 CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz', timeout=3)"]
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s --retries=3 CMD ["python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/readyz', timeout=3)"]
 CMD ["uvicorn", "--factory", "secret_scanner.presentation.http.app:create_app", "--host", "0.0.0.0", "--port", "8001", "--workers", "1", "--no-access-log"]

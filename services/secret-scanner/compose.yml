@@ -8,11 +8,11 @@ services:
       SECRET_SCANNER_REQUEST_TIMEOUT: ${SECRET_SCANNER_REQUEST_TIMEOUT:-120}
       SECRET_SCANNER_BODY_TIMEOUT: ${SECRET_SCANNER_BODY_TIMEOUT:-10}
       SECRET_SCANNER_MAX_HTTP_REQUESTS: ${SECRET_SCANNER_MAX_HTTP_REQUESTS:-4}
-    mem_limit: 3g
+    mem_limit: 1g
     cpus: 2
     pids_limit: 128
     read_only: true
-    tmpfs: ["/tmp:rw,nosuid,size=1536m,mode=1777"]
+    tmpfs: ["/tmp:rw,nosuid,size=256m,mode=1777"]
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     stop_grace_period: 150s

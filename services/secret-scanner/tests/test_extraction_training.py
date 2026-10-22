@@ -234,7 +234,7 @@ def test_placeholders_do_not_join_corpus():
 
 def test_importer_real_coordinate_convention_and_invalid_spans(tmp_path):
     (tmp_path / "data").mkdir()
-    (tmp_path / "data/a.env").write_text('пароль="я🙂"\n')
+    (tmp_path / "data/a.env").write_text('пароль="я🙂"\n', encoding="utf-8")
     span, value, _, status = source_details(tmp_path, "data/a.env", 1, 1, 8, 10)
     assert status == "available" and value == "я🙂"
     assert span.start.column == 9
