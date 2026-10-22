@@ -158,10 +158,6 @@ class NativeEvidence(ValueModel):
     backend: Literal["betterleaks"]
     rule_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_. /:+()-]+$")
     category: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_. /:+()-]+$")
-    severity: Literal["low", "medium", "high", "critical", "info", "unknown"] | None = None
-    confidence: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
-    confidence_level: Literal["weak", "moderate", "strong", "low", "medium", "high"] | None = None
-    ml_probability: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     entropy: float | None = Field(default=None, ge=0, le=64, allow_inf_nan=False)
 
 
@@ -169,7 +165,7 @@ class Finding(ValueModel):
     path: RelativePath = Field(repr=False)
     span: Span
     secret_type: SecretType | None
-    decision_source: Literal["model", "rule", "hybrid", "external_scanner"]
+    decision_source: Literal["model", "rule", "external_scanner"]
     decision: Literal["secret", "needs_review"] = "secret"
     score: Probability | None = None
     reason_codes: tuple[ReasonCode, ...] = Field(min_length=1)
@@ -218,6 +214,15 @@ class ScanCoverage(ValueModel):
         return self
 
 
+def scan_status(files: tuple[FileCoverage, ...]) -> Literal["completed", "partial", "failed"]:
+    scanned = sum(file.status == "scanned" for file in files)
+    if scanned == len(files):
+        return "completed"
+    if not scanned and any(file.status == "failed" for file in files):
+        return "failed"
+    return "partial"
+
+
 class ScanResult(ValueModel):
     request_id: Identifier
     status: Literal["completed", "partial", "failed"]
@@ -230,14 +235,7 @@ class ScanResult(ValueModel):
     @model_validator(mode="after")
     def consistent(self) -> Self:
         scanned = {f.path for f in self.coverage.files if f.status == "scanned"}
-        expected = (
-            "completed"
-            if len(scanned) == len(self.coverage.files)
-            else "partial"
-            if scanned
-            else "failed"
-        )
-        if self.status != expected:
+        if self.status != scan_status(self.coverage.files):
             raise ValueError("inconsistent_scan_status")
         if any(f.path not in scanned for f in self.findings):
             raise ValueError("finding_outside_scanned_coverage")

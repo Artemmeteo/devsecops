@@ -487,7 +487,6 @@
             "enum": [
               "model",
               "rule",
-              "hybrid",
               "external_scanner"
             ],
             "title": "Decision Source"
@@ -752,70 +751,6 @@
               }
             ],
             "title": "Category"
-          },
-          "severity": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "low",
-                  "medium",
-                  "high",
-                  "critical",
-                  "info",
-                  "unknown"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Severity"
-          },
-          "confidence": {
-            "anyOf": [
-              {
-                "type": "number",
-                "maximum": 1.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Confidence"
-          },
-          "confidence_level": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "weak",
-                  "moderate",
-                  "strong",
-                  "low",
-                  "medium",
-                  "high"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Confidence Level"
-          },
-          "ml_probability": {
-            "anyOf": [
-              {
-                "type": "number",
-                "maximum": 1.0,
-                "minimum": 0.0
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Ml Probability"
           },
           "entropy": {
             "anyOf": [

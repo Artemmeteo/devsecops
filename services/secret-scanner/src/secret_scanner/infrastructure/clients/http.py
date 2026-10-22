@@ -58,7 +58,7 @@ def parse_response(status: int, body: bytes, request: ScanRequest) -> ScanResult
         raise ScanContractError
     if status == 429:
         raise ScanOverloadedError
-    if status == 504:
+    if status in {408, 504}:
         raise ScanTimeoutError
     if status in {503, 500}:
         raise ScanUnavailableError

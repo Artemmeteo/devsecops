@@ -1,6 +1,6 @@
 from typing import Literal
 
-from pydantic import Field, SecretStr, ValidationError, model_validator
+from pydantic import Field, SecretStr, ValidationError
 
 from secret_scanner.domain.base import Identifier, Probability, RelativePath, ValueModel
 from secret_scanner.domain.models import (
@@ -22,11 +22,6 @@ class ProcessRequestDTO(ValueModel):
     request_id: Identifier
     revision: str | None = Field(default=None, max_length=128, repr=False)
     files: tuple[SourceFileDTO, ...] = Field(min_length=1, max_length=MAX_FILES, repr=False)
-
-    @model_validator(mode="after")
-    def validate_limits(self) -> ProcessRequestDTO:
-        self.to_domain()
-        return self
 
     def to_domain(self) -> ScanRequest:
         return ScanRequest(
@@ -50,10 +45,6 @@ class NativeEvidenceDTO(ValueModel):
     backend: Literal["betterleaks"]
     rule_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_. /:+()-]+$")
     category: str | None = Field(default=None, max_length=128, pattern=r"^[A-Za-z0-9_. /:+()-]+$")
-    severity: Literal["low", "medium", "high", "critical", "info", "unknown"] | None = None
-    confidence: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
-    confidence_level: Literal["weak", "moderate", "strong", "low", "medium", "high"] | None = None
-    ml_probability: float | None = Field(default=None, ge=0, le=1, allow_inf_nan=False)
     entropy: float | None = Field(default=None, ge=0, le=64, allow_inf_nan=False)
 
 
@@ -63,7 +54,7 @@ class FindingDTO(ValueModel):
     secret_type: (
         Literal["credential", "password", "api_token", "private_key", "other_secret"] | None
     )
-    decision_source: Literal["model", "rule", "hybrid", "external_scanner"]
+    decision_source: Literal["model", "rule", "external_scanner"]
     decision: Literal["secret", "needs_review"]
     score: Probability | None
     reason_codes: tuple[
@@ -124,11 +115,6 @@ class ProcessResponseDTO(ValueModel):
     warnings: tuple[Literal["incomplete_scan", "backend_unavailable", "resource_limit"], ...]
     duration_ms: float = Field(ge=0)
     backend: BackendIdentityDTO
-
-    @model_validator(mode="after")
-    def validate_semantics(self) -> ProcessResponseDTO:
-        ScanResult.model_validate(self.model_dump())
-        return self
 
     @classmethod
     def from_domain(cls, result: ScanResult) -> ProcessResponseDTO:

@@ -131,12 +131,16 @@ def create_app(
         },
     )
     async def process(body: ProcessRequestDTO) -> JSONResponse:
+        try:
+            request = body.to_domain()
+        except ValidationError:
+            raise InvalidRequestError from None
         if not app.state.ready:
             return JSONResponse(
                 {"code": "scan_unavailable", "message": "Scan unavailable"}, status_code=503
             )
         try:
-            result = await app.state.client.scan(body.to_domain())
+            result = await app.state.client.scan(request)
         except ScanOverloadedError:
             return JSONResponse(
                 {"code": "scan_overloaded", "message": "Scan overloaded"}, status_code=429
