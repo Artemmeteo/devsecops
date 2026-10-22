@@ -190,10 +190,9 @@ def test_fingerprint_stable_keyed_and_rotation_identifiable():
         Fingerprinter(SecretStr("short"), "k1")
 
 
-def test_bundle_manifest_rejects_ambiguous_orders_and_incomplete_hybrid(manifest_data):
+def test_bundle_manifest_rejects_ambiguous_orders(manifest_data):
     BundleManifest.model_validate(manifest_data)
     for changes in (
-        {"pipeline_kind": "hybrid"},
         {"schema_version": "2.0"},
         {"thresholds": {"non_secret_max": 0.8, "secret_min": 0.2}},
         {"class_order": manifest_data["class_order"] * 2},
@@ -234,33 +233,6 @@ def test_openapi_snapshot_tracks_dto():
 
     path = Path(__file__).parent / "fixtures/process.openapi.json"
     assert json.loads(path.read_text()) == openapi_contract()
-
-
-def test_complete_hybrid_manifest_can_list_multiple_encoder_files(manifest_data):
-    data = dict(manifest_data)
-    data["pipeline_kind"] = "hybrid"
-    data["feature_order"] = [{"name": "entropy", "dtype": "float32"}]
-    data["encoder"] = {
-        "model_id": "local/encoder",
-        "revision": "a" * 40,
-        "tokenizer_id": "local/tokenizer",
-        "tokenizer_revision": "a" * 40,
-        "pooling": "mean",
-        "embedding_dimension": 32,
-    }
-    data["components"] = [
-        *data["components"],
-        *[
-            {"role": role, "path": path, "sha256": "b" * 64, "format": "json"}
-            for role, path in [
-                ("features", "features.json"),
-                ("encoder", "encoder/config.json"),
-                ("encoder", "encoder/weights.bin"),
-                ("tokenizer", "tokenizer.json"),
-            ]
-        ],
-    ]
-    assert BundleManifest.model_validate(data).pipeline_kind == "hybrid"
 
 
 def test_bundle_schema_fixture_tracks_domain():

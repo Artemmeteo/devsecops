@@ -136,7 +136,7 @@ jobs:
           import os
           import secret_scanner.presentation.http.app
           installed = {d.metadata["Name"].lower() for d in metadata.distributions()}
-          ml = installed & {"mlflow", "catboost", "torch", "transformers"}
+          ml = installed & {"mlflow", "catboost"}
           expected = {"mlflow", "catboost"} if os.environ["VARIANT"] == "custom" else set()
           assert ml == expected, f"unexpected ML packages: {sorted(ml)}"
           print(f"{os.environ["VARIANT"]}: app imports, ML packages: {sorted(ml)}")

@@ -30,8 +30,6 @@
             "rules",
             "features",
             "scorer",
-            "encoder",
-            "tokenizer",
             "calibration"
           ],
           "title": "Role",
@@ -88,75 +86,6 @@
         "version"
       ],
       "title": "Dependency",
-      "type": "object"
-    },
-    "EncoderIdentity": {
-      "additionalProperties": false,
-      "properties": {
-        "model_id": {
-          "maxLength": 256,
-          "minLength": 1,
-          "title": "Model Id",
-          "type": "string"
-        },
-        "revision": {
-          "pattern": "^[a-f0-9]{40}$",
-          "title": "Revision",
-          "type": "string"
-        },
-        "tokenizer_id": {
-          "maxLength": 256,
-          "minLength": 1,
-          "title": "Tokenizer Id",
-          "type": "string"
-        },
-        "tokenizer_revision": {
-          "pattern": "^[a-f0-9]{40}$",
-          "title": "Tokenizer Revision",
-          "type": "string"
-        },
-        "pooling": {
-          "enum": [
-            "cls",
-            "mean",
-            "none",
-            "first_project_normalize"
-          ],
-          "title": "Pooling",
-          "type": "string"
-        },
-        "embedding_dimension": {
-          "exclusiveMinimum": 0,
-          "title": "Embedding Dimension",
-          "type": "integer"
-        },
-        "license": {
-          "anyOf": [
-            {
-              "enum": [
-                "MIT",
-                "BSD-3-Clause",
-                "BigCode-OpenRAIL-M"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null,
-          "title": "License"
-        }
-      },
-      "required": [
-        "model_id",
-        "revision",
-        "tokenizer_id",
-        "tokenizer_revision",
-        "pooling",
-        "embedding_dimension"
-      ],
-      "title": "EncoderIdentity",
       "type": "object"
     },
     "Feature": {
@@ -340,11 +269,7 @@
     "variant": {
       "anyOf": [
         {
-          "enum": [
-            "B0",
-            "E0",
-            "E1"
-          ],
+          "const": "B0",
           "type": "string"
         },
         {
@@ -368,10 +293,7 @@
       "title": "Label Schema"
     },
     "pipeline_kind": {
-      "enum": [
-        "b0",
-        "hybrid"
-      ],
+      "const": "b0",
       "title": "Pipeline Kind",
       "type": "string"
     },
@@ -425,17 +347,6 @@
     },
     "preprocessing": {
       "$ref": "#/$defs/Preprocessing"
-    },
-    "encoder": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/EncoderIdentity"
-        },
-        {
-          "type": "null"
-        }
-      ],
-      "default": null
     },
     "dependencies": {
       "items": {

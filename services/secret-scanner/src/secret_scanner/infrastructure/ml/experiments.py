@@ -29,7 +29,7 @@ from secret_scanner.infrastructure.extraction.features import (
     entropy,
 )
 from secret_scanner.infrastructure.ml.b0 import B0Scorer, build_backend, save_bundle
-from secret_scanner.infrastructure.ml.bundles import HybridScorer, Scorer, load
+from secret_scanner.infrastructure.ml.bundles import load
 from secret_scanner.infrastructure.ml.evaluation import (
     FULL_SCAN_PROTOCOL,
     PROTOCOL,
@@ -331,7 +331,7 @@ def evaluate_files(
     records: list[CanonicalSample],
     files: dict[str, str],
     split: str,
-    scorer: Scorer,
+    scorer: B0Scorer,
     *,
     bypass_enabled: bool = True,
 ) -> FileEvaluation:
@@ -379,10 +379,6 @@ def evaluate_files(
     metrics["average_file_latency_ms"] = (
         1000 * metrics["runtime_seconds"] / max(1, coverage["scanned"])
     )
-    if isinstance(scorer, HybridScorer):
-        metrics["encoder_peak_mps_mib"] = scorer.encoder.peak_mps_bytes / 1048576
-        metrics["encoder_cache_hits"] = float(scorer.encoder.hits)
-        metrics["encoder_encoded_contexts"] = float(scorer.encoder.misses)
     metrics["needs_review_rate"] = (
         sum(f.decision == "needs_review" for f in findings) / len(candidates) if candidates else 0.0
     )
@@ -482,8 +478,6 @@ def train(
         bundle = output / "bundle"
         save_bundle(bundle, scorer, run.info.run_id, digest, git_commit, project / "uv.lock")
         restored, _ = load(bundle)
-        if not isinstance(restored, B0Scorer):
-            raise TypeError("b0_bundle_required")
         parity = max(abs(a - b) for a, b in zip(scores, restored.probabilities(val_x), strict=True))
         if parity > 1e-12:
             raise ValueError("bundle_parity_failed")

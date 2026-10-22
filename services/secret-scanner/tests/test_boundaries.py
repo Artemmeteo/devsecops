@@ -1,18 +1,16 @@
 import ast
 import asyncio
-import importlib
 import subprocess
 import sys
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
 from secret_scanner.application.errors import ScanUnavailableError
 from secret_scanner.application.use_cases.scan import LocalSecretScanClient, ScanService
-from secret_scanner.bootstrap.settings import load_settings, resolve_device
+from secret_scanner.bootstrap.settings import load_settings
 from secret_scanner.domain.models import ScanRequest
 from secret_scanner.presentation.http.app import create_app
 from secret_scanner.presentation.http.dto import ProcessRequestDTO
@@ -93,27 +91,6 @@ async def test_blocking_backend_is_offloaded_and_failure_is_not_empty_result():
         release.set()
     with pytest.raises(ScanUnavailableError, match=r"^scan_unavailable$"):
         await task
-
-
-def test_device_selection_checks_availability_and_container_limit(monkeypatch):
-    settings = importlib.import_module("secret_scanner.bootstrap.settings")
-    torch = SimpleNamespace(
-        cuda=SimpleNamespace(is_available=lambda: False),
-        backends=SimpleNamespace(
-            mps=SimpleNamespace(is_built=lambda: True, is_available=lambda: True)
-        ),
-    )
-    monkeypatch.setattr(settings.importlib, "import_module", lambda _: torch)
-    monkeypatch.setattr(settings.platform, "system", lambda: "Darwin")
-    assert resolve_device("auto") == "mps"
-    assert resolve_device("auto", in_container=True) == "cpu"
-    with pytest.raises(ValueError, match="requested_device_unavailable"):
-        resolve_device("mps", in_container=True)
-    with pytest.raises(ValueError):
-        resolve_device("cuda")
-    torch.cuda.is_available = lambda: True
-    assert resolve_device("auto") == "cuda"
-    assert resolve_device("cpu") == "cpu"
 
 
 def test_settings_safe_failure(monkeypatch):

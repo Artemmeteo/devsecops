@@ -111,7 +111,7 @@ class RecordingScorer:
     def __init__(self):
         self.calls = 0
 
-    def score(self, candidates, features, embeddings=None):
+    def score(self, candidates, features):
         self.calls += 1
         return tuple(
             CandidatePrediction(

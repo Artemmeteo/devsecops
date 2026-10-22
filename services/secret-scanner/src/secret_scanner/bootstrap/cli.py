@@ -218,7 +218,6 @@ def main() -> None:
     os.umask(0o077)
     use_artifact_proxy()
     if command_name(sys.argv[1:]) in {
-        "train-hybrid",
         "benchmark",
         "register",
         "promote",

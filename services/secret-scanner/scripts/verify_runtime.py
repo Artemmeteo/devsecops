@@ -47,11 +47,7 @@ def main() -> None:
             SECRET_SCANNER_BACKEND="custom",  # noqa: S106
             SECRET_SCANNER_MLFLOW_TRACKING_URI=args.tracking_uri,
             SECRET_SCANNER_FINGERPRINT_KEY=secrets.token_hex(32),
-            SECRET_SCANNER_DEVICE="cpu",  # noqa: S106
             SECRET_SCANNER_MODEL_NAME=args.name,
-            HF_HUB_OFFLINE="1",
-            TRANSFORMERS_OFFLINE="1",
-            HF_HOME=directory + "/hf",
             MLFLOW_ENABLE_ARTIFACTS_PROGRESS_BAR="false",
         )
         client = httpx.Client(

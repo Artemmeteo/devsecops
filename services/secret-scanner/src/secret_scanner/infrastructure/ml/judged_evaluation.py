@@ -8,8 +8,7 @@ from pydantic import SecretStr
 from secret_scanner.domain.dataset import CanonicalSample
 from secret_scanner.domain.models import Candidate, Finding, ScanRequest, SourceFile, Span
 from secret_scanner.infrastructure.extraction.candidates import TextCandidateExtractor, file_type
-from secret_scanner.infrastructure.ml.b0 import build_backend
-from secret_scanner.infrastructure.ml.bundles import HybridScorer, Scorer
+from secret_scanner.infrastructure.ml.b0 import B0Scorer, build_backend
 from secret_scanner.infrastructure.ml.evaluation import binary_counts, end_to_end, overlap
 from secret_scanner.infrastructure.ml.experiments import FileEvaluation
 
@@ -88,7 +87,7 @@ def evaluate_judged(
     records: list[CanonicalSample],
     files: dict[str, str],
     split: str,
-    scorer: Scorer,
+    scorer: B0Scorer,
     *,
     selected_paths: list[str],
     bypass_enabled: bool = True,
@@ -166,20 +165,13 @@ def evaluate_judged(
     metrics = counts_metrics(totals, len(annotations), byte_count)
     metrics["quality_evaluation_seconds"] = time.perf_counter() - started
     selected_set = set(selected_paths)
-    saved_cache = scorer.encoder.cache if isinstance(scorer, HybridScorer) else None
-    if isinstance(scorer, HybridScorer):
-        scorer.encoder.cache = None
-    try:
-        profile = evaluate_files(
-            [r for r in records if r.path in selected_set],
-            {p: files[p] for p in selected_paths if p in files},
-            split,
-            scorer,
-            bypass_enabled=bypass_enabled,
-        )
-    finally:
-        if isinstance(scorer, HybridScorer):
-            scorer.encoder.cache = saved_cache
+    profile = evaluate_files(
+        [r for r in records if r.path in selected_set],
+        {p: files[p] for p in selected_paths if p in files},
+        split,
+        scorer,
+        bypass_enabled=bypass_enabled,
+    )
     metrics.update(
         {
             k: v
@@ -188,7 +180,6 @@ def evaluate_judged(
             in {
                 "runtime_seconds",
                 "peak_rss_mib",
-                "encoder_peak_mps_mib",
                 "files_per_second",
                 "candidates_per_second",
                 "average_file_latency_ms",
@@ -215,7 +206,7 @@ def evaluate_judged(
             "profile_files": len(selected_paths),
             "profile_paths_sha256": digest,
             "profile_paths": selected_paths,
-            "runtime_scope": "complete pipeline on profile files; embedding cache disabled",
+            "runtime_scope": "complete pipeline on profile files",
             "quality_scope": (
                 "all judged annotations on every original file; extractor misses included"
             ),

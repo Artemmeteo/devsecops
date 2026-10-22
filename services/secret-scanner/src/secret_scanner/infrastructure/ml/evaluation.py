@@ -38,7 +38,7 @@ PROTOCOL: EvaluationProtocol = {
     ),
     "profile_scope": (
         "default 64 eligible full files per split; reduced test uses explicit subset profile; "
-        "complete pipeline, no embedding cache"
+        "complete pipeline"
     ),
     "test_subset_policy": (
         "optional explicit fraction of test files, all annotations per file; "

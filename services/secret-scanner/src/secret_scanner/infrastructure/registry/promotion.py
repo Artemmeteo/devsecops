@@ -9,7 +9,7 @@ from secret_scanner.domain.base import Identifier, ValueModel
 from secret_scanner.domain.models import ScanRequest, SourceFile
 from secret_scanner.infrastructure.data.snapshot import dataset_version, sha
 from secret_scanner.infrastructure.ml.b0 import build_backend
-from secret_scanner.infrastructure.ml.bundles import HybridScorer, load, verify
+from secret_scanner.infrastructure.ml.bundles import load, verify
 from secret_scanner.infrastructure.ml.evaluation import PROTOCOL
 from secret_scanner.infrastructure.registry.mlflow import (
     MlflowModelLoader,
@@ -22,7 +22,7 @@ FAMILY = "agenticsec-secret-detector"
 
 
 class SmokeResult(TypedDict):
-    variant: Literal["B0", "E0", "E1"] | None
+    variant: Literal["B0"] | None
     training_run_id: str
     bundle_sha256: str
     smoke: str
@@ -33,7 +33,7 @@ class SmokeResult(TypedDict):
 class RegisteredVersion(TypedDict):
     name: str
     version: str
-    variant: Literal["B0", "E0", "E1"] | None
+    variant: Literal["B0"] | None
     run_id: str
 
 
@@ -76,8 +76,6 @@ def smoke(directory: Path) -> SmokeResult:
         f.score is not None and not 0 <= f.score <= 1 for f in result.findings
     ):
         raise ValueError("registry_smoke_failed")
-    if isinstance(scorer, HybridScorer):
-        scorer.encoder.close()
     return {
         "variant": manifest.variant,
         "training_run_id": manifest.provenance.training_run_id,
@@ -105,8 +103,8 @@ def register(
     except Exception:  # noqa: BLE001
         client.create_registered_model(
             name,
-            description="Binary credential detector family: B0, E0 CodeBERT, E1 "
-            "CodeT5 fallback. External scanners excluded.",
+            description="Binary credential detector family: B0 CatBoost. "
+            "External scanners excluded.",
         )
     versions = client.search_model_versions(f"name='{name}'")
     if any(v.run_id == run_id and v.tags.get("variant") == manifest.variant for v in versions):
@@ -126,15 +124,9 @@ def register(
             "snapshot_sha256": manifest.provenance.dataset_fingerprints[0],
             "training_run_id": run_id,
             "dependency_lock_sha256": manifest.provenance.dependency_lock_sha256,
-            **({"embeddings_uri": params["embeddings_uri"]} if "embeddings_uri" in params else {}),
         },
         description=f"{manifest.variant}; actual training run {run_id}; binary "
-        "non_secret=0, credential=1; native complete bundle. "
-        + (
-            "Binary CatBoost training."
-            if manifest.variant == "B0"
-            else "Frozen encoder; grouped OOF CatBoost fusion."
-        ),
+        "non_secret=0, credential=1; native complete bundle. Binary CatBoost training.",
     )
     return {
         "name": name,

@@ -64,8 +64,8 @@ class TestSubset(ValueModel):
     paths: tuple[RelativePath, ...] = Field(min_length=1)
     profile_paths: tuple[RelativePath, ...] = Field(min_length=1, max_length=64)
     test_history: str = (
-        "User requested a smaller test after B0 full test and interrupted E0 test; "
-        "model selection and thresholds remain frozen from validation."
+        "Reduced test requested after the configuration freeze; "
+        "thresholds remain frozen from validation."
     )
 
 

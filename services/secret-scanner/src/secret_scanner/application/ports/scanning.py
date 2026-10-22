@@ -28,14 +28,9 @@ class FeatureExtractor(Protocol):
     def extract(self, candidates: tuple[Candidate, ...]) -> tuple[tuple[float, ...], ...]: ...
 
 
-class ContextEncoder(Protocol):
-    def encode(self, candidates: tuple[Candidate, ...]) -> tuple[tuple[float, ...], ...]: ...
-
-
 class CandidateScorer(Protocol):
     def score(
         self,
         candidates: tuple[Candidate, ...],
         features: tuple[tuple[float, ...], ...],
-        embeddings: tuple[tuple[float, ...], ...] | None = None,
     ) -> tuple[CandidatePrediction, ...]: ...

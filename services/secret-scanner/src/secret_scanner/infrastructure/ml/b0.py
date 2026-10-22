@@ -46,8 +46,6 @@ from secret_scanner.infrastructure.extraction.rules import BYPASS_ALLOWLIST, Str
 if TYPE_CHECKING:
     from catboost import CatBoostClassifier
 
-    from secret_scanner.infrastructure.ml.bundles import Scorer
-
 PREPROCESSING = Preprocessing(
     version="canonical-2.1",
     unicode_normalization="none",
@@ -89,12 +87,9 @@ class B0Scorer:
         self,
         candidates: tuple[Candidate, ...],
         features: tuple[tuple[float, ...], ...],
-        embeddings: tuple[tuple[float, ...], ...] | None = None,
     ) -> tuple[CandidatePrediction, ...]:
-        if (
-            embeddings is not None
-            or len(candidates) != len(features)
-            or any(len(row) != len(FEATURE_ORDER) for row in features)
+        if len(candidates) != len(features) or any(
+            len(row) != len(FEATURE_ORDER) for row in features
         ):
             raise ValueError("invalid_b0_shape")
         probabilities = self.probabilities(features)
@@ -206,7 +201,7 @@ def save_bundle(
 
 
 def build_backend(
-    scorer: Scorer,
+    scorer: B0Scorer,
     key: SecretStr,
     *,
     bypass_enabled: bool = True,

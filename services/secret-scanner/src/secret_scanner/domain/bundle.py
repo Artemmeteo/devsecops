@@ -8,7 +8,7 @@ from secret_scanner.domain.models import SecretType
 
 
 class Component(ValueModel):
-    role: Literal["extractor", "rules", "features", "scorer", "encoder", "tokenizer", "calibration"]
+    role: Literal["extractor", "rules", "features", "scorer", "calibration"]
     path: RelativePath
     sha256: Sha256
     format: Identifier
@@ -43,16 +43,6 @@ class Preprocessing(ValueModel):
     truncation: Literal["center_candidate", "head", "none"]
 
 
-class EncoderIdentity(ValueModel):
-    model_id: str = Field(min_length=1, max_length=256)
-    revision: str = Field(pattern=r"^[a-f0-9]{40}$")
-    tokenizer_id: str = Field(min_length=1, max_length=256)
-    tokenizer_revision: str = Field(pattern=r"^[a-f0-9]{40}$")
-    pooling: Literal["cls", "mean", "none", "first_project_normalize"]
-    embedding_dimension: int = Field(gt=0)
-    license: Literal["MIT", "BSD-3-Clause", "BigCode-OpenRAIL-M"] | None = None
-
-
 class Dependency(ValueModel):
     name: Identifier
     version: str = Field(min_length=1, max_length=64, pattern=r"^[0-9][A-Za-z0-9.+!-]*$")
@@ -75,9 +65,9 @@ class Provenance(ValueModel):
 
 class BundleManifest(ValueModel):
     schema_version: Literal["1.0"]
-    variant: Literal["B0", "E0", "E1"] | None = None
+    variant: Literal["B0"] | None = None
     label_schema: Literal["binary-credential-v1"] | None = None
-    pipeline_kind: Literal["b0", "hybrid"]
+    pipeline_kind: Literal["b0"]
     components: tuple[Component, ...] = Field(min_length=1)
     feature_schema_version: Identifier
     feature_order: tuple[Feature, ...]
@@ -86,7 +76,6 @@ class BundleManifest(ValueModel):
     extractor_version: Identifier
     rules_version: Identifier
     preprocessing: Preprocessing
-    encoder: EncoderIdentity | None = None
     dependencies: tuple[Dependency, ...] = Field(min_length=1)
     provenance: Provenance
 
@@ -98,8 +87,6 @@ class BundleManifest(ValueModel):
                 ClassMapping(label="1", secret_type=SecretType.credential),
             ):
                 raise ValueError("binary_class_order_required")
-            if (self.variant == "B0") != (self.pipeline_kind == "b0"):
-                raise ValueError("variant_pipeline_mismatch")
         roles = [c.role for c in self.components]
         if len({c.path for c in self.components}) != len(self.components):
             raise ValueError("duplicate_component")
@@ -107,12 +94,6 @@ class BundleManifest(ValueModel):
             raise ValueError("missing_pipeline_component")
         if self.feature_order and "features" not in roles:
             raise ValueError("missing_feature_component")
-        if self.pipeline_kind == "hybrid" and (self.encoder is None or not self.feature_order):
-            raise ValueError("hybrid_requires_encoder_and_features")
-        if self.encoder is not None and not {"encoder", "tokenizer"}.issubset(roles):
-            raise ValueError("missing_encoder_components")
-        if self.encoder is None and {"encoder", "tokenizer"}.intersection(roles):
-            raise ValueError("missing_encoder_identity")
         labels = [c.label for c in self.class_order]
         types = [c.secret_type for c in self.class_order]
         if (

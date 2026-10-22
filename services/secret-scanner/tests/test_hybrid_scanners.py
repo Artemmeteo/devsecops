@@ -19,15 +19,6 @@ from secret_scanner.domain.models import (
 )
 from secret_scanner.infrastructure.extraction.candidates import TextCandidateExtractor
 from secret_scanner.infrastructure.ml.bundles import CLASS_ORDER
-from secret_scanner.infrastructure.ml.context import (
-    CODEBERT,
-    CODET5,
-    ContextPolicy,
-    cache_key,
-    context_parts,
-    token_ids,
-)
-from secret_scanner.infrastructure.ml.stacking import StackConfig, group_folds
 from secret_scanner.infrastructure.scanners.reports import report_findings
 from secret_scanner.infrastructure.scanners.service import ScannerProcess, ServiceConfig
 from secret_scanner.presentation.http.scanner_service import create_scanner_app
@@ -64,52 +55,6 @@ def test_binary_manifest_order_and_native_contract(manifest_data):
     assert finding.score is None and finding.secret_type is None
     with pytest.raises(ValidationError):
         Finding.model_validate({**finding.model_dump(), "score": 1.0})
-
-
-def test_context_masks_value_and_keys_include_full_lineage():
-    c = candidate()
-    policy = ContextPolicy()
-    assert c.raw_value.get_secret_value() not in "".join(context_parts(c, policy))
-    assert "password" in "".join(context_parts(c, policy))
-    keys = {
-        cache_key("a" * 64, c, CODEBERT, policy),
-        cache_key("b" * 64, c, CODEBERT, policy),
-        cache_key("a" * 64, c, CODET5, policy),
-        cache_key("a" * 64, c, CODEBERT, policy.model_copy(update={"mask_value": False})),
-        cache_key("a" * 64, c.model_copy(update={"candidate_id": "another"}), CODEBERT, policy),
-    }
-    assert len(keys) == 5
-
-
-def test_truncation_preserves_anchor_without_new_tokens():
-    class Tokenizer:
-        def encode(self, text, add_special_tokens=False):
-            return [ord(c) for c in text]
-
-        def num_special_tokens_to_add(self, pair=False):
-            return 2
-
-        def build_inputs_with_special_tokens(self, ids):
-            return [1, *ids, 2]
-
-    c = candidate().model_copy(update={"variable_name": SecretStr("v" * 500)})
-    policy = ContextPolicy(max_tokens=48)
-    ids = token_ids(Tokenizer(), c, policy)
-    assert len(ids) <= 48
-    assert "[VALUE]" in "".join(chr(i) for i in ids)
-
-
-def test_oof_groups_and_full_coverage():
-    np = pytest.importorskip("numpy")
-    pytest.importorskip("sklearn")
-    y = np.array([0, 1] * 12)
-    groups = np.array([f"g{i // 4}" for i in range(24)])
-    folds = group_folds(y, groups, StackConfig())
-    all_hold = []
-    for train, hold in folds:
-        assert not set(groups[train]) & set(groups[hold])
-        all_hold.extend(hold)
-    assert sorted(all_hold) == list(range(24))
 
 
 def process(tmp_path, timeout=5):
@@ -276,20 +221,6 @@ def test_creddata_only_gate_rejects_mixed_snapshot(tmp_path):
         read_snapshot(path, digest)
 
 
-def test_cache_revision_and_context_identity():
-    c = candidate()
-    policy = ContextPolicy()
-    assert cache_key("a" * 64, c, CODEBERT, policy) != cache_key(
-        "a" * 64, c, (CODEBERT[0], "b" * 40), policy
-    )
-    assert cache_key("a" * 64, c, CODEBERT, policy) != cache_key(
-        "a" * 64,
-        c.model_copy(update={"context": SecretStr("different"), "context_value_start": 0}),
-        CODEBERT,
-        policy,
-    )
-
-
 def test_native_env_drops_mlflow_and_validation_overrides(tmp_path, monkeypatch):
     scanner = process(tmp_path)
     monkeypatch.setenv("MLFLOW_TRACKING_TOKEN", "PRIVATE_SENTINEL")
@@ -337,62 +268,6 @@ def test_promotion_rejects_test_metrics_before_smoke(tmp_path, monkeypatch):
     monkeypatch.setattr(mlflow, "MlflowClient", lambda **k: client)
     with pytest.raises(ValueError, match="promotion_validation_provenance"):
         promote("http://127.0.0.1:5001", "family", "1", PromotionCriteria(), "validation_quality")
-
-
-def test_stacking_fits_only_on_fold_training_rows(monkeypatch):
-    import sys
-    from types import SimpleNamespace
-
-    np = pytest.importorskip("numpy")
-    pytest.importorskip("sklearn")
-    from secret_scanner.infrastructure.ml import stacking
-
-    calls = []
-
-    class Base:
-        def __init__(self, ids):
-            self.ids = set(ids)
-
-        def predict_proba(self, x, **kwargs):
-            assert not self.ids & set(x[:, 0])
-            return np.column_stack([np.full(len(x), 0.8), np.full(len(x), 0.2)])
-
-    def base_fit(x, y, config):
-        calls.append(len(x))
-        return Base(x[:, 0])
-
-    class Head:
-        @staticmethod
-        def fit(x, y, config):
-            return Head(x[:, 0])
-
-        def __init__(self, ids):
-            self.ids = set(ids)
-
-        def predict(self, x):
-            assert not self.ids & set(x[:, 0])
-            return np.full(len(x), 0.4)
-
-    class Meta:
-        def __init__(self, **kwargs):
-            pass
-
-        def fit(self, x, y):
-            assert np.all(x[:, 0] == 0.2) and np.all(x[:, 1] == 0.4)
-
-    monkeypatch.setattr(stacking, "fit_a", base_fit)
-    monkeypatch.setattr(stacking, "MLPHead", Head)
-    monkeypatch.setitem(sys.modules, "catboost", SimpleNamespace(CatBoostClassifier=Meta))
-    x = np.column_stack([np.arange(24), np.ones(24)])
-    y = np.array([0, 1] * 12)
-    groups = np.array([f"g{i // 4}" for i in range(24)])
-    *_, audit = stacking.fit_stack(
-        x, x, y, groups, np.array([str(i) for i in range(24)]), StackConfig()
-    )
-    assert calls[-1] == 24 and len(calls) == 4
-    assert sum(len(f["predictions"]) for f in audit["folds"]) == 24
-    for fold in audit["folds"]:
-        assert not set(fold["train_groups"]) & set(fold["heldout_groups"])
 
 
 def test_http_adapter_validates_result_and_sends_original_files(monkeypatch):

@@ -9,7 +9,7 @@ from secret_scanner.infrastructure.registry.mlflow import use_artifact_proxy
 
 if TYPE_CHECKING:
     from secret_scanner.infrastructure.ml.comparison import ComparisonReport, FrozenSelection
-    from secret_scanner.infrastructure.ml.training import BenchmarkResult, HybridTrainResult
+    from secret_scanner.infrastructure.ml.training import BenchmarkResult
     from secret_scanner.infrastructure.registry.promotion import (
         LoadedVersion,
         PromotionAudit,
@@ -19,7 +19,6 @@ if TYPE_CHECKING:
     type ModelCommandResult = (
         FrozenSelection
         | ComparisonReport
-        | HybridTrainResult
         | BenchmarkResult
         | RegisteredVersion
         | LoadedVersion
@@ -34,7 +33,6 @@ def main() -> None:
     parser.add_argument(
         "command",
         choices=[
-            "train-hybrid",
             "benchmark",
             "register",
             "promote",
@@ -45,12 +43,10 @@ def main() -> None:
     )
     parser.add_argument("--tracking-uri", default="http://127.0.0.1:5001")
     parser.add_argument("--root", type=Path, default=Path(".local/experiments"))
-    parser.add_argument("--variant", choices=["E0", "E1"])
     parser.add_argument("--bundle", type=Path)
     parser.add_argument("--disable-bypass", action="store_true")
     parser.add_argument("--test-fraction", type=float, default=1.0)
     parser.add_argument("--split", choices=["validation", "test"], default="validation")
-    parser.add_argument("--device", choices=["auto", "cpu", "mps", "cuda"], default="auto")
     parser.add_argument("--name", default="agenticsec-secret-detector")
     parser.add_argument("--version")
     parser.add_argument("--validation-run")
@@ -74,7 +70,7 @@ def main() -> None:
 
 def run(args: argparse.Namespace) -> ModelCommandResult:
     from secret_scanner.infrastructure.ml.comparison import comparison, freeze
-    from secret_scanner.infrastructure.ml.training import benchmark, train_hybrid
+    from secret_scanner.infrastructure.ml.training import benchmark
     from secret_scanner.infrastructure.registry.promotion import (
         PromotionCriteria,
         load_version,
@@ -86,23 +82,14 @@ def run(args: argparse.Namespace) -> ModelCommandResult:
         result = freeze(args.root, args.tracking_uri)
     elif args.command == "comparison":
         result = comparison(args.root, args.tracking_uri)
-    elif args.command == "train-hybrid":
-        if args.variant is None:
-            raise ValueError("variant_required")
-        result = train_hybrid(
-            args.root, args.variant, args.tracking_uri, Path(__file__).resolve().parents[3]
-        )
     elif args.command == "benchmark":
         if args.bundle is None:
             raise ValueError("bundle_required")
-        from secret_scanner.bootstrap.settings import resolve_device
-
         result = benchmark(
             args.bundle,
             args.root,
             args.split,
             args.tracking_uri,
-            resolve_device(args.device),
             bypass_enabled=not args.disable_bypass,
             test_fraction=args.test_fraction,
         )

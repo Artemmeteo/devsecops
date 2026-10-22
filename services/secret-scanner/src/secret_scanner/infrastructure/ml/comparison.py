@@ -17,9 +17,9 @@ from secret_scanner.infrastructure.ml.evaluation import PROTOCOL
 from secret_scanner.infrastructure.ml.experiments import start_tracking
 from secret_scanner.infrastructure.ml.training import BenchmarkResult
 
-type Variant = Literal["B0", "E0", "E1"]
+type Variant = Literal["B0"]
 
-VARIANTS: tuple[Variant, ...] = ("B0", "E0", "E1")
+VARIANTS: tuple[Variant, ...] = ("B0",)
 
 
 class FrozenConfiguration(ValueModel):
@@ -30,10 +30,8 @@ class FrozenConfiguration(ValueModel):
 
 
 class FreezeManifest(ValueModel):
-    schema_version: Literal["frozen-comparison-3.1"] = Field(alias="schema")
+    schema_version: Literal["frozen-comparison-3.2"] = Field(alias="schema")
     created_at: datetime
-    selected_variant: Variant
-    criterion: str
     test_used_for_selection: Literal[False]
     test_history: str
     evaluator: str
@@ -49,10 +47,8 @@ class FrozenEntry(TypedDict):
 
 
 class FrozenSelection(TypedDict):
-    schema: Literal["frozen-comparison-3.1"]
+    schema: Literal["frozen-comparison-3.2"]
     created_at: str
-    selected_variant: Variant
-    criterion: str
     test_used_for_selection: bool
     test_history: str
     evaluator: str
@@ -80,8 +76,6 @@ class ComparisonRow(TypedDict):
 
 
 class ComparisonReport(TypedDict):
-    selected_variant: str
-    criterion: str
     rows: list[ComparisonRow]
     precision_scope: str
     limitations: list[str]
@@ -107,16 +101,9 @@ def freeze(root: Path, tracking: str) -> FrozenSelection:
             raise ValueError("selection_evaluator_mismatch")
         if row["manifest_sha256"] != sha(root / variant / "bundle/manifest.json"):
             raise ValueError("selection_bundle_changed")
-    best = max(row["end_to_end"]["metrics"]["f2"] for row in rows.values())
-    eligible: list[Variant] = [
-        v for v in VARIANTS if rows[v]["end_to_end"]["metrics"]["f2"] >= best - 0.01
-    ]
-    chosen = min(eligible, key=lambda v: rows[v]["end_to_end"]["metrics"]["runtime_seconds"])
     result: FrozenSelection = {
-        "schema": "frozen-comparison-3.1",
+        "schema": "frozen-comparison-3.2",
         "created_at": datetime.now(UTC).isoformat(),
-        "selected_variant": chosen,
-        "criterion": "validation end-to-end binary F2; within 0.01 choose lower measured runtime",
         "test_used_for_selection": False,
         "test_history": "test inference starts only after this configuration freeze",
         "evaluator": PROTOCOL["version"],
@@ -140,14 +127,7 @@ def freeze(root: Path, tracking: str) -> FrozenSelection:
 
     start_tracking(tracking)
     with mlflow.start_run(run_name="select-validation") as run:
-        mlflow.set_tags(
-            {
-                "run_kind": "selection",
-                "stage": "03",
-                "test_evaluated": "false",
-                "selected_variant": chosen,
-            }
-        )
+        mlflow.set_tags({"run_kind": "selection", "stage": "03", "test_evaluated": "false"})
         mlflow.log_dict(dict(result), "comparison/frozen-configs.json")
         mlflow.log_dict(rows, "comparison/validation.json")
         result["run_id"] = run.info.run_id
@@ -229,8 +209,6 @@ def comparison(root: Path, tracking: str) -> ComparisonReport:
         writer.writeheader()
         writer.writerows(rows)
     report: ComparisonReport = {
-        "selected_variant": frozen["selected_variant"],
-        "criterion": frozen["criterion"],
         "rows": rows,
         "precision_scope": (
             "judged one-to-one annotated overlaps only; additional findings unjudged"
@@ -239,7 +217,7 @@ def comparison(root: Path, tracking: str) -> ComparisonReport:
             "CredData obtained 318/337 repositories; obfuscated and incomplete annotations",
             "binary detector confidence does not imply credential validity",
             (
-                "single local complete-file profile measurement with embedding cache disabled; "
+                "single local complete-file profile measurement; "
                 "RSS includes dataset and metric objects"
             ),
         ],
@@ -291,14 +269,7 @@ def comparison(root: Path, tracking: str) -> ComparisonReport:
     start_tracking(tracking)
     with mlflow.start_run(run_name="compare-test") as run:
         log_inputs(records, ref["snapshot_uri"], ref["digest"])
-        mlflow.set_tags(
-            {
-                "run_kind": "comparison",
-                "stage": "03",
-                "selected_variant": frozen["selected_variant"],
-                "test_evaluated": "true",
-            }
-        )
+        mlflow.set_tags({"run_kind": "comparison", "stage": "03", "test_evaluated": "true"})
         mlflow.log_artifacts(str(output), "comparison")
         mlflow.log_dict(dict(frozen), "comparison/frozen-configs.json")
         report["run_id"] = run.info.run_id

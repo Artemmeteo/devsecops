@@ -67,14 +67,12 @@ client = [
 [package.metadata]
 requires-dist = [
     { name = "catboost", marker = "extra == 'b0'", specifier = "==1.2.10" },
-    { name = "catboost", marker = "extra == 'training'", specifier = "==1.2.10" },
     { name = "cryptography", marker = "extra == 'b0'", specifier = ">=44" },
     { name = "fastapi", marker = "extra == 'http'", specifier = ">=0.119,<1" },
     { name = "httpx", marker = "extra == 'client'", specifier = ">=0.28,<1" },
     { name = "httpx", marker = "extra == 'http'", specifier = ">=0.28,<1" },
     { name = "matplotlib", marker = "extra == 'evaluation'", specifier = ">=3.8" },
     { name = "mlflow", marker = "extra == 'b0'", specifier = "==3.16.1" },
-    { name = "mlflow", marker = "extra == 'training'", specifier = "==3.16.1" },
     { name = "mlflow-skinny", marker = "extra == 'registry'", specifier = "==3.16.1" },
     { name = "numpy", marker = "extra == 'evaluation'", specifier = ">=1.26" },
     { name = "optuna", marker = "extra == 'tuning'", specifier = ">=4.5,<6" },
@@ -83,13 +81,9 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.11,<3" },
     { name = "pydantic-settings", specifier = ">=2.11,<3" },
     { name = "scikit-learn", marker = "extra == 'evaluation'", specifier = ">=1.4" },
-    { name = "torch", marker = "extra == 'hybrid'", specifier = "==2.14.1" },
-    { name = "torch", marker = "extra == 'training'", specifier = "==2.14.1" },
-    { name = "transformers", marker = "extra == 'hybrid'", specifier = "==4.57.6" },
-    { name = "transformers", marker = "extra == 'training'", specifier = "==4.57.6" },
     { name = "uvicorn", marker = "extra == 'http'", specifier = ">=0.37,<1" },
 ]
-provides-extras = ["client", "http", "registry", "data", "b0", "tuning", "hybrid", "training", "evaluation"]
+provides-extras = ["client", "http", "registry", "data", "b0", "tuning", "evaluation"]
 
 [package.metadata.requires-dev]
 dev = [

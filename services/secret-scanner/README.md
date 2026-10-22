@@ -33,13 +33,12 @@
 так: `uv run --project services/secret-scanner secret-scanner <команда>`.
 Пайплайн работает на Linux и macOS. На Windows запускайте его в Linux-контейнере.
 
-Модели: B0 — CatBoost на признаках кандидата; E0 и E1 — B0 плюс контекст кода
-через CodeBERT или CodeT5+. Скрипты лежат в `services/secret-scanner/scripts/`.
+Модель B0 — CatBoost на признаках кандидата. Скрипты лежат в `services/secret-scanner/scripts/`.
 
 1. Создайте ключи MLflow: `python infra/mlflow/init_env.py`.
 2. Запустите MLflow: `task mlflow:up`. Интерфейс: `http://127.0.0.1:5001`.
 3. Установите окружение сервиса:
-   `uv sync --project services/secret-scanner --frozen --extra http --extra registry --extra b0 --extra data --extra evaluation --extra training --extra hybrid`.
+   `uv sync --project services/secret-scanner --frozen --extra http --extra registry --extra b0 --extra data --extra evaluation`.
 4. Скачайте CredData ревизии `218aa1708441b2edbd006b98f143c267a16850f0` в `.local/creddata`
    и загрузите репозитории: `fetch_creddata.py .local/creddata`.
 5. Подготовьте снимок датасета:
@@ -49,18 +48,14 @@
 7. Обучите B0: `secret-scanner train --snapshot-uri <uri> --digest <digest> --output .local/experiments/B0`.
    Гиперпараметры: `--depth`, `--iterations`, `--learning-rate`, `--class-weights`.
    Для подбора через Optuna используйте `tune-b0`, как показано ниже.
-8. Подготовьте гибриды: `acquire_encoders.py --output .local/experiments/encoders`, затем
-   `prepare_embeddings.py --root .local/experiments`. Эмбеддинги сохраняются в MLflow.
-9. Обучите гибриды: `secret-scanner train-hybrid --variant E0`, затем `--variant E1`.
-10. Оцените модели на validation: `secret-scanner benchmark --bundle .local/experiments/<B0|E0|E1>/bundle`.
-11. Зафиксируйте выбор: `secret-scanner freeze`. После этого оцените модели на test:
-    `secret-scanner benchmark --bundle <бандл> --split test`, затем `secret-scanner comparison`.
-12. Зарегистрируйте модели:
+8. Оцените модель на validation: `secret-scanner benchmark --bundle .local/experiments/B0/bundle`.
+9. Зафиксируйте конфигурацию: `secret-scanner freeze`. После этого оцените модель на test:
+   `secret-scanner benchmark --bundle .local/experiments/B0/bundle --split test`, затем `secret-scanner comparison`.
+10. Зарегистрируйте модель:
     `secret-scanner register --bundle <бандл> --validation-run <run_id оценки на validation>`.
-13. Назначьте alias `champion`: `secret-scanner promote --version <версия>`.
-14. Запустите сервис: `task scanner:up:custom`. Перед запуском задайте
-    `SECRET_SCANNER_FINGERPRINT_KEY`. Для гибридного `champion` соберите образ с
-    `SECRET_SCANNER_BUILD_EXTRAS="--extra registry --extra b0 --extra hybrid"`.
+11. Назначьте alias `champion`: `secret-scanner promote --version <версия>`.
+12. Запустите сервис: `task scanner:up:custom`. Перед запуском задайте
+    `SECRET_SCANNER_FINGERPRINT_KEY`.
 
 Сервис загружает модель с alias `champion` один раз при старте. Чтобы
 переключить версию, назначьте `champion` другой версии и перезапустите сервис.
@@ -69,7 +64,7 @@
 
 ### B0: подбор гиперпараметров через Optuna
 
-Для B0 достаточно extras `b0`, `tuning`, `data`, `evaluation`; Torch и энкодеры не нужны:
+Для подбора нужны extras `b0`, `tuning`, `data`, `evaluation`:
 
 ```bash
 uv sync --project services/secret-scanner --frozen --extra b0 --extra tuning --extra data --extra evaluation
@@ -129,8 +124,7 @@ Training run B0 и родительский Optuna run сохраняют `rules
 
 Версии экстрактора и правил — `2.3`, признаков — `2.2`; схема содержит
 30 признаков. Старые бандлы с `2.1` несовместимы с новым runtime — обучите и
-зарегистрируйте новую модель перед её назначением `champion`. Для E0/E1 также
-нужно заново подготовить эмбеддинги и обучить модели. Alias автоматически не меняется.
+зарегистрируйте новую модель перед её назначением `champion`. Alias автоматически не меняется.
 
 ## Что смотреть в MLflow
 
@@ -144,10 +138,40 @@ Training run B0 и родительский Optuna run сохраняют `rules
 
 Теги версии описывают, из чего получена модель:
 `code_commit` — код, `dataset_version` и `snapshot_sha256` — данные,
-`training_run_id` — параметры, `dependency_lock_sha256` — окружение,
-`embeddings_uri` — эмбеддинги гибрида.
+`training_run_id` — параметры, `dependency_lock_sha256` — окружение.
 
 Native-сканер проверяет `scanner_smoke.py --containers`.
+
+## Эксперименты
+
+Данные: снапшот CredData v1 (sha256 `9de6275e…`) с разбиением по репозиториям,
+число аннотаций в train/validation/test — 26 358 / 4 403 / 23 451. Метрики
+end-to-end посчитаны на целых файлах, порог кандидата выбран по F2 на validation.
+
+| Run | Модель | val F2 | val recall | val precision | test F2 | test recall | test precision | Время на файл (val / test) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `train-B0` | B0, базовый: depth 6, 250 деревьев, lr 0.06 | 0.730 | 0.733 | 0.719 | — | — | — | 77 мс / — |
+| `train-B0-d6-i250-lr0.06-balanced` | B0 с весами классов Balanced | 0.736 | 0.751 | 0.684 | — | — | — | 98 мс / — |
+| `train-B0-d8-i600-lr0.05` | B0, глубокий | 0.739 | 0.761 | 0.661 | — | — | — | 93 мс / — |
+| `train-B0-d4-i400-lr0.06` | B0, неглубокий; выбран, был champion v2 | 0.753 | 0.777 | 0.668 | 0.688 | 0.747 | 0.522 | 68 мс / 91 мс |
+| `E0` | CodeBERT + MLP + CatBoost + мета-CatBoost | 0.754 | 0.777 | 0.671 | 0.724 | 0.777 | 0.569 | 20.3 с / 21.6 с |
+| `E1` | CodeT5+ + MLP + CatBoost + мета-CatBoost | 0.675 | 0.644 | 0.839 | 0.638 | 0.620 | 0.725 | 22.3 с / 25.0 с |
+
+Выбор зафиксировали на validation до запуска test по правилу «при разнице F2
+не больше 0.01 берём модель с меньшим временем работы»: E0 (0.754) и неглубокий
+B0 (0.753) попали в этот интервал, поэтому выбран B0. На test E0 лучше на 0.036 F2,
+но решение после просмотра test не пересматривают: иначе test повлиял бы на выбор.
+Гибриды обрабатывают файл примерно в 300 раз медленнее, им нужны ресурсы уровня GPU
+и часы на пересчёт эмбеддингов, поэтому их код удалён из рабочей ветки. Позже
+изменились экстрактор и признаки (`rules-2.3`, `features-2.2`), так что гибридный
+код из новых коммитов не воспроизвёл бы эти числа. Код обучения E0/E1 сохранён в теге
+`exp/hybrids-e0-e1` (коммит `598d4e9`): выполните `git checkout exp/hybrids-e0-e1`,
+общие шаги возьмите из README этой ревизии (окружение — с `--extra hybrid`), затем
+запустите `acquire_encoders.py --output .local/experiments/encoders`,
+`prepare_embeddings.py --root .local/experiments`, `secret-scanner train-hybrid --variant E0`
+(и `--variant E1`) и `secret-scanner benchmark --bundle .local/experiments/E0/bundle`.
+Run'ы оценки не записали коммит кода; training run'ы E0, E1 и трёх вариантов B0
+ссылаются на `598d4e9`, базовый `train-B0` — на `ff16865`.
 
 ## Проверки
 

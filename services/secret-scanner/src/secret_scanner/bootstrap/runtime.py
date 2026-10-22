@@ -9,13 +9,13 @@ from pydantic import SecretStr
 
 from secret_scanner.application.ports.scanning import ScannerBackend
 from secret_scanner.application.use_cases.scan import ScanService
-from secret_scanner.bootstrap.settings import Settings, external_backend, resolve_device
+from secret_scanner.bootstrap.settings import Settings, external_backend
 from secret_scanner.domain.models import BackendIdentity, ScanRequest, SourceFile
 
 if TYPE_CHECKING:
     from secret_scanner.application.ports.registry import DownloadedBundle
     from secret_scanner.domain.bundle import BundleManifest
-    from secret_scanner.infrastructure.ml.bundles import Scorer
+    from secret_scanner.infrastructure.ml.b0 import B0Scorer
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -39,7 +39,7 @@ def load_runtime(settings: Settings) -> Runtime:
         return Runtime(external, identity, close=external.close)
 
     from secret_scanner.infrastructure.ml.b0 import build_backend
-    from secret_scanner.infrastructure.ml.bundles import HybridScorer, load
+    from secret_scanner.infrastructure.ml.bundles import load
     from secret_scanner.infrastructure.registry.mlflow import (
         MlflowModelLoader,
         MlflowModelRegistry,
@@ -55,23 +55,18 @@ def load_runtime(settings: Settings) -> Runtime:
     key = settings.fingerprint_key
     directory = TemporaryDirectory(prefix="secret-scanner-model-")
 
-    def champion() -> tuple[DownloadedBundle, Scorer, BundleManifest]:
+    def champion() -> tuple[DownloadedBundle, B0Scorer, BundleManifest]:
         pinned = MlflowModelRegistry(settings.mlflow_tracking_uri).resolve(
             settings.model_name, alias="champion"
         )
         downloaded = MlflowModelLoader(settings.mlflow_tracking_uri).download(
             pinned, Path(directory.name)
         )
-        device = (
-            "cpu"
-            if downloaded.manifest.variant == "B0"
-            else resolve_device(settings.device, in_container=settings.in_container)
-        )
-        scorer, manifest = load(downloaded.directory, device=device)
+        scorer, manifest = load(downloaded.directory)
         return downloaded, scorer, manifest
 
     def warm_up(
-        downloaded: DownloadedBundle, scorer: Scorer, manifest: BundleManifest
+        downloaded: DownloadedBundle, scorer: B0Scorer, manifest: BundleManifest
     ) -> tuple[ScannerBackend, BackendIdentity]:
         identity = BackendIdentity(
             name="custom",
@@ -108,21 +103,11 @@ def load_runtime(settings: Settings) -> Runtime:
     except Exception:  # noqa: BLE001
         directory.cleanup()
         raise RuntimeError("custom_backend_champion_unavailable_or_incompatible") from None
-    if isinstance(scorer, HybridScorer):
-        scorer.encoder.batch_size = settings.max_batch_size
     try:
         backend, identity = warm_up(downloaded, scorer, manifest)
     except Exception:  # noqa: BLE001
-        if isinstance(scorer, HybridScorer):
-            scorer.encoder.close()
         directory.cleanup()
         raise RuntimeError("custom_backend_champion_unavailable_or_incompatible") from None
-
-    def close() -> None:
-        if isinstance(scorer, HybridScorer):
-            scorer.encoder.close()
-        directory.cleanup()
-
     logger.info(
         "model_loaded name=%s version=%s variant=%s run_id=%s",
         downloaded.identity.name,
@@ -130,4 +115,4 @@ def load_runtime(settings: Settings) -> Runtime:
         manifest.variant,
         downloaded.identity.run_id,
     )
-    return Runtime(backend, identity, manifest.variant, close)
+    return Runtime(backend, identity, manifest.variant, directory.cleanup)

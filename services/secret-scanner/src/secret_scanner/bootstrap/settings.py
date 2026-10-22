@@ -1,5 +1,3 @@
-import importlib
-import platform
 from typing import TYPE_CHECKING, Literal
 
 from pydantic import Field, SecretStr, ValidationError, model_validator
@@ -19,14 +17,11 @@ class Settings(BaseSettings):
         env_file=None,
     )
     backend: Literal["custom", "betterleaks"] = "custom"
-    device: Literal["auto", "cpu", "mps", "cuda"] = "auto"
-    in_container: bool = False
     fingerprint_key: SecretStr | None = Field(default=None, repr=False)
     fingerprint_key_id: str = Field(default="local-v1", pattern=r"^[A-Za-z0-9_.-]+$")
     mlflow_tracking_uri: str = Field(default="http://127.0.0.1:5001", repr=False)
     scanner_service_url: str | None = None
     scanner_service_timeout: float = Field(default=100, gt=0, le=180)
-    max_batch_size: int = Field(default=8, ge=1, le=64)
 
     model_name: str = "agenticsec-secret-detector"
     request_timeout: float = Field(default=120, gt=0, le=600)
@@ -43,13 +38,10 @@ class Settings(BaseSettings):
             ("scanner_service_url", "scanner_service_timeout")
             if values.get("backend", "custom") == "custom"
             else (
-                "device",
-                "in_container",
                 "fingerprint_key",
                 "fingerprint_key_id",
                 "mlflow_tracking_uri",
                 "model_name",
-                "max_batch_size",
                 "max_candidates_per_file",
                 "max_candidates",
             )
@@ -75,31 +67,6 @@ def load_settings() -> Settings:
         return Settings()
     except ValidationError:
         raise ValueError("invalid_scanner_settings") from None
-
-
-def resolve_device(
-    requested: Literal["auto", "cpu", "mps", "cuda"], *, in_container: bool = False
-) -> str:
-    if requested == "cpu":
-        return "cpu"
-    try:
-        torch = importlib.import_module("torch")
-    except ImportError:
-        if requested == "auto":
-            return "cpu"
-        raise ValueError("requested_device_unavailable") from None
-    cuda = bool(torch.cuda.is_available())
-    mps = (
-        not in_container
-        and platform.system() == "Darwin"
-        and bool(torch.backends.mps.is_built())
-        and bool(torch.backends.mps.is_available())
-    )
-    if requested == "auto":
-        return "cuda" if cuda else "mps" if mps else "cpu"
-    if (requested == "cuda" and cuda) or (requested == "mps" and mps):
-        return requested
-    raise ValueError("requested_device_unavailable")
 
 
 def external_backend(settings: Settings) -> HttpScannerBackend:
