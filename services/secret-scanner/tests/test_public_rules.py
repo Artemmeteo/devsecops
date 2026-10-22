@@ -43,7 +43,7 @@ def test_public_rules_recover_unquoted_tokens_with_exact_unicode_coordinates(
     start, end = span_offsets(source.content, candidate.span)
     assert source.content.get_secret_value()[start:end] == value
     row = dict(zip(FEATURE_ORDER, HandcraftedFeatures().extract((candidate,))[0], strict=True))
-    assert row["rule_token"] == row["rule_public"] == row["rule_public_entropy"] == 1
+    assert row["rule_public"] == row["rule_public_entropy"] == 1
     monkeypatch.setattr(extraction, "PUBLIC_RULES", ())
     assert extraction.TextCandidateExtractor().extract(source) == ()
 

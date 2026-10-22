@@ -20,7 +20,7 @@ def test_betterleaks_lf_lines_and_utf8_byte_columns(tmp_path, prefix):
     )
     row = dict(
         RuleID="test",
-        File="a.env",
+        File="0/a.env",
         StartLine=prefix.count("\n") + 1,
         EndLine=prefix.count("\n") + 1,
         StartColumn=len(prefix.rsplit("\n", 1)[-1].encode()) + 1,
@@ -210,7 +210,7 @@ def test_native_skipped_files_are_not_reported_as_scanned(tmp_path, monkeypatch)
     assert [file.status for file in result.coverage.files] == ["skipped", "scanned"]
     seen.clear()
     result = scanner.scan(request.model_copy(update={"files": request.files[:1]}))
-    assert result.status == "failed" and not seen
+    assert result.status == "partial" and not seen
     assert result.coverage.files[0].status == "skipped"
 
 

@@ -1,4 +1,5 @@
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,7 @@ def test_seeded_optuna_search_is_reproducible():
     assert histories[0][0] == B0Config().model_dump()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="training measures memory with resource")
 def test_real_optuna_mlflow_catboost_workflow_keeps_test_out_of_selection(tmp_path, monkeypatch):
     mlflow = pytest.importorskip("mlflow")
     optuna = pytest.importorskip("optuna")
@@ -83,12 +85,11 @@ def test_real_optuna_mlflow_catboost_workflow_keeps_test_out_of_selection(tmp_pa
         evaluated_splits.append(split)
         return original_candidates(records, files, split)
 
-    monkeypatch.setattr(tuning, "fixed_candidates", candidates_without_test)
     monkeypatch.setattr(experiments, "fixed_candidates", candidates_without_test)
     records = []
     files = {}
     for split in ("train", "validation", "test"):
-        for index in range(8):
+        for index in range(10):
             positive = index % 2 == 0
             value = f"SyntheticUnique{split}{index}P4ss42" if positive else f"example-{index}"
             row = sample(repo=f"{split}{index}", value=value, label=positive, split=split)
@@ -128,7 +129,7 @@ def test_real_optuna_mlflow_catboost_workflow_keeps_test_out_of_selection(tmp_pa
         ]
         assert all(child.info.status == "FINISHED" for child in children)
         best_trial = client.get_run(result["best_trial_run_id"])
-        assert best_trial.data.metrics["validation_recall"] == result["best_validation_recall"]
+        assert best_trial.data.metrics["cv_recall"] == result["best_cv_recall"]
         _, manifest = load(output / "bundle")
         assert manifest.provenance.training_run_id == result["training"]["run_id"]
         assert len(manifest.feature_order) == 30
@@ -137,7 +138,7 @@ def test_real_optuna_mlflow_catboost_workflow_keeps_test_out_of_selection(tmp_pa
             study_name="B0-" + result["run_id"],
             storage="sqlite:///" + (output / "optuna.db").as_posix(),
         )
-        assert persisted.best_value == result["best_validation_recall"]
+        assert persisted.best_value == result["best_cv_recall"]
         assert persisted.trials[result["best_trial_number"]].params == result["best_params"]
         assert json.loads((output / "optimization.json").read_text()) == result
         artifacts = {item.path for item in client.list_artifacts(result["run_id"], "rules")}

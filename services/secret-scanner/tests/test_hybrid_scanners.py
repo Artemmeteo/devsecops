@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -57,7 +58,14 @@ def test_binary_manifest_order_and_native_contract(manifest_data):
         Finding.model_validate({**finding.model_dump(), "score": 1.0})
 
 
+UNIX_ONLY = pytest.mark.skipif(
+    sys.platform == "win32", reason="native scanner runs in a Linux container"
+)
+
+
 def process(tmp_path, timeout=5):
+    rules = tmp_path / "rules.toml"
+    rules.write_text("fixture rules")
     catalog = tmp_path / "catalog.json"
     catalog.write_text(
         json.dumps(
@@ -71,7 +79,7 @@ def process(tmp_path, timeout=5):
                     "extensions": [],
                     "min_bytes": 0,
                     "source": "fixture",
-                    "source_sha256": "a" * 64,
+                    "source_sha256": hashlib.sha256(rules.read_bytes()).hexdigest(),
                 },
             }
         )
@@ -82,7 +90,7 @@ def process(tmp_path, timeout=5):
             version="1.9.0",
             executable=Path(sys.executable),
             rules_catalog=catalog,
-            rules_file=catalog,
+            rules_file=rules,
             timeout_seconds=timeout,
         ),
         SecretStr("s" * 32),
@@ -96,6 +104,7 @@ def request():
     )
 
 
+@UNIX_ONLY
 @pytest.mark.parametrize("exit_code,status", [(0, "completed"), (10, "completed"), (11, "failed")])
 def test_native_exit_codes_and_raw_output_never_leaks(
     tmp_path, monkeypatch, caplog, exit_code, status
@@ -114,6 +123,7 @@ def test_native_exit_codes_and_raw_output_never_leaks(
     assert "SENSITIVE_SENTINEL" not in result.model_dump_json() + caplog.text
 
 
+@UNIX_ONLY
 def test_timeout_kills_process_and_returns_failure(tmp_path, monkeypatch):
     scanner = process(tmp_path, timeout=0.1)
     script = tmp_path / "sleep.py"
@@ -127,7 +137,8 @@ def test_timeout_kills_process_and_returns_failure(tmp_path, monkeypatch):
 
 def test_native_schema_preserves_category_and_omits_raw(tmp_path):
     req = request()
-    path = tmp_path / "x.env"
+    path = tmp_path / "0" / "x.env"
+    path.parent.mkdir()
     path.write_text(req.files[0].content.get_secret_value())
     value = candidate().raw_value.get_secret_value()
     payload = json.dumps(
@@ -390,8 +401,7 @@ def test_promotion_smokes_explicit_version_and_records_previous(monkeypatch):
     )
     monkeypatch.setattr(mlflow, "MlflowClient", lambda **k: client)
     monkeypatch.setattr(promotion, "load_version", load_version)
-    monkeypatch.setattr(mlflow, "set_tracking_uri", lambda *a: None)
-    monkeypatch.setattr(mlflow, "set_experiment", lambda *a: None)
+    monkeypatch.setattr(promotion, "start_tracking", lambda tracking: None)
     monkeypatch.setattr(mlflow, "set_tags", lambda *a: None)
     monkeypatch.setattr(mlflow, "log_dict", lambda audit, path: events.append(("audit", audit)))
     monkeypatch.setattr(
@@ -445,6 +455,7 @@ def test_reduced_test_scope_is_reproducible_and_keeps_original_split(tmp_path):
         ensure_test_subset(tmp_path / "a.json", rows, files, "c" * 64, "b" * 64, 0.05)
 
 
+@UNIX_ONLY
 def test_native_temp_home_stays_short_for_macos_unix_sockets(tmp_path, monkeypatch):
     scanner = process(tmp_path)
     metadata = tmp_path / "length.txt"
@@ -466,12 +477,13 @@ def test_betterleaks_rejects_ambiguous_secret_span(tmp_path):
     req = ScanRequest(
         request_id="ambiguous", files=(SourceFile(path="x.env", content=SecretStr("token=token")),)
     )
-    (tmp_path / "x.env").write_text("token=token")
+    (tmp_path / "0").mkdir()
+    (tmp_path / "0" / "x.env").write_text("token=token")
     payload = json.dumps(
         [
             {
                 "RuleID": "fixture",
-                "File": str(tmp_path / "x.env"),
+                "File": str(tmp_path / "0" / "x.env"),
                 "StartLine": 1,
                 "EndLine": 1,
                 "StartColumn": 1,

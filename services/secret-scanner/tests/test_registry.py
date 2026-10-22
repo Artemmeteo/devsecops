@@ -1,3 +1,4 @@
+import hashlib
 import importlib
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,7 @@ def registry_client(monkeypatch, tmp_path, manifest):
         run_id=manifest.provenance.training_run_id,
         model_id=None,
         source=f"models:/{MODEL_ID}",
+        tags={"manifest_sha256": hashlib.sha256(manifest.model_dump_json().encode()).hexdigest()},
     )
     logged = SimpleNamespace(
         source_run_id=manifest.provenance.training_run_id,
