@@ -1,0 +1,4 @@
+.local/
+catboost_info/
+examples
+.venv

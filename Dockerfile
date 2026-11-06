@@ -14,14 +14,16 @@ WORKDIR /app
 
 COPY --from=uv /uv /uvx /bin/
 COPY pyproject.toml uv.lock README.md ./
+COPY services/secret-scanner/pyproject.toml services/secret-scanner/README.md ./services/secret-scanner/
+COPY services/secret-scanner/src ./services/secret-scanner/src
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --no-install-project
+    uv sync --frozen --no-dev --extra secret-scan --no-install-project
 
 COPY src/ ./src/
 
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev \
+    uv sync --frozen --no-dev --extra secret-scan \
     && groupadd --system --gid 10001 agenticsec \
     && useradd --system --uid 10001 --gid agenticsec --home-dir /app agenticsec
 

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Secret Scanner</title>
+<style>
+  :root { --bg: #f7f7f5; --fg: #1d1d1b; --muted: #6b6b66; --line: #d9d9d4; --accent: #2f5d8a; --warn: #9a3b2e; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #18181a; --fg: #ececea; --muted: #a0a09a; --line: #333336; --accent: #8fb7e0; --warn: #e08f7f; } }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  p { color: var(--muted); margin: 0 0 16px; }
+  label { display: block; margin: 12px 0 4px; font-weight: 600; }
+  input, textarea { width: 100%; box-sizing: border-box; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); font: 14px/1.4 ui-monospace, monospace; }
+  textarea { min-height: 180px; }
+  button { margin-top: 12px; padding: 8px 16px; border: 0; border-radius: 6px; background: var(--accent); color: var(--bg); font-weight: 600; cursor: pointer; }
+  #status { margin-top: 16px; }
+  .warn { color: var(--warn); }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Secret Scanner</h1>
+  <p>Submit a file; the task goes through the queue and the worker scans it with the champion model.</p>
+  <form id="form">
+    <label for="path">File path</label>
+    <input id="path" value="app/settings.py" required>
+    <label for="content">Content</label>
+    <textarea id="content" required>DB_PASSWORD = "Xk9mQ2vL7pR4wZt8"</textarea>
+    <button type="submit">Scan</button>
+  </form>
+  <div id="status" aria-live="polite"></div>
+  <table id="findings" hidden>
+    <thead><tr><th>Line</th><th>Decision</th><th>Score</th><th>Source</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</main>
+<script>
+const statusBox = document.getElementById("status");
+const table = document.getElementById("findings");
+const show = (text, warn = false) => { statusBox.textContent = text; statusBox.className = warn ? "warn" : ""; };
+
+async function poll(taskId) {
+  const response = await fetch(`/api/v1/tasks/${taskId}`);
+  const task = await response.json();
+  if (task.status === "queued") { show(`Task ${taskId}: queued`); setTimeout(() => poll(taskId), 1000); return; }
+  const findings = task.result?.findings ?? [];
+  show(`Task ${taskId}: ${task.status}, findings: ${findings.length}`);
+  const body = table.querySelector("tbody");
+  body.replaceChildren(...findings.map((finding) => {
+    const row = document.createElement("tr");
+    for (const value of [finding.span.start.line, finding.decision ?? "", finding.score?.toFixed(3) ?? "", finding.decision_source]) {
+      const cell = document.createElement("td"); cell.textContent = value; row.append(cell);
+    }
+    return row;
+  }));
+  table.hidden = findings.length === 0;
+}
+
+document.getElementById("form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  table.hidden = true;
+  const payload = { request_id: `ui-${Date.now()}`, files: [{ path: document.getElementById("path").value, content: document.getElementById("content").value }] };
+  const response = await fetch("/api/v1/tasks", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
+  if (response.status === 503) { show(`Overloaded, retry in ${response.headers.get("Retry-After")} s`, true); return; }
+  if (!response.ok) { show(`Rejected: HTTP ${response.status}`, true); return; }
+  const task = await response.json();
+  show(`Task ${task.task_id}: queued`);
+  poll(task.task_id);
+});
+</script>
+</body>
+</html>

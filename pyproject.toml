@@ -15,6 +15,12 @@ dependencies = [
     "uvicorn[standard]>=0.37.0,<1.0.0",
 ]
 
+[project.optional-dependencies]
+secret-scan = ["agenticsec-secret-scanner[client]==0.4.0"]
+
+[tool.uv.sources]
+agenticsec-secret-scanner = { path = "services/secret-scanner", editable = true }
+
 [dependency-groups]
 dev = [
     "asgi-lifespan>=2.1.0,<3.0.0",
@@ -25,6 +31,9 @@ dev = [
     "pytest-cov>=7.0.0,<8.0.0",
     "ruff>=0.15.0,<0.16.0",
 ]
+
+[tool.hatch.build]
+exclude = ["/services/secret-scanner/.local", "/services/secret-scanner/.venv"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agenticsec"]

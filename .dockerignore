@@ -15,3 +15,7 @@ htmlcov
 tests
 *.md
 !README.md
+
+services/secret-scanner/.local/
+services/secret-scanner/.venv/
+services/secret-scanner/.env

@@ -6,6 +6,7 @@ build/
 dist/
 
 .venv/
+.local/
 
 .env
 .env.*
@@ -24,3 +25,5 @@ htmlcov/
 
 *.log
 logs/
+
+infra/mlflow/.smoke-state.json

@@ -13,6 +13,11 @@ dependencies = [
     { name = "uvicorn", extra = ["standard"] },
 ]
 
+[package.optional-dependencies]
+secret-scan = [
+    { name = "agenticsec-secret-scanner", extra = ["client"] },
+]
+
 [package.dev-dependencies]
 dev = [
     { name = "asgi-lifespan" },
@@ -26,11 +31,13 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "agenticsec-secret-scanner", extras = ["client"], marker = "extra == 'secret-scan'", editable = "services/secret-scanner" },
     { name = "asyncpg", specifier = ">=0.30.0,<1.0.0" },
     { name = "fastapi", specifier = ">=0.119.0,<1.0.0" },
     { name = "pydantic-settings", specifier = ">=2.11.0,<3.0.0" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.37.0,<1.0.0" },
 ]
+provides-extras = ["secret-scan"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -41,6 +48,53 @@ dev = [
     { name = "pytest-asyncio", specifier = ">=1.2.0,<2.0.0" },
     { name = "pytest-cov", specifier = ">=7.0.0,<8.0.0" },
     { name = "ruff", specifier = ">=0.15.0,<0.16.0" },
+]
+
+[[package]]
+name = "agenticsec-secret-scanner"
+version = "0.4.0"
+source = { editable = "services/secret-scanner" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "pydantic-settings" },
+]
+
+[package.optional-dependencies]
+client = [
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "asyncpg", marker = "extra == 'tasks'", specifier = ">=0.30,<1" },
+    { name = "catboost", marker = "extra == 'b0'", specifier = "==1.2.10" },
+    { name = "cryptography", marker = "extra == 'b0'", specifier = ">=44" },
+    { name = "fastapi", marker = "extra == 'http'", specifier = ">=0.119,<1" },
+    { name = "faststream", extras = ["rabbit"], marker = "extra == 'tasks'", specifier = ">=0.6,<0.7" },
+    { name = "httpx", marker = "extra == 'client'", specifier = ">=0.28,<1" },
+    { name = "httpx", marker = "extra == 'http'", specifier = ">=0.28,<1" },
+    { name = "matplotlib", marker = "extra == 'evaluation'", specifier = ">=3.8" },
+    { name = "mlflow", marker = "extra == 'b0'", specifier = "==3.16.1" },
+    { name = "mlflow-skinny", marker = "extra == 'registry'", specifier = "==3.16.1" },
+    { name = "numpy", marker = "extra == 'evaluation'", specifier = ">=1.26" },
+    { name = "optuna", marker = "extra == 'tuning'", specifier = ">=4.5,<6" },
+    { name = "pandas", marker = "extra == 'evaluation'", specifier = ">=2.0" },
+    { name = "pybase62", marker = "extra == 'data'", specifier = "==1.0.0" },
+    { name = "pydantic", specifier = ">=2.11,<3" },
+    { name = "pydantic-settings", specifier = ">=2.11,<3" },
+    { name = "scikit-learn", marker = "extra == 'evaluation'", specifier = ">=1.4" },
+    { name = "uvicorn", marker = "extra == 'http'", specifier = ">=0.37,<1" },
+]
+provides-extras = ["client", "http", "registry", "data", "b0", "tuning", "evaluation", "tasks"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "httpx", specifier = ">=0.28,<1" },
+    { name = "pytest", specifier = ">=8.4,<10" },
+    { name = "pytest-asyncio", specifier = ">=1.2,<2" },
+    { name = "ruff", specifier = ">=0.15,<0.16" },
+    { name = "testcontainers", extras = ["rabbitmq"], specifier = ">=4.10,<5" },
+    { name = "ty", specifier = "==0.0.89" },
 ]
 
 [[package]]

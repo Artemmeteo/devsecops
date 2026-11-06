@@ -1,0 +1,14 @@
+services:
+  api:
+    build:
+      args:
+        BACKEND_EXTRAS: "--extra client"
+    environment:
+      SECRET_SCANNER_BACKEND: betterleaks
+      SECRET_SCANNER_SCANNER_SERVICE_URL: ${SECRET_SCANNER_DOCKER_SCANNER_SERVICE_URL:-http://betterleaks:8012}
+      SECRET_SCANNER_SCANNER_SERVICE_TIMEOUT: ${SECRET_SCANNER_SCANNER_SERVICE_TIMEOUT:-100}
+    networks: [scanner-access]
+networks:
+  scanner-access:
+    external: true
+    name: agenticsec-scanner-access

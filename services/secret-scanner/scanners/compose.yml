@@ -1,0 +1,21 @@
+name: agenticsec-native-scanners
+services:
+  betterleaks:
+    build:
+      context: ..
+      dockerfile: scanners/Dockerfile.betterleaks
+    ports: ["127.0.0.1:8012:8012"]
+    environment:
+      SECRET_SCANNER_FINGERPRINT_KEY: ${SECRET_SCANNER_FINGERPRINT_KEY:?export a separate HMAC key}
+    mem_limit: 768m
+    cpus: 2
+    pids_limit: 128
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=128m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [scanner-access]
+networks:
+  scanner-access:
+    external: true
+    name: agenticsec-scanner-access

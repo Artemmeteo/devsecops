@@ -1,0 +1,109 @@
+name: agenticsec-mlflow
+
+x-s3-env: &s3-env
+  MLFLOW_S3_ENDPOINT_URL: http://rustfs:9000
+  AWS_ACCESS_KEY_ID: ${RUSTFS_ACCESS_KEY:?Generate infra/mlflow/.env first}
+  AWS_SECRET_ACCESS_KEY: ${RUSTFS_SECRET_KEY:?Generate infra/mlflow/.env first}
+  AWS_DEFAULT_REGION: us-east-1
+  AWS_EC2_METADATA_DISABLED: "true"
+  MLFLOW_S3_IGNORE_TLS: "false"
+
+services:
+  postgres:
+    image: postgres:17.6-alpine@sha256:ef257d85f76e48da1c64832459b59fcaba1a4dac97bf5d7450c77753542eee94
+    environment:
+      POSTGRES_DB: mlflow
+      POSTGRES_USER: mlflow
+      POSTGRES_PASSWORD: ${MLFLOW_DB_PASSWORD:?Generate infra/mlflow/.env first}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mlflow -d mlflow"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 384m
+    restart: unless-stopped
+
+  rustfs:
+    image: rustfs/rustfs:1.0.0@sha256:8cc9801755448b71a786705ce76692c77e14936cccd87cf2fc31842e58f4d1ff
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:?Generate infra/mlflow/.env first}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:?Generate infra/mlflow/.env first}
+      RUSTFS_VOLUMES: /data
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_CONSOLE_CORS_ALLOWED_ORIGINS: http://127.0.0.1:9003,http://localhost:9003
+      RUSTFS_OBS_LOGGER_LEVEL: error
+      RUSTFS_OBS_LOG_DIRECTORY: /logs
+    ports:
+      - "127.0.0.1:${RUSTFS_S3_HOST_PORT:-9002}:9000"
+      - "127.0.0.1:${RUSTFS_CONSOLE_HOST_PORT:-9003}:9001"
+    volumes:
+      - rustfs-data:/data
+    tmpfs:
+      - /logs:uid=10001,gid=10001,mode=0750
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:9000/health"]
+      interval: 5s
+      timeout: 3s
+      retries: 30
+      start_period: 20s
+    mem_limit: 768m
+    restart: unless-stopped
+
+  bucket-init:
+    pull_policy: never
+    image: agenticsec-mlflow:3.16.1
+    command: ["python", "init_bucket.py"]
+    environment: *s3-env
+    depends_on:
+      rustfs:
+        condition: service_healthy
+    restart: "no"
+    mem_limit: 256m
+
+  mlflow:
+    build: .
+    networks: [default, service-access]
+    image: agenticsec-mlflow:3.16.1
+    environment:
+      <<: *s3-env
+      MLFLOW_HOST_PORT: ${MLFLOW_HOST_PORT:-5001}
+      MLFLOW_DB_PASSWORD: ${MLFLOW_DB_PASSWORD:?Generate infra/mlflow/.env first}
+    ports:
+      - "127.0.0.1:${MLFLOW_HOST_PORT:-5001}:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      bucket-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 30
+      start_period: 30s
+    mem_limit: 1536m
+    restart: unless-stopped
+
+  smoke-client:
+    image: agenticsec-mlflow:3.16.1
+    profiles: ["smoke"]
+    command: ["python", "smoke.py", "--tracking-uri", "http://mlflow:5000"]
+    environment:
+      AWS_EC2_METADATA_DISABLED: "true"
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    mem_limit: 384m
+
+volumes:
+  postgres-data:
+  rustfs-data:
+
+networks:
+  service-access:
+    external: true
+    name: agenticsec-service-access

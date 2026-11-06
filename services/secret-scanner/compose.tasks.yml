@@ -1,0 +1,92 @@
+name: agenticsec-tasks
+
+x-task-env: &task-env
+  SECRET_SCANNER_TASKS_RABBIT_URL: amqp://scanner:${SECRET_SCANNER_TASKS_RABBIT_PASSWORD:?export a RabbitMQ password}@rabbitmq:5672/
+  SECRET_SCANNER_TASKS_DATABASE_URL: postgresql://tasks:${SECRET_SCANNER_TASKS_DB_PASSWORD:?export a database password}@tasks-db:5432/tasks
+  SECRET_SCANNER_TASKS_QUEUE: ${SECRET_SCANNER_TASKS_QUEUE:-scan.tasks}
+  SECRET_SCANNER_TASKS_BOUNDED_QUEUE: ${SECRET_SCANNER_TASKS_BOUNDED_QUEUE:-true}
+  SECRET_SCANNER_TASKS_QUEUE_MAX_LENGTH: ${SECRET_SCANNER_TASKS_QUEUE_MAX_LENGTH:-100}
+  SECRET_SCANNER_TASKS_CONCURRENCY: ${SECRET_SCANNER_TASKS_CONCURRENCY:-2}
+  SECRET_SCANNER_TASKS_INFERENCE_DELAY: ${SECRET_SCANNER_TASKS_INFERENCE_DELAY:-0.2}
+
+x-task-image: &task-image
+  build:
+    context: .
+    args:
+      BACKEND_EXTRAS: "--extra registry --extra b0 --extra tasks"
+  read_only: true
+  tmpfs: ["/tmp:rw,nosuid,size=256m,mode=1777"]
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    environment:
+      RABBITMQ_DEFAULT_USER: scanner
+      RABBITMQ_DEFAULT_PASS: ${SECRET_SCANNER_TASKS_RABBIT_PASSWORD:?export a RabbitMQ password}
+    ports: ["127.0.0.1:5672:5672", "127.0.0.1:15672:15672"]
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes: [rabbitmq-data:/var/lib/rabbitmq]
+
+  tasks-db:
+    image: postgres:17.6-alpine
+    environment:
+      POSTGRES_USER: tasks
+      POSTGRES_PASSWORD: ${SECRET_SCANNER_TASKS_DB_PASSWORD:?export a database password}
+      POSTGRES_DB: tasks
+    ports: ["127.0.0.1:5434:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "tasks"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    volumes: [tasks-db-data:/var/lib/postgresql/data]
+
+  api:
+    <<: *task-image
+    command: ["uvicorn", "--factory", "secret_scanner.tasks.api:create_task_app", "--host", "0.0.0.0", "--port", "8002", "--no-access-log"]
+    environment:
+      <<: *task-env
+    ports: ["127.0.0.1:8002:8002"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+      tasks-db: {condition: service_healthy}
+
+  worker:
+    <<: *task-image
+    command: ["uvicorn", "--factory", "secret_scanner.tasks.worker:create_app", "--host", "0.0.0.0", "--port", "8003", "--no-access-log"]
+    environment:
+      <<: *task-env
+      SECRET_SCANNER_BACKEND: custom
+      SECRET_SCANNER_FINGERPRINT_KEY: ${SECRET_SCANNER_FINGERPRINT_KEY:?export an HMAC key of at least 32 random bytes}
+      SECRET_SCANNER_MLFLOW_TRACKING_URI: http://mlflow:5000
+      SECRET_SCANNER_MODEL_NAME: ${SECRET_SCANNER_MODEL_NAME:-agenticsec-secret-detector}
+    stop_grace_period: 90s
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8003/healthz', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+    networks: [default, service-access]
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+      tasks-db: {condition: service_healthy}
+
+volumes:
+  rabbitmq-data:
+  tasks-db-data:
+
+networks:
+  service-access:
+    external: true
+    name: agenticsec-service-access
