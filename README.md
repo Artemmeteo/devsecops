@@ -35,6 +35,22 @@ API: `http://127.0.0.1:8000`. Документация: `http://127.0.0.1:8000/d
 
 `AGENTICSEC_DATABASE_DSN` обязателен. Без него приложение не запускается.
 
+## История запусков проекта
+
+Перед первым использованием хранилища запусков и после обновления его схемы примените
+миграции к основной БД, указанной в `AGENTICSEC_DATABASE_DSN`.
+
+```bash
+uv run --frozen python -m agenticsec.project_runs.migrate
+```
+
+Для интеграционных тестов хранилища нужны `initdb` и `pg_ctl` в `PATH`. Тесты
+создают временный кластер PostgreSQL с отдельным Unix-сокетом и удаляют его после прогона.
+
+```bash
+PROJECT_RUNS_TEST_POSTGRES=1 uv run --frozen --extra secret-scan pytest tests/test_project_runs*.py --no-cov
+```
+
 ## API
 
 | Запрос | Ответ |
