@@ -45,6 +45,10 @@ services:
       AGENTICSEC_DATABASE_POOL_MAX_SIZE: ${AGENTICSEC_DATABASE_POOL_MAX_SIZE:-10}
       AGENTICSEC_DATABASE_COMMAND_TIMEOUT_SECONDS: ${AGENTICSEC_DATABASE_COMMAND_TIMEOUT_SECONDS:-5}
       AGENTICSEC_HEALTH_CHECK_TIMEOUT_SECONDS: ${AGENTICSEC_HEALTH_CHECK_TIMEOUT_SECONDS:-3}
+      AGENTICSEC_SNAPSHOT_ROOT: /var/lib/agenticsec/snapshots
+      AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS: ${AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS:-[]}
+    volumes:
+      - snapshot-data:/var/lib/agenticsec/snapshots
     ports:
       - "127.0.0.1:8000:8000"
     depends_on:
@@ -85,6 +89,7 @@ services:
 
 volumes:
   postgres-data:
+  snapshot-data:
 
 networks:
   backend:

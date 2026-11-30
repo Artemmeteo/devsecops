@@ -1,11 +1,17 @@
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from pathlib import Path
+from tempfile import TemporaryFile
 
 from fastapi import FastAPI
 
 from agenticsec import __version__
 from agenticsec.api.health import router as health_router
+from agenticsec.api.snapshots import SnapshotUploads
+from agenticsec.api.snapshots import router as snapshots_router
 from agenticsec.api.version import router as version_router
 from agenticsec.config import Settings
 from agenticsec.db import (
@@ -15,8 +21,22 @@ from agenticsec.db import (
 )
 from agenticsec.logging_config import setup_logging
 from agenticsec.middleware import RequestContextMiddleware
+from agenticsec.project_inputs.ingest import SnapshotIngestService
+from agenticsec.services.project_access import ProjectUploadAuthorizer
 
 log = logging.getLogger(__name__)
+
+
+def _prepare_snapshot_storage(root: Path) -> Path:
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
+    staging = root / ".tmp"
+    staging.mkdir(mode=0o700, exist_ok=True)
+    # Probe both the ingest directory and the default spool location used by Starlette.
+    for directory in (root, staging, None):
+        with TemporaryFile(dir=directory) as probe:
+            probe.write(b"1")
+            probe.flush()
+    return staging
 
 
 def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI:
@@ -31,7 +51,26 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
             settings.environment.value,
         )
         try:
-            yield
+            limits = settings.snapshot_upload_limits
+            with ThreadPoolExecutor(max_workers=limits.max_concurrent_uploads) as executor:
+                application.state.snapshot_uploads = None
+                if settings.snapshot_root is not None:
+                    try:
+                        staging = await asyncio.to_thread(
+                            _prepare_snapshot_storage, settings.snapshot_root
+                        )
+                    except OSError:
+                        log.warning("snapshot_ingest_unavailable")
+                    else:
+                        application.state.snapshot_uploads = SnapshotUploads(
+                            SnapshotIngestService(
+                                settings.snapshot_root, limits, staging_dir=staging
+                            ),
+                            limits,
+                            asyncio.Semaphore(limits.max_concurrent_uploads),
+                            executor,
+                        )
+                yield
         finally:
             await close_database_pool(pool)
             log.info("Application stopped")
@@ -47,9 +86,15 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
         lifespan=lifespan,
     )
     application.state.settings = settings
+    application.state.project_upload_authorizer = (
+        ProjectUploadAuthorizer(settings.snapshot_upload_grants)
+        if settings.snapshot_root is not None
+        else None
+    )
     application.add_middleware(RequestContextMiddleware)
     application.include_router(health_router)
     application.include_router(version_router)
+    application.include_router(snapshots_router)
     return application
 
 

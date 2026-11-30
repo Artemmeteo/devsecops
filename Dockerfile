@@ -25,9 +25,13 @@ COPY src/ ./src/
 RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --extra secret-scan \
     && groupadd --system --gid 10001 agenticsec \
-    && useradd --system --uid 10001 --gid agenticsec --home-dir /app agenticsec
+    && useradd --system --uid 10001 --gid agenticsec --home-dir /app agenticsec \
+    && install -d -m 0700 -o 10001 -g 10001 /var/lib/agenticsec/snapshots /var/lib/agenticsec/snapshots/.tmp
 
 USER 10001:10001
+
+ENV TMPDIR=/var/lib/agenticsec/snapshots/.tmp
+RUN test "$(id -u)" = 10001 && test -w "$TMPDIR" && test -x "$TMPDIR"
 
 EXPOSE 8000
 
