@@ -1,7 +1,11 @@
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
 from agenticsec.config import Environment, Settings
+from agenticsec.project_inputs.limits import SnapshotUploadLimits
+from agenticsec.project_inputs.models import MAX_BLOB_BYTES, MAX_FILES, MAX_SNAPSHOT_BYTES
 from tests.fakes import DATABASE_DSN
 
 
@@ -40,3 +44,89 @@ def test_settings_reject_inverted_pool_bounds() -> None:
     """Check consistency of the minimum and maximum pool size."""
     with pytest.raises(ValidationError, match="Minimum pool size"):
         Settings(database_dsn=DATABASE_DSN, database_pool_min_size=5, database_pool_max_size=4)
+
+
+def test_settings_default_to_no_snapshot_root() -> None:
+    settings = Settings(database_dsn=DATABASE_DSN)
+
+    assert settings.snapshot_root is None
+    assert settings.snapshot_upload_limits == SnapshotUploadLimits()
+
+
+def test_settings_read_snapshot_upload_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    snapshot_root = tmp_path / "snapshots"
+    monkeypatch.setenv("AGENTICSEC_SNAPSHOT_ROOT", str(snapshot_root))
+    monkeypatch.setenv("AGENTICSEC_SNAPSHOT_UPLOAD_LIMITS__MAX_BODY_BYTES", "12582912")
+    monkeypatch.setenv("AGENTICSEC_SNAPSHOT_UPLOAD_LIMITS__MAX_ARCHIVE_BYTES", "12582912")
+    monkeypatch.setenv("AGENTICSEC_SNAPSHOT_UPLOAD_LIMITS__BODY_TIMEOUT_SECONDS", "12.5")
+
+    settings = Settings(database_dsn=DATABASE_DSN)
+
+    assert settings.snapshot_root == snapshot_root
+    assert settings.snapshot_upload_limits == SnapshotUploadLimits(
+        max_body_bytes=12 * 1024**2, max_archive_bytes=12 * 1024**2, body_timeout_seconds=12.5
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"max_archive_bytes": 2, "max_body_bytes": 1}, "max_archive_bytes cannot exceed"),
+        (
+            {"max_archive_bytes": 1, "max_metadata_bytes": 2, "max_body_bytes": 1},
+            "max_metadata_bytes cannot exceed",
+        ),
+        (
+            {
+                "max_archive_bytes": 1,
+                "max_metadata_bytes": 1,
+                "max_sbom_bytes": 2,
+                "max_body_bytes": 1,
+            },
+            "max_sbom_bytes cannot exceed max_body_bytes",
+        ),
+        ({"max_snapshot_bytes": 2, "max_tar_bytes": 1}, "max_snapshot_bytes cannot exceed"),
+        ({"max_snapshot_bytes": 1, "max_file_bytes": 2}, "max_file_bytes cannot exceed"),
+        (
+            {"max_snapshot_bytes": 1, "max_file_bytes": 1, "max_sbom_bytes": 2},
+            "max_sbom_bytes cannot exceed max_snapshot_bytes",
+        ),
+        ({"max_files": 1, "max_sboms": 2}, "max_sboms cannot exceed"),
+    ],
+)
+def test_settings_reject_conflicting_snapshot_upload_limits(
+    monkeypatch: pytest.MonkeyPatch, overrides: dict[str, int], message: str
+) -> None:
+    for field, value in overrides.items():
+        monkeypatch.setenv(f"AGENTICSEC_SNAPSHOT_UPLOAD_LIMITS__{field.upper()}", str(value))
+
+    with pytest.raises(ValidationError, match=message):
+        Settings(database_dsn=DATABASE_DSN)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "error_type"),
+    [
+        ("max_files", MAX_FILES + 1, "less_than_equal"),
+        ("max_sboms", MAX_FILES + 1, "less_than_equal"),
+        ("max_file_bytes", MAX_BLOB_BYTES + 1, "less_than_equal"),
+        ("max_sbom_bytes", MAX_BLOB_BYTES + 1, "less_than_equal"),
+        ("max_snapshot_bytes", MAX_SNAPSHOT_BYTES + 1, "less_than_equal"),
+        ("max_concurrent_uploads", 0, "greater_than"),
+        ("body_timeout_seconds", 0, "greater_than"),
+        ("body_timeout_seconds", "inf", "finite_number"),
+    ],
+)
+def test_settings_reject_out_of_range_snapshot_upload_limits(
+    monkeypatch: pytest.MonkeyPatch, field: str, value: int | str, error_type: str
+) -> None:
+    monkeypatch.setenv(f"AGENTICSEC_SNAPSHOT_UPLOAD_LIMITS__{field.upper()}", str(value))
+
+    with pytest.raises(ValidationError) as exc_info:
+        Settings(database_dsn=DATABASE_DSN)
+
+    [error] = exc_info.value.errors()
+    assert error["loc"] == ("snapshot_upload_limits", field)
+    assert error["type"] == error_type
