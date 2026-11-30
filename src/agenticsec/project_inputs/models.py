@@ -5,13 +5,24 @@ from hashlib import sha256
 from ipaddress import IPv6Address
 from typing import Annotated, Literal, Self
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    field_validator,
+    model_validator,
+)
 
 MAX_FILES = 10_000
 MAX_BLOB_BYTES = 64 * 1024**2
 MAX_SNAPSHOT_BYTES = 512 * 1024**2
 type SbomMediaType = Literal["application/spdx+json", "application/vnd.cyclonedx+json"]
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+type GitRevision = Annotated[str, Field(pattern=r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")]
+_GIT_REVISION = TypeAdapter(GitRevision)
+_PlatformIdentifier = Annotated[str, Field(max_length=32, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")]
 
 
 def relative_path(path: str) -> str:
@@ -75,13 +86,59 @@ class OciImageRef(ManifestModel):
     ]
 
 
+class OciPlatform(ManifestModel):
+    os: _PlatformIdentifier
+    architecture: _PlatformIdentifier
+    variant: _PlatformIdentifier | None = None
+
+
+class RevisionSubject(ManifestModel):
+    kind: Literal["revision"] = "revision"
+    revision: GitRevision
+
+
+class OciImageSubject(ManifestModel):
+    kind: Literal["oci_image"] = "oci_image"
+    image: OciImageRef
+
+
+SbomSubject = Annotated[RevisionSubject | OciImageSubject, Field(discriminator="kind")]
+
+
+class SbomBinding(ManifestModel):
+    media_type: SbomMediaType
+    blob_sha256: Digest
+    subject: SbomSubject
+
+    def sort_key(self) -> tuple[str, str, str, str]:
+        subject = self.subject
+        reference = (
+            subject.revision if isinstance(subject, RevisionSubject) else subject.image.reference
+        )
+        return self.media_type, self.blob_sha256, subject.kind, reference
+
+
+class SnapshotOrigin(ManifestModel):
+    repository_id: str = Field(min_length=1)
+    image_platform: OciPlatform | None = None
+    sbom_bindings: tuple[SbomBinding, ...] = ()
+
+    @field_validator("sbom_bindings")
+    @classmethod
+    def ordered_bindings(cls, bindings: tuple[SbomBinding, ...]) -> tuple[SbomBinding, ...]:
+        if len(set(bindings)) != len(bindings):
+            raise ValueError("duplicate_sbom_binding")
+        return tuple(sorted(bindings, key=SbomBinding.sort_key))
+
+
 class Manifest(ManifestModel):
-    version: Literal[1] = 1
+    version: Literal[1, 2] = 1
     project_id: str = Field(min_length=1)
     revision: str | None = None
     files: tuple[SourceFileRef, ...]
     sboms: tuple[SbomRef, ...] = ()
     image: OciImageRef | None = None
+    origin: SnapshotOrigin | None = None
 
     @field_validator("files")
     @classmethod
@@ -105,9 +162,34 @@ class Manifest(ManifestModel):
             raise ValueError("snapshot_too_large")
         return self
 
+    @model_validator(mode="after")
+    def check_origin(self) -> Self:
+        if self.version == 1:
+            if self.origin is not None:
+                raise ValueError("origin_requires_manifest_v2")
+            return self
+        if self.origin is None:
+            raise ValueError("snapshot_origin_required")
+        _GIT_REVISION.validate_python(self.revision)
+        if self.image is not None and self.origin.image_platform is None:
+            raise ValueError("image_platform_required")
+        bindings = self.origin.sbom_bindings
+        if {(b.media_type, b.blob_sha256) for b in bindings} != {
+            (s.media_type, s.blob.sha256) for s in self.sboms
+        }:
+            raise ValueError("sbom_binding_inventory_mismatch")
+        for binding in bindings:
+            subject = binding.subject
+            if isinstance(subject, RevisionSubject):
+                if subject.revision != self.revision:
+                    raise ValueError("sbom_subject_mismatch")
+            elif subject.image != self.image:
+                raise ValueError("sbom_subject_mismatch")
+        return self
+
     def canonical_bytes(self) -> bytes:
         return json.dumps(
-            self.model_dump(mode="json"),
+            self.model_dump(mode="json", exclude={"origin"} if self.version == 1 else None),
             sort_keys=True,
             ensure_ascii=False,
             separators=(",", ":"),

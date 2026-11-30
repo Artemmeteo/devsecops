@@ -11,14 +11,117 @@ from secret_scanner.infrastructure.clients.http import request_payload
 from secret_scanner.presentation.http.dto import parse_process_request
 
 from agenticsec.project_inputs import store as storage
-from agenticsec.project_inputs.models import BlobRef, OciImageRef, SbomRef
+from agenticsec.project_inputs.models import (
+    BlobRef,
+    Manifest,
+    OciImageRef,
+    OciImageSubject,
+    OciPlatform,
+    RevisionSubject,
+    SbomBinding,
+    SbomRef,
+    SnapshotOrigin,
+)
 from agenticsec.project_inputs.secret_scan import SecretScanInputError, to_scan_request
-from agenticsec.project_inputs.store import SnapshotError, SnapshotIntegrityError, SnapshotStore
+from agenticsec.project_inputs.store import (
+    SnapshotError,
+    SnapshotIntegrityError,
+    SnapshotNotFoundError,
+    SnapshotStore,
+)
 
 
 @pytest.fixture
 def store(tmp_path):
     return SnapshotStore(tmp_path)
+
+
+def test_v1_canonical_bytes_and_snapshot_id_are_stable(store):
+    content = (
+        b'{"files":[],"image":null,"project_id":"demo","revision":"r1","sboms":[],"version":1}'
+    )
+    identifier = "7eb31e5b259b89fee31078f7cc33fc1592599d2acc04b1b70cd28e51f1e3f9a5"
+    store.manifests.mkdir()
+    (store.manifests / identifier).write_bytes(content)
+    manifest = store.verify(identifier)
+    assert manifest.canonical_bytes() == content
+    assert manifest.snapshot_id == identifier
+    assert store.build("demo", [], revision="r1") == identifier
+
+
+@pytest.fixture
+def bound_manifest():
+    image = OciImageRef(reference="demo@sha256:" + "b" * 64)
+    revision = "a" * 40
+    sbom = SbomRef(
+        media_type="application/spdx+json", blob=BlobRef(sha256=sha256(b"{}").hexdigest(), size=2)
+    )
+    bindings = tuple(
+        SbomBinding(media_type=sbom.media_type, blob_sha256=sbom.blob.sha256, subject=subject)
+        for subject in (RevisionSubject(revision=revision), OciImageSubject(image=image))
+    )
+    return Manifest(
+        version=2,
+        project_id="demo",
+        revision=revision,
+        files=(),
+        sboms=(sbom,),
+        image=image,
+        origin=SnapshotOrigin(
+            repository_id="repo",
+            image_platform=OciPlatform(os="linux", architecture="amd64"),
+            sbom_bindings=bindings,
+        ),
+    )
+
+
+def test_v2_identity_covers_platform_and_binding_subjects(bound_manifest):
+    data = bound_manifest.model_dump()
+    origin = data["origin"]
+    bindings = origin["sbom_bindings"]
+
+    def with_origin(**changes):
+        return Manifest.model_validate(data | {"origin": origin | changes})
+
+    assert with_origin(sbom_bindings=bindings[::-1]).snapshot_id == bound_manifest.snapshot_id
+    assert Manifest.model_validate_json(bound_manifest.canonical_bytes()) == bound_manifest
+    assert (
+        with_origin(image_platform=OciPlatform(os="linux", architecture="arm64")).snapshot_id
+        != bound_manifest.snapshot_id
+    )
+    assert (
+        with_origin(sbom_bindings=bindings[:1]).snapshot_id
+        != with_origin(sbom_bindings=bindings[1:]).snapshot_id
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({"revision": "short"}, "pattern"),
+        ({"revision": None}, "string"),
+        ({"version": 1}, "origin_requires_manifest_v2"),
+        ({"origin": None}, "snapshot_origin_required"),
+        ({"sboms": ()}, "sbom_binding_inventory_mismatch"),
+        ({"revision": "d" * 64}, "sbom_subject_mismatch"),
+        ({"image": None}, "sbom_subject_mismatch"),
+    ],
+)
+def test_manifest_rejects_invalid_provenance(bound_manifest, changes, error):
+    with pytest.raises(ValidationError, match=error):
+        Manifest.model_validate(bound_manifest.model_dump() | changes)
+
+
+def test_v2_rejects_missing_platform_missing_bindings_and_duplicate_bindings(bound_manifest):
+    data = bound_manifest.model_dump()
+    origin = data["origin"]
+    for changes, error in [
+        ({"image_platform": None}, "image_platform_required"),
+        ({"sbom_bindings": ()}, "sbom_binding_inventory_mismatch"),
+        ({"sbom_bindings": origin["sbom_bindings"] * 2}, "duplicate_sbom_binding"),
+    ]:
+        with pytest.raises(ValidationError, match=error):
+            Manifest.model_validate(data | {"origin": origin | changes})
 
 
 def test_content_address_covers_bytes_revision_project_and_artifacts(store):
@@ -167,6 +270,7 @@ def test_hash_matching_manifest_must_still_obey_inventory_limits(store, invalid)
     files.sort(key=lambda item: item["path"])
     content = json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
     digest = sha256(content).hexdigest()
+    store.manifests.mkdir()
     (store.manifests / digest).write_bytes(content)
     with pytest.raises(SnapshotIntegrityError, match="invalid_manifest"):
         store.load(digest)
@@ -198,13 +302,109 @@ def test_image_requires_a_repository_pinned_by_digest(repository):
 def test_concurrent_publication_can_be_read_immediately(store):
     def publish(index):
         content = str(index % 3).encode()
-        identifier = store.build("p", [("shared", BytesIO(b"shared")), ("a", BytesIO(content))])
-        assert store.read_blob(store.load(identifier).files[0].blob) == content
-        return identifier
+        registration = store.register(
+            "p", [("shared", BytesIO(b"shared")), ("a", BytesIO(content))]
+        )
+        manifest = store.verify(registration.snapshot_id)
+        assert store.read_blob(manifest.files[0].blob) == content
+        return registration
 
     with ThreadPoolExecutor(6) as pool:
-        assert len(set(pool.map(publish, range(18)))) == 3
+        registrations = list(pool.map(publish, range(18)))
+    identifiers = {result.snapshot_id for result in registrations}
+    assert len(identifiers) == 3
+    assert sorted(result.snapshot_id for result in registrations if result.created) == sorted(
+        identifiers
+    )
     assert len(list(store.blobs.iterdir())) == 4
+
+
+def test_reader_can_verify_registered_v1_and_v2_without_creating_directories(
+    tmp_path, bound_manifest, monkeypatch
+):
+    root = tmp_path / "nested" / "store"
+    writer = SnapshotStore(root)
+    assert not root.exists()
+    with pytest.raises(SnapshotNotFoundError):
+        writer.load("0" * 64)
+    assert not root.exists()
+    v1 = writer.register("demo", [])
+    v2 = writer.register(
+        "demo",
+        [],
+        revision=bound_manifest.revision,
+        image=bound_manifest.image,
+        origin=bound_manifest.origin,
+        sboms=[(bound_manifest.sboms[0].media_type, BytesIO(b"{}"))],
+    )
+    assert v1.created and v2.created
+    assert v2.snapshot_id == bound_manifest.snapshot_id
+
+    def read_only(*args, **kwargs):
+        raise PermissionError("read-only volume")
+
+    monkeypatch.setattr(Path, "mkdir", read_only)
+    reader = SnapshotStore(root)
+    assert reader.verify(v1.snapshot_id).version == 1
+    assert reader.verify(v2.snapshot_id) == bound_manifest
+
+
+def test_existing_corrupt_manifest_is_reported_and_preserved(store):
+    result = store.register("p", [])
+    path = store.manifests / result.snapshot_id
+    path.write_bytes(b"corrupt")
+    for operation in (lambda: store.load(result.snapshot_id), lambda: store.register("p", [])):
+        with pytest.raises(SnapshotIntegrityError, match="manifest_digest_mismatch") as caught:
+            operation()
+        assert not isinstance(caught.value, SnapshotNotFoundError)
+    assert path.read_bytes() == b"corrupt"
+    path.unlink()
+    with pytest.raises(SnapshotNotFoundError, match="snapshot_not_found"):
+        store.load(result.snapshot_id)
+
+
+@pytest.mark.parametrize("failure", ["blobs", "manifest", "manifests"])
+def test_registration_propagates_sync_failure_and_can_be_retried(store, monkeypatch, failure):
+    sync = storage._fsync_path
+
+    def fail_sync(path):
+        if path.name == failure:
+            raise OSError("synthetic sync failure")
+        sync(path)
+
+    def register():
+        return store.register("p", [("a", BytesIO(b"file"))])
+
+    with monkeypatch.context() as patch:
+        patch.setattr(storage, "_fsync_path", fail_sync)
+        with pytest.raises(OSError, match="sync failure"):
+            register()
+    # Only the manifests directory is synced after the atomic link is visible.
+    published = failure == "manifests"
+    assert bool(list(store.manifests.iterdir())) == published
+    retry = register()
+    assert retry.created == (not published)
+    assert store.verify(retry.snapshot_id).snapshot_id == retry.snapshot_id
+
+
+def test_partial_manifest_write_is_invisible_to_readers(store, monkeypatch):
+    manifest = Manifest(project_id="p", files=())
+
+    def interrupted_write(path, content):
+        with path.open("wb") as stream:
+            stream.write(content[:5])
+            stream.flush()
+            with pytest.raises(SnapshotNotFoundError):
+                store.load(manifest.snapshot_id)
+        raise OSError("interrupted write")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", interrupted_write)
+        with pytest.raises(OSError, match="interrupted write"):
+            store.register("p", [])
+    assert not list(store.manifests.iterdir())
+    retry = store.register("p", [])
+    assert retry.created and retry.snapshot_id == manifest.snapshot_id
 
 
 def test_interrupted_blob_publication_does_not_expose_a_partial_manifest(store, monkeypatch):

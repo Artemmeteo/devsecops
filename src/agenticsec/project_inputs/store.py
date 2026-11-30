@@ -1,5 +1,6 @@
 import os
 from collections.abc import Iterable
+from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -17,6 +18,7 @@ from .models import (
     OciImageRef,
     SbomMediaType,
     SbomRef,
+    SnapshotOrigin,
     SourceFileRef,
     relative_path,
 )
@@ -32,6 +34,38 @@ class SnapshotError(ValueError):
 
 class SnapshotIntegrityError(SnapshotError):
     """Stored metadata or content does not match its reference."""
+
+
+class SnapshotNotFoundError(SnapshotIntegrityError):
+    """No manifest exists for the requested snapshot ID."""
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotRegistration:
+    snapshot_id: Digest
+    created: bool
+
+
+def _fsync_path(path: Path) -> None:
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _prepare_root(root: Path) -> None:
+    missing: list[Path] = []
+    ancestor = root.absolute()
+    while not ancestor.exists():
+        missing.append(ancestor)
+        ancestor = ancestor.parent
+    # A concurrent initializer may have just created the nearest existing ancestor.
+    if not ancestor.is_mount():
+        _fsync_path(ancestor.parent)
+    for path in reversed(missing):
+        path.mkdir(mode=0o700, exist_ok=True)
+        _fsync_path(path.parent)
 
 
 def _stage_blob(stream: BinaryIO, directory: Path, remaining: int) -> BlobRef:
@@ -67,6 +101,7 @@ def _stage_manifest(
     revision: str | None,
     sboms: Iterable[tuple[SbomMediaType, BinaryIO]],
     image: OciImageRef | None,
+    origin: SnapshotOrigin | None,
 ) -> Manifest:
     paths: set[str] = set()
     sources: list[SourceFileRef] = []
@@ -89,11 +124,13 @@ def _stage_manifest(
         remaining -= blob.size
         artifacts.append(SbomRef(media_type=media_type, blob=blob))
     return Manifest(
+        version=1 if origin is None else 2,
         project_id=project_id,
         revision=revision,
         files=tuple(sources),
         sboms=tuple(artifacts),
         image=image,
+        origin=origin,
     )
 
 
@@ -104,8 +141,6 @@ class SnapshotStore:
         self.root = root
         self.blobs = root / "blobs"
         self.manifests = root / "manifests"
-        self.blobs.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.manifests.mkdir(mode=0o700, parents=True, exist_ok=True)
 
     def build(
         self,
@@ -116,10 +151,31 @@ class SnapshotStore:
         sboms: Iterable[tuple[SbomMediaType, BinaryIO]] = (),
         image: OciImageRef | None = None,
     ) -> str:
+        return self.register(
+            project_id, files, revision=revision, sboms=sboms, image=image
+        ).snapshot_id
+
+    def register(
+        self,
+        project_id: str,
+        files: Iterable[tuple[str, BinaryIO]],
+        *,
+        revision: str | None = None,
+        sboms: Iterable[tuple[SbomMediaType, BinaryIO]] = (),
+        image: OciImageRef | None = None,
+        origin: SnapshotOrigin | None = None,
+    ) -> SnapshotRegistration:
+        if not self.blobs.is_dir():
+            _prepare_root(self.root)
+        self.blobs.mkdir(mode=0o700, exist_ok=True)
+        self.manifests.mkdir(mode=0o700, exist_ok=True)
+        _fsync_path(self.root)
         with TemporaryDirectory(dir=self.root) as staging:
             directory = Path(staging)
             try:
-                manifest = _stage_manifest(directory, project_id, files, revision, sboms, image)
+                manifest = _stage_manifest(
+                    directory, project_id, files, revision, sboms, image, origin
+                )
                 content = manifest.canonical_bytes()
             except SnapshotError:
                 raise
@@ -130,11 +186,23 @@ class SnapshotStore:
                 raise SnapshotError("manifest_too_large")
             snapshot_id = sha256(content).hexdigest()
             for staged in list(directory.iterdir()):
+                _fsync_path(staged)
                 staged.replace(self.blobs / staged.name)
+            _fsync_path(self.blobs)
             temporary = directory / "manifest"
             temporary.write_bytes(content)
-            temporary.replace(self.manifests / snapshot_id)
-        return snapshot_id
+            _fsync_path(temporary)
+            published = self.manifests / snapshot_id
+            try:
+                os.link(temporary, published)
+            except FileExistsError:
+                self.load(snapshot_id)
+                _fsync_path(published)
+                created = False
+            else:
+                created = True
+            _fsync_path(self.manifests)
+        return SnapshotRegistration(snapshot_id=snapshot_id, created=created)
 
     def load(self, snapshot_id: str) -> Manifest:
         try:
@@ -149,6 +217,8 @@ class SnapshotStore:
             manifest = Manifest.model_validate_json(content)
             if manifest.canonical_bytes() != content:
                 raise SnapshotIntegrityError("noncanonical_manifest")
+        except FileNotFoundError:
+            raise SnapshotNotFoundError("snapshot_not_found") from None
         except ValidationError, OSError:
             raise SnapshotIntegrityError("invalid_manifest") from None
         return manifest
