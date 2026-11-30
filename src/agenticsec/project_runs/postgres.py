@@ -18,14 +18,19 @@ SELECT jsonb_build_object(
         SELECT jsonb_build_object(
             'id', e.id, 'run_id', e.run_id, 'analyzer_key', e.analyzer_key,
             'attempts', ARRAY(
-                SELECT to_jsonb(a) || jsonb_build_object('artifacts', ARRAY(
-                    SELECT to_jsonb(ref)
-                    FROM result_artifacts ref WHERE ref.attempt_id = a.id ORDER BY ref.id
-                ))
+                SELECT jsonb_build_object(
+                    'id', a.id, 'execution_id', a.execution_id, 'number', a.number,
+                    'status', a.status, 'started_at', a.started_at, 'finished_at', a.finished_at,
+                    'error_code', a.error_code, 'result', a.result,
+                    'artifacts', ARRAY(
+                        SELECT to_jsonb(ref)
+                        FROM result_artifacts ref WHERE ref.attempt_id = a.id ORDER BY ref.id
+                    )
+                )
                 FROM analyzer_attempts a WHERE a.execution_id = e.id ORDER BY a.number
             )
         )
-        FROM analyzer_executions e WHERE e.run_id = r.id ORDER BY e.analyzer_key
+        FROM analyzer_executions e WHERE e.run_id = r.id ORDER BY e.plan_order, e.analyzer_key
     )
 )::text
 FROM project_runs r WHERE r.id = $1
@@ -65,7 +70,7 @@ class PostgresRunStore:
         with _database_errors():
             return await self._pool.fetchval(
                 """INSERT INTO analyzer_executions (id, run_id, analyzer_key) VALUES ($1, $2, $3)
-                   ON CONFLICT (run_id, analyzer_key)
+                   ON CONFLICT (run_id, analyzer_key) WHERE step_key IS NULL
                    DO UPDATE SET analyzer_key = EXCLUDED.analyzer_key
                    RETURNING id""",
                 execution.id,
@@ -78,7 +83,7 @@ class PostgresRunStore:
             attempt_id = await self._pool.fetchval(
                 """WITH allocated AS (
                        UPDATE analyzer_executions SET attempt_count = attempt_count + 1
-                       WHERE id = $1 RETURNING attempt_count
+                       WHERE id = $1 AND step_key IS NULL RETURNING attempt_count
                    )
                    INSERT INTO analyzer_attempts (id, execution_id, number)
                    SELECT $2, $1, attempt_count FROM allocated RETURNING id""",
@@ -96,7 +101,10 @@ class PostgresRunStore:
                     """UPDATE analyzer_attempts
                        SET status = $2, finished_at = clock_timestamp(), error_code = $3,
                            result = $4::jsonb
-                       WHERE id = $1 AND status = 'running' RETURNING id""",
+                       WHERE id = $1 AND status = 'running' AND EXISTS (
+                           SELECT 1 FROM analyzer_executions e
+                           WHERE e.id = analyzer_attempts.execution_id AND e.step_key IS NULL
+                       ) RETURNING id""",
                     attempt_id,
                     outcome.status,
                     outcome.error_code,
@@ -104,7 +112,10 @@ class PostgresRunStore:
                 )
                 if updated is None:
                     if not await conn.fetchval(
-                        "SELECT EXISTS(SELECT FROM analyzer_attempts WHERE id = $1)", attempt_id
+                        """SELECT EXISTS(SELECT FROM analyzer_attempts a
+                           JOIN analyzer_executions e ON e.id=a.execution_id
+                           WHERE a.id=$1 AND e.step_key IS NULL)""",
+                        attempt_id,
                     ):
                         raise RunNotFoundError("attempt_not_found")
                     return False

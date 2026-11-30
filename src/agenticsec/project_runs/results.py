@@ -5,6 +5,7 @@ from pydantic import AfterValidator, Field, field_validator, model_validator
 
 from agenticsec.project_inputs.models import Digest, relative_path
 
+from .jobs import AnalyzerJob
 from .models import AnalyzerKey, ErrorCode, RunModel
 from .targets import AnalyzerTarget, target_id
 
@@ -117,3 +118,48 @@ class AnalyzerResult(RunModel):
         if self.outcome in {"skipped", "failed"} and self.findings:
             raise ValueError("unexpected_findings")
         return self
+
+
+def failed_result(
+    job: AnalyzerJob, attempt_id: UUID, result_id: UUID, reason: ErrorCode
+) -> AnalyzerResult:
+    units: dict[str, Literal["file", "component", "image"]] = {
+        "source_tree": "file",
+        "sbom": "component",
+        "oci_image": "image",
+    }
+    return AnalyzerResult(
+        result_id=result_id,
+        attempt_id=attempt_id,
+        execution_id=job.execution_id,
+        run_id=job.run_id,
+        snapshot_id=job.snapshot_id,
+        analyzer_key=job.analyzer_key,
+        target=job.target,
+        target_id=job.target_id,
+        outcome="failed",
+        reason_code=reason,
+        coverage=Coverage(
+            unit=units[job.target.kind],
+            expected=None,
+            checked=0,
+            skipped=0,
+            failed=0,
+            reason_codes=(reason,),
+        ),
+    )
+
+
+def matches_job(
+    result: AnalyzerResult, job: AnalyzerJob, attempt_id: UUID, result_id: UUID
+) -> bool:
+    return (
+        result.execution_id == job.execution_id
+        and result.run_id == job.run_id
+        and result.snapshot_id == job.snapshot_id
+        and result.analyzer_key == job.analyzer_key
+        and result.target_id == job.target_id
+        and result.target == job.target
+        and result.attempt_id == attempt_id
+        and result.result_id == result_id
+    )
