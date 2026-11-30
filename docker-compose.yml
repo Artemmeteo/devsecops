@@ -50,7 +50,7 @@ services:
     volumes:
       - snapshot-data:/var/lib/agenticsec/snapshots
     ports:
-      - "127.0.0.1:8000:8000"
+      - "127.0.0.1:${PROJECT_SCAN_API_PORT:-8000}:8000"
     depends_on:
       postgres:
         condition: service_healthy

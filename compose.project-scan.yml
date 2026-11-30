@@ -1,0 +1,123 @@
+x-project-db-env: &project-db-env
+  AGENTICSEC_ENVIRONMENT: development
+  AGENTICSEC_LOG_LEVEL: ${AGENTICSEC_LOG_LEVEL:-INFO}
+  AGENTICSEC_DATABASE_DSN: postgresql://${POSTGRES_USER:-agenticsec}:${POSTGRES_PASSWORD:-local}@postgres:5432/${POSTGRES_DB:-agenticsec}
+  AGENTICSEC_DATABASE_POOL_MIN_SIZE: ${AGENTICSEC_DATABASE_POOL_MIN_SIZE:-0}
+  AGENTICSEC_DATABASE_POOL_MAX_SIZE: ${AGENTICSEC_DATABASE_POOL_MAX_SIZE:-10}
+  AGENTICSEC_DATABASE_COMMAND_TIMEOUT_SECONDS: ${AGENTICSEC_DATABASE_COMMAND_TIMEOUT_SECONDS:-5}
+  AGENTICSEC_PROJECT_PIPELINE__CODE_CAPACITY: ${AGENTICSEC_PROJECT_PIPELINE__CODE_CAPACITY:-1000}
+  AGENTICSEC_PROJECT_PIPELINE__CONFIG_CAPACITY: ${AGENTICSEC_PROJECT_PIPELINE__CONFIG_CAPACITY:-1000}
+  AGENTICSEC_PROJECT_PIPELINE__DISPATCH_TIMEOUT_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__DISPATCH_TIMEOUT_SECONDS:-60}
+  AGENTICSEC_PROJECT_PIPELINE__EXECUTION_LEASE_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__EXECUTION_LEASE_SECONDS:-30}
+  AGENTICSEC_PROJECT_PIPELINE__RENEW_INTERVAL_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__RENEW_INTERVAL_SECONDS:-5}
+  AGENTICSEC_PROJECT_PIPELINE__OUTBOX_LEASE_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__OUTBOX_LEASE_SECONDS:-20}
+  AGENTICSEC_PROJECT_PIPELINE__RETRY_DELAY_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__RETRY_DELAY_SECONDS:-1}
+  AGENTICSEC_PROJECT_PIPELINE__STARTUP_TIMEOUT_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__STARTUP_TIMEOUT_SECONDS:-30}
+  AGENTICSEC_PROJECT_PIPELINE__SHUTDOWN_GRACE_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__SHUTDOWN_GRACE_SECONDS:-10}
+
+x-project-rabbit-env: &project-rabbit-env
+  <<: *project-db-env
+  AGENTICSEC_PROJECT_RABBITMQ_URL: amqp://${PROJECT_SCAN_RABBITMQ_USER:-scan}:${PROJECT_SCAN_RABBITMQ_PASSWORD:-scan-dev}@rabbitmq:5672/project-scan
+  AGENTICSEC_PROJECT_RABBITMQ_QUEUE_MAX_LENGTH: ${AGENTICSEC_PROJECT_RABBITMQ_QUEUE_MAX_LENGTH:-1000}
+  AGENTICSEC_PROJECT_RABBITMQ_QUEUE_TTL_MS: ${AGENTICSEC_PROJECT_RABBITMQ_QUEUE_TTL_MS:-60000}
+  AGENTICSEC_PROJECT_RABBITMQ_DELIVERY_LIMIT: ${AGENTICSEC_PROJECT_RABBITMQ_DELIVERY_LIMIT:-3}
+  AGENTICSEC_PROJECT_RABBITMQ_PREFETCH: ${AGENTICSEC_PROJECT_RABBITMQ_PREFETCH:-1}
+  AGENTICSEC_PROJECT_RABBITMQ_MAX_MESSAGE_BYTES: ${AGENTICSEC_PROJECT_RABBITMQ_MAX_MESSAGE_BYTES:-4096}
+  AGENTICSEC_PROJECT_RABBITMQ_CONFIRM_TIMEOUT: ${AGENTICSEC_PROJECT_RABBITMQ_CONFIRM_TIMEOUT:-5}
+  AGENTICSEC_PROJECT_RABBITMQ_REQUEUE_DELAY: ${AGENTICSEC_PROJECT_RABBITMQ_REQUEUE_DELAY:-1}
+  AGENTICSEC_PROJECT_RABBITMQ_MAX_ATTEMPTS: ${AGENTICSEC_PROJECT_RABBITMQ_MAX_ATTEMPTS:-3}
+
+x-project-process: &project-process
+  image: &project-image ${COMPOSE_PROJECT_NAME:-agenticsec}-project-scan:dev
+  pull_policy: never
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  environment: *project-rabbit-env
+  healthcheck:
+    disable: true
+  networks: [backend]
+
+x-project-runtime: &project-runtime
+  <<: *project-process
+  depends_on:
+    postgres: {condition: service_healthy}
+    rabbitmq: {condition: service_healthy}
+    project-migrate: {condition: service_completed_successfully}
+    project-topology: {condition: service_completed_successfully}
+  restart: unless-stopped
+  stop_grace_period: 75s
+
+x-project-worker: &project-worker
+  <<: *project-runtime
+  environment:
+    <<: *project-rabbit-env
+    AGENTICSEC_SNAPSHOT_ROOT: /var/lib/agenticsec/snapshots
+    AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS: ${AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS:-[]}
+    TMPDIR: /tmp
+  volumes:
+    - snapshot-data:/var/lib/agenticsec/snapshots:ro
+
+services:
+  app:
+    image: *project-image
+    environment:
+      <<: *project-db-env
+      AGENTICSEC_FOUNDATION_SMOKE_ENABLED: 'true'
+    depends_on:
+      project-migrate:
+        condition: service_completed_successfully
+
+  rabbitmq:
+    image: rabbitmq:4.1-management-alpine
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_NODENAME: rabbit@rabbitmq
+      RABBITMQ_DEFAULT_USER: ${PROJECT_SCAN_RABBITMQ_USER:-scan}
+      RABBITMQ_DEFAULT_PASS: ${PROJECT_SCAN_RABBITMQ_PASSWORD:-scan-dev}
+      RABBITMQ_DEFAULT_VHOST: project-scan
+    volumes:
+      - project-rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    networks: [backend]
+
+  project-migrate:
+    <<: *project-process
+    environment: *project-db-env
+    command: ["python", "-m", "agenticsec.project_runs.migrate"]
+    depends_on:
+      postgres: {condition: service_healthy}
+
+  project-topology:
+    <<: *project-process
+    environment:
+      <<: *project-rabbit-env
+      AGENTICSEC_PROJECT_RABBITMQ_MANAGEMENT_URL: http://rabbitmq:15672
+    command: ["python", "-m", "agenticsec.bootstrap.project_pipeline", "topology"]
+    depends_on:
+      rabbitmq: {condition: service_healthy}
+
+  project-sender:
+    <<: *project-runtime
+    command: ["python", "-m", "agenticsec.bootstrap.project_pipeline", "sender"]
+
+  project-worker-code:
+    <<: *project-worker
+    command: ["python", "-m", "agenticsec.bootstrap.project_pipeline", "worker", "--pool", "code"]
+
+  project-worker-config:
+    <<: *project-worker
+    command: ["python", "-m", "agenticsec.bootstrap.project_pipeline", "worker", "--pool", "config"]
+
+  project-dlq:
+    <<: *project-runtime
+    command: ["python", "-m", "agenticsec.bootstrap.project_pipeline", "dlq"]
+
+volumes:
+  project-rabbitmq-data:

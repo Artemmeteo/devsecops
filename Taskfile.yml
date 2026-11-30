@@ -55,6 +55,21 @@ tasks:
     cmds:
       - docker compose logs --follow app
 
+  project-scan:config:
+    desc: Validate the merged Project Scan Compose configuration
+    cmds:
+      - docker compose -f docker-compose.yml -f compose.project-scan.yml config --quiet
+
+  project-scan:up:
+    desc: Start the Project Scan dev stack with migrations and RabbitMQ topology
+    cmds:
+      - docker compose -f docker-compose.yml -f compose.project-scan.yml up --build --wait
+
+  project-scan:down:
+    desc: Stop the Project Scan dev stack and keep its data
+    cmds:
+      - docker compose -f docker-compose.yml -f compose.project-scan.yml down
+
   scanner:install:
     desc: Install the isolated Secret Scanner environment
     cmds:
