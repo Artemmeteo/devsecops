@@ -29,8 +29,7 @@ class ProjectUploadAuthorizer:
     def __init__(self, grants: Iterable[ProjectUploadGrant]) -> None:
         self._grants = tuple(grants)
 
-    def authorize(self, project_id: str, bearer_token: str | None) -> None:
-        """Check the token value against configured project grants."""
+    def allowed_projects(self, bearer_token: str | None) -> frozenset[str]:
         if (
             bearer_token is None
             or len(bearer_token) > _MAX_TOKEN_LENGTH
@@ -39,10 +38,13 @@ class ProjectUploadAuthorizer:
             raise ProjectAccessError("invalid_token")
 
         digest = sha256(bearer_token.encode("ascii")).hexdigest()
-        authorized_projects = {
+        authorized_projects = frozenset(
             grant.project_id for grant in self._grants if compare_digest(digest, grant.token_sha256)
-        }
+        )
         if not authorized_projects:
             raise ProjectAccessError("invalid_token")
-        if project_id not in authorized_projects:
+        return authorized_projects
+
+    def authorize(self, project_id: str, bearer_token: str | None) -> None:
+        if project_id not in self.allowed_projects(bearer_token):
             raise ProjectAccessError("project_access_denied")

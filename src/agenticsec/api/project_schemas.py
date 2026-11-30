@@ -66,7 +66,7 @@ class CreateRunRequest(ApiModel):
     snapshot_id: Digest
     profile_id: AnalyzerKey
     profile_version: _ProfileVersion
-    ci_run_id: str = Field(min_length=1)
+    ci_run_id: str = Field(min_length=1, pattern=r"^[^\x00]+$")
 
 
 class RunAccepted(ApiModel):

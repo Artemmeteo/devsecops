@@ -6,10 +6,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryFile
 
+import asyncpg
 from fastapi import FastAPI
 
 from agenticsec import __version__
 from agenticsec.api.health import router as health_router
+from agenticsec.api.project_access import access_error_response
+from agenticsec.api.runs import router as runs_router
 from agenticsec.api.snapshots import SnapshotUploads
 from agenticsec.api.snapshots import router as snapshots_router
 from agenticsec.api.version import router as version_router
@@ -22,7 +25,11 @@ from agenticsec.db import (
 from agenticsec.logging_config import setup_logging
 from agenticsec.middleware import RequestContextMiddleware
 from agenticsec.project_inputs.ingest import SnapshotIngestService
-from agenticsec.services.project_access import ProjectUploadAuthorizer
+from agenticsec.project_inputs.local_reader import LocalSnapshotReader
+from agenticsec.project_runs.postgres_queries import PostgresRunQueries
+from agenticsec.project_runs.postgres_submission import PostgresRunSubmissionStore
+from agenticsec.services.project_access import ProjectAccessError, ProjectUploadAuthorizer
+from agenticsec.services.project_runs import ProjectRuns
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +58,26 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
             settings.environment.value,
         )
         try:
+            application.state.project_runs = None
+            application.state.run_queries = None
+            if isinstance(pool, asyncpg.Pool):
+                submissions = PostgresRunSubmissionStore(
+                    pool,
+                    settings.project_pipeline.pool_limits,
+                    settings.project_pipeline.dispatch_timeout,
+                )
+                reader = (
+                    LocalSnapshotReader(
+                        settings.snapshot_root,
+                        settings.snapshot_project_ids,
+                    )
+                    if settings.snapshot_root is not None
+                    else None
+                )
+                application.state.project_runs = ProjectRuns(
+                    submissions, settings.project_run_profiles, reader
+                )
+                application.state.run_queries = PostgresRunQueries(pool)
             limits = settings.snapshot_upload_limits
             with ThreadPoolExecutor(max_workers=limits.max_concurrent_uploads) as executor:
                 application.state.snapshot_uploads = None
@@ -86,15 +113,13 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
         lifespan=lifespan,
     )
     application.state.settings = settings
-    application.state.project_upload_authorizer = (
-        ProjectUploadAuthorizer(settings.snapshot_upload_grants)
-        if settings.snapshot_root is not None
-        else None
-    )
+    application.state.project_authorizer = ProjectUploadAuthorizer(settings.snapshot_upload_grants)
+    application.add_exception_handler(ProjectAccessError, access_error_response)
     application.add_middleware(RequestContextMiddleware)
     application.include_router(health_router)
     application.include_router(version_router)
     application.include_router(snapshots_router)
+    application.include_router(runs_router)
     return application
 
 
