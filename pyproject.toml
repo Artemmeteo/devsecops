@@ -9,6 +9,7 @@ description = "Asynchronous API for a multi-agent DevSecOps system"
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [
+    "aio-pika>=9.6.2,<10",
     "asyncpg>=0.30.0,<1.0.0",
     "fastapi>=0.119.0,<1.0.0",
     "pydantic-settings>=2.11.0,<3.0.0",

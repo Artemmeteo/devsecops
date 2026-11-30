@@ -6,6 +6,10 @@ from agenticsec.project_runs.jobs import AnalyzerJob
 from agenticsec.project_runs.results import AnalyzerResult
 
 
+class TransientAnalysisError(RuntimeError):
+    """The analysis dependency may succeed on a later attempt."""
+
+
 class VerifiedSnapshot(Protocol):
     @property
     def manifest(self) -> Manifest:
@@ -32,5 +36,5 @@ class Analyzer(Protocol):
         attempt_id: UUID,
         result_id: UUID,
     ) -> AnalyzerResult:
-        """Analyze the job's target using the attempt and result IDs supplied by the caller."""
+        """Use the supplied IDs. Invalid input raises ValueError. Temporary failures can retry."""
         ...
