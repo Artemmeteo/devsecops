@@ -19,7 +19,7 @@ from agenticsec.app import create_app
 from agenticsec.application.ports.project_execution import ClaimedExecution, ExecutionStore
 from agenticsec.project_inputs.local_reader import project_snapshot_store
 from agenticsec.project_inputs.store import SnapshotStore
-from agenticsec.project_runs.jobs import AnalyzerJob, CheckKind, WorkerPool
+from agenticsec.project_runs.jobs import AnalyzerJob, CheckKind, Requirement, WorkerPool
 from agenticsec.project_runs.migrate import main, migrate
 from agenticsec.project_runs.models import ArtifactRef, AttemptOutcome
 from agenticsec.project_runs.outbox import ProjectJobMessage, PublishOutcome
@@ -413,7 +413,10 @@ async def test_planned_targets_outbox_and_final_attempt_ownership(pool, planned_
 
 
 def make_submission(
-    *pools: WorkerPool, key: str = "key", project: str = "project"
+    *pools: WorkerPool,
+    key: str = "key",
+    project: str = "project",
+    requirement: Requirement = "required",
 ) -> RunSubmission:
     run_id = uuid4()
     target = SourceTreeTarget(root="src")
@@ -426,6 +429,7 @@ def make_submission(
             profile_id="pilot",
             profile_version=2,
             step_key=f"step-{i}",
+            requirement=requirement,
             analyzer_key="scan",
             check_kind=CheckKind.sast,
             worker_pool=worker_pool,
@@ -480,7 +484,9 @@ async def test_parallel_submissions_replay_before_capacity_and_detect_changed_ha
 async def test_submission_persists_job_order_identity_and_first_delivery(pool):
     window = timedelta(minutes=3)
     store = PostgresRunSubmissionStore(pool, {WorkerPool.code: 2, WorkerPool.secret: 1}, window)
-    request = make_submission(WorkerPool.code, WorkerPool.secret, WorkerPool.code)
+    request = make_submission(
+        WorkerPool.code, WorkerPool.secret, WorkerPool.code, requirement="optional"
+    )
     receipt = await store.submit(request)
     assert receipt == SubmissionReceipt(run_id=request.plan.run_id, replayed=False)
     rows = await pool.fetch(
@@ -491,6 +497,7 @@ async def test_submission_persists_job_order_identity_and_first_delivery(pool):
         receipt.run_id,
     )
     for order, (row, job) in enumerate(zip(rows, request.plan.jobs, strict=True)):
+        assert json.loads(row["job"])["requirement"] == "optional"
         assert AnalyzerJob.model_validate_json(row["job"]) == job
         assert (row["id"], row["plan_order"], row["status"]) == (
             job.execution_id,
@@ -1000,6 +1007,54 @@ async def test_run_projections_read_only_final_attempts_in_plan_order(pool, exec
     assert config_result.outcome == "failed"
     assert report.results == (config_result, code_result)
     assert report.omissions == submission.plan.omissions
+
+
+@pytest.mark.parametrize(
+    ("requirement", "with_completed", "expected"),
+    [
+        ("required", False, "failed"),
+        ("required", True, "partial"),
+        ("optional", False, "skipped"),
+        ("optional", True, "completed"),
+        (None, False, "failed"),
+        (None, True, "partial"),
+    ],
+)
+async def test_report_uses_saved_requirement_for_skipped_execution(
+    pool, executions, requirement, with_completed, expected
+):
+    pools = (WorkerPool.config, WorkerPool.code) if with_completed else (WorkerPool.config,)
+    submission = make_submission(*pools, requirement=requirement or "optional")
+    store = PostgresRunSubmissionStore(pool, dict.fromkeys(pools, 1), timedelta(minutes=1))
+    await store.submit(submission)
+    config, *remaining = submission.plan.jobs
+    if requirement is None:
+        await pool.execute(
+            "UPDATE analyzer_executions SET job=job - 'requirement' WHERE id=$1",
+            config.execution_id,
+        )
+
+    claim = await executions.claim(config.execution_id, 1, config.worker_pool)
+    assert isinstance(claim, ClaimedExecution)
+    skipped = completed(claim).model_copy(
+        update={
+            "outcome": "skipped",
+            "reason_code": "unsupported_input",
+            "coverage": Coverage(unit="file", expected=1, checked=0, skipped=1, failed=0),
+        }
+    )
+    assert await executions.complete(config.execution_id, claim.lease_token, skipped) == "finished"
+    results = [skipped]
+    for job in remaining:
+        claim = await executions.claim(job.execution_id, 1, job.worker_pool)
+        assert isinstance(claim, ClaimedExecution)
+        result = completed(claim)
+        assert await executions.complete(job.execution_id, claim.lease_token, result) == "finished"
+        results.append(result)
+
+    report = await PostgresRunQueries(pool).get_report(config.run_id, {config.project_id})
+    assert report.outcome == expected
+    assert report.results == tuple(results)
 
 
 @pytest.mark.parametrize("corruption", ["missing", "malformed", "wrong_attempt", "wrong_run"])

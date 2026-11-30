@@ -9,6 +9,8 @@ from agenticsec.project_inputs.models import Digest
 from .models import AnalyzerKey, RunModel
 from .targets import AnalyzerTarget, target_id
 
+type Requirement = Literal["required", "optional"]
+
 
 class CheckKind(StrEnum):
     secrets = "secrets"
@@ -40,6 +42,7 @@ class AnalyzerJob(RunModel):
     profile_id: AnalyzerKey
     profile_version: int = Field(ge=1, strict=True)
     step_key: AnalyzerKey
+    requirement: Requirement = "required"
     analyzer_key: AnalyzerKey
     check_kind: CheckKind
     worker_pool: WorkerPool

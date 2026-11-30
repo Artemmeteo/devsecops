@@ -71,11 +71,20 @@ def aggregate_status(executions: Sequence[ExecutionProjection]) -> RunStatus:
 
 
 def aggregate_outcome(
-    results: Sequence[AnalyzerResult], omissions: Sequence[PlanOmission]
+    results: Sequence[AnalyzerResult],
+    omissions: Sequence[PlanOmission],
+    required_execution_ids: Set[UUID],
 ) -> RunOutcome:
     outcomes = {result.outcome for result in results}
     if "partial" in outcomes:
         return "partial"
-    if "failed" in outcomes or any(omission.requirement == "required" for omission in omissions):
+    if (
+        "failed" in outcomes
+        or any(omission.requirement == "required" for omission in omissions)
+        or any(
+            result.outcome == "skipped" and result.execution_id in required_execution_ids
+            for result in results
+        )
+    ):
         return "partial" if "completed" in outcomes else "failed"
     return "completed" if "completed" in outcomes else "skipped"

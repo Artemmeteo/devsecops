@@ -3,6 +3,7 @@
 import asyncio
 import json
 import logging
+import re
 import sys
 from base64 import b64encode
 from collections.abc import AsyncIterator, Awaitable, Callable
@@ -49,6 +50,9 @@ class Route:
 ROUTES = {
     WorkerPool.code: Route("scan.code", "project.scan.code"),
     WorkerPool.config: Route("scan.config", "project.scan.config"),
+    WorkerPool.secret: Route("scan.secret", "project.scan.secret"),
+    WorkerPool.dependencies: Route("scan.dependencies", "project.scan.dependencies"),
+    WorkerPool.image: Route("scan.image", "project.scan.image"),
 }
 
 
@@ -60,9 +64,10 @@ def _put_dead_letter_policy(settings: RabbitSettings, timeout: float) -> None:
     login = unquote(settings.url.username or "guest")
     password = unquote(settings.url.password or "guest")
     credentials = b64encode(f"{login}:{password}".encode()).decode("ascii")
+    queue_names = "|".join(re.escape(route.queue) for route in ROUTES.values())
     body = json.dumps(
         {
-            "pattern": r"^project[.]scan[.](code|config)$",
+            "pattern": f"^({queue_names})$",
             "apply-to": "quorum_queues",
             "priority": 10,
             "definition": {

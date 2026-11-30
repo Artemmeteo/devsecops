@@ -13,9 +13,9 @@ from agenticsec.project_inputs.models import (
     SnapshotOrigin,
     SourceFileRef,
 )
-from agenticsec.project_runs.jobs import CheckKind, RuleBundleRef, WorkerPool
+from agenticsec.project_runs.jobs import CheckKind, Requirement, RuleBundleRef, WorkerPool
 from agenticsec.project_runs.planning import PlanError, RunPlan, plan_run
-from agenticsec.project_runs.profiles import AnalyzerProfile, ProfileStep, Requirement, TargetKind
+from agenticsec.project_runs.profiles import AnalyzerProfile, ProfileStep, TargetKind
 from agenticsec.project_runs.targets import (
     OciImageTarget,
     OciPlatform,
@@ -68,7 +68,7 @@ def test_step_order_sbom_identity_and_shared_engine_are_preserved() -> None:
         image=IMAGE,
     )
     selected = profile(
-        step("z", "sbom"),
+        step("z", "sbom", "optional"),
         step("a", "source_tree", root="app"),
         step("y", "oci_image"),
         step("b", "source_tree", root="app"),
@@ -97,6 +97,7 @@ def test_step_order_sbom_identity_and_shared_engine_are_preserved() -> None:
         ("y", OciImageTarget(image=IMAGE, platform=PLATFORM)),
         ("b", SourceTreeTarget(root="app")),
     ]
+    assert [job.requirement for job in plan.jobs] == ["optional"] * 3 + ["required"] * 3
     assert [job.execution_id for job in plan.jobs] == [UUID(int=i) for i in range(100, 106)]
     for job in plan.jobs:
         assert (

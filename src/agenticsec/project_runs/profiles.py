@@ -5,10 +5,10 @@ from pydantic import AfterValidator, Field, field_validator, model_validator
 from agenticsec.project_inputs.models import relative_path
 
 from .jobs import CheckKind, RuleBundleRef, WorkerPool
+from .jobs import Requirement as Requirement
 from .models import AnalyzerKey, RunModel
 
 type TargetKind = Literal["source_tree", "sbom", "oci_image"]
-type Requirement = Literal["required", "optional"]
 
 
 class ProfileStep(RunModel):

@@ -56,22 +56,25 @@ def test_pending_retry_counts_as_progress():
 
 
 @pytest.mark.parametrize(
-    ("outcomes", "requirements", "expected"),
+    ("outcomes", "requirements", "required_indices", "expected"),
     [
-        ((), (), "skipped"),
-        ((), ("optional",), "skipped"),
-        ((), ("required",), "failed"),
-        (("skipped",), ("optional",), "skipped"),
-        (("skipped",), ("required",), "failed"),
-        (("failed", "skipped"), (), "failed"),
-        (("completed", "skipped"), ("optional",), "completed"),
-        (("completed", "failed"), (), "partial"),
-        (("completed",), ("optional", "required"), "partial"),
-        (("partial",), (), "partial"),
-        (("failed", "partial"), ("required",), "partial"),
+        ((), (), (), "skipped"),
+        ((), ("optional",), (), "skipped"),
+        ((), ("required",), (), "failed"),
+        (("skipped",), ("optional",), (), "skipped"),
+        (("skipped",), ("required",), (), "failed"),
+        (("skipped",), (), (0,), "failed"),
+        (("failed", "skipped"), (), (), "failed"),
+        (("completed", "skipped"), ("optional",), (0,), "completed"),
+        (("completed", "skipped"), (), (1,), "partial"),
+        (("completed", "failed"), (), (), "partial"),
+        (("completed",), ("optional", "required"), (), "partial"),
+        (("partial",), (), (), "partial"),
+        (("partial", "skipped"), (), (1,), "partial"),
+        (("failed", "partial"), ("required",), (), "partial"),
     ],
 )
-def test_aggregate_outcome(outcomes, requirements, expected):
+def test_aggregate_outcome(outcomes, requirements, required_indices, expected):
     target = SourceTreeTarget()
     results = tuple(
         AnalyzerResult(
@@ -100,7 +103,8 @@ def test_aggregate_outcome(outcomes, requirements, expected):
         )
         for i, requirement in enumerate(requirements)
     )
-    assert aggregate_outcome(results, omissions) == expected
+    required_execution_ids = {results[index].execution_id for index in required_indices}
+    assert aggregate_outcome(results, omissions, required_execution_ids) == expected
 
 
 @pytest.mark.parametrize("method", ["get_status", "get_report"])
@@ -138,6 +142,7 @@ async def test_not_ready_is_distinct_from_absent_report():
                     "target_id": "b" * 64,
                     "status": "queued",
                     "dispatch_generation": 1,
+                    "requirement": "required",
                     "attempt_id": None,
                     "result_id": None,
                     "attempt_status": None,

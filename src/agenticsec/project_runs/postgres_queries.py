@@ -5,6 +5,7 @@ from uuid import UUID
 import asyncpg
 from pydantic import model_validator
 
+from .jobs import Requirement
 from .planning import PlanOmission
 from .postgres import _database_errors
 from .queries import (
@@ -46,6 +47,7 @@ SELECT jsonb_build_object(
             'execution_id', e.id, 'step_key', e.step_key, 'analyzer_key', e.analyzer_key,
             'target_id', e.target_id, 'status', e.status,
             'dispatch_generation', e.dispatch_generation,
+            'requirement', COALESCE(e.job -> 'requirement', '"required"'::jsonb),
             'attempt_id', a.id, 'result_id', a.result_id, 'attempt_status', a.status,
             'result', a.result
         )
@@ -65,6 +67,7 @@ class _RunStatusRow(RunProjection):
 
 
 class _ReportExecution(ExecutionProjection):
+    requirement: Requirement
     attempt_id: UUID | None
     result_id: UUID | None
     attempt_status: Literal["succeeded", "failed"] | None
@@ -137,13 +140,16 @@ class PostgresRunQueries:
             results = tuple(e.result for e in row.executions if e.result is not None)
             if len(results) != len(row.executions):
                 return "not_ready"
+            required_execution_ids = {
+                e.execution_id for e in row.executions if e.requirement == "required"
+            }
             return RunReportProjection(
                 run_id=row.run_id,
                 project_id=row.project_id,
                 snapshot_id=row.snapshot_id,
                 profile_id=row.profile_id,
                 profile_version=row.profile_version,
-                outcome=aggregate_outcome(results, row.omissions),
+                outcome=aggregate_outcome(results, row.omissions, required_execution_ids),
                 results=results,
                 omissions=row.omissions,
             )

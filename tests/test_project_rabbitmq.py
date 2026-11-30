@@ -1,4 +1,6 @@
 import asyncio
+import json
+import re
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call
 from uuid import uuid4
@@ -14,6 +16,8 @@ from agenticsec.infrastructure.rabbitmq import project_scan as amqp
 from agenticsec.project_runs.jobs import WorkerPool
 from agenticsec.project_runs.outbox import ProjectJobMessage
 from agenticsec.project_runs.port import RunStoreError
+
+POOLS = ("code", "config", "secret", "dependencies", "image")
 
 
 @pytest.fixture
@@ -45,7 +49,7 @@ def delivery(envelope):
 
 async def test_topology_declares_and_binds_durable_quorum_pairs(settings):
     channel = AsyncMock()
-    queues = [AsyncMock() for _ in range(4)]
+    queues = [AsyncMock() for _ in range(2 * len(POOLS))]
     jobs, dlx = AsyncMock(), AsyncMock()
     channel.declare_exchange.side_effect = [jobs, dlx]
     channel.declare_queue.side_effect = queues
@@ -55,7 +59,8 @@ async def test_topology_declares_and_binds_durable_quorum_pairs(settings):
         call("project.scan.dlx.v1", aio_pika.ExchangeType.DIRECT, durable=True),
     ]
     common = {"x-queue-type": "quorum", "x-max-length": 10, "x-overflow": "reject-publish"}
-    for index, pool in enumerate(("code", "config")):
+    assert channel.declare_queue.await_count == len(queues)
+    for index, pool in enumerate(POOLS):
         key, name = f"scan.{pool}", f"project.scan.{pool}"
         declarations = channel.declare_queue.await_args_list
         assert declarations[2 * index] == call(name + ".dlq", durable=True, arguments=common)
@@ -111,7 +116,18 @@ async def test_publisher_classifies_confirms_and_publishes_persistent_identity(
     )
 
 
-async def test_unknown_pool_and_oversized_job_are_not_published(settings, envelope):
+@pytest.mark.parametrize("pool", [WorkerPool.secret, WorkerPool.dependencies, WorkerPool.image])
+async def test_publisher_routes_new_worker_pools(settings, envelope, pool):
+    exchange = AsyncMock()
+    exchange.publish.return_value = Basic.Ack()
+    publisher = amqp.RabbitJobPublisher(exchange, settings)
+
+    assert await publisher.publish(envelope, worker_pool=pool) == "confirmed"
+    assert exchange.publish.await_args.kwargs["routing_key"] == f"scan.{pool}"
+
+
+async def test_missing_route_and_oversized_job_are_not_published(settings, envelope, monkeypatch):
+    monkeypatch.delitem(amqp.ROUTES, WorkerPool.image)
     exchange = AsyncMock()
     publisher = amqp.RabbitJobPublisher(
         exchange, settings.model_copy(update={"max_message_bytes": 2})
@@ -201,7 +217,7 @@ async def test_work_iterator_uses_configured_qos_and_manual_ack(settings, delive
     delivery.ack.assert_awaited_once()
 
 
-async def test_both_dlqs_progress_without_workers_and_hold_valid_delivery_during_outage(
+async def test_all_dlqs_progress_without_workers_and_hold_valid_delivery_during_outage(
     envelope,
     delivery,
     settings,
@@ -217,11 +233,11 @@ async def test_both_dlqs_progress_without_workers_and_hold_valid_delivery_during
         if pool == WorkerPool.config:
             config_done.set()
             return "superseded"
-        assert pool == WorkerPool.code
-        if retries == 0:
-            retries += 1
-            raise RunStoreError("unavailable")
-        assert config_done.is_set()
+        if pool == WorkerPool.code:
+            if retries == 0:
+                retries += 1
+                raise RunStoreError("unavailable")
+            assert config_done.is_set()
         return "finished"
 
     store.finalize_dead_letter.side_effect = finalize
@@ -242,8 +258,10 @@ async def test_both_dlqs_progress_without_workers_and_hold_valid_delivery_during
     monkeypatch.setattr(amqp, "_consume", consume)
     async with asyncio.timeout(1):
         await amqp.consume_dead_letters(MagicMock(), settings, store)
-    assert seen == {"project.scan.config.dlq", "project.scan.code.dlq"}
-    assert retries == 1 and store.finalize_dead_letter.await_count == 3
+    assert seen == {f"project.scan.{pool}.dlq" for pool in POOLS}
+    handled_pools = {entry.args[2] for entry in store.finalize_dead_letter.await_args_list}
+    assert handled_pools == set(WorkerPool)
+    assert retries == 1 and store.finalize_dead_letter.await_count == len(POOLS) + 1
     store.claim.assert_not_called()
 
 
@@ -298,6 +316,22 @@ async def test_topology_waits_for_policy_before_declaring(settings, monkeypatch)
         "PUT",
         "/api/policies/my%2Ftest/project-scan",
     )
+    policy = json.loads(client.return_value.request.call_args.kwargs["body"])
+    pattern = re.compile(policy.pop("pattern"))
+    for pool in POOLS:
+        assert pattern.search(f"project.scan.{pool}")
+        assert not pattern.search(f"project.scan.{pool}.dlq")
+    for name in ("projectXscan.code", "other.project.scan.code", "project.scan.unknown"):
+        assert not pattern.search(name)
+    assert policy == {
+        "apply-to": "quorum_queues",
+        "priority": 10,
+        "definition": {
+            "dead-letter-strategy": "at-least-once",
+            "dead-letter-exchange": "project.scan.dlx.v1",
+            "overflow": "reject-publish",
+        },
+    }
     response.status = 400
     connection.reset_mock()
     with pytest.raises(OSError, match="rabbitmq_policy_failed"):

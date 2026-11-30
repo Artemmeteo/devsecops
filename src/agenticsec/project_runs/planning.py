@@ -6,9 +6,9 @@ from pydantic import Field, model_validator
 
 from agenticsec.project_inputs.models import Digest, Manifest
 
-from .jobs import AnalyzerJob
+from .jobs import AnalyzerJob, Requirement
 from .models import AnalyzerKey, RunModel
-from .profiles import AnalyzerProfile, ProfileStep, Requirement, TargetKind
+from .profiles import AnalyzerProfile, ProfileStep, TargetKind
 from .targets import (
     AnalyzerTarget,
     OciImageTarget,
@@ -125,6 +125,7 @@ def plan_run(
                     profile_id=profile.profile_id,
                     profile_version=profile.profile_version,
                     step_key=step.step_key,
+                    requirement=step.requirement,
                     analyzer_key=step.analyzer_key,
                     check_kind=step.check_kind,
                     worker_pool=step.worker_pool,

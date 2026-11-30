@@ -3,7 +3,14 @@ from uuid import UUID
 import pytest
 from pydantic import ValidationError
 
-from agenticsec.project_runs.jobs import AnalyzerJob, CheckKind, RuleBundleRef, WorkerPool
+from agenticsec.project_runs.jobs import (
+    AnalyzerJob,
+    CheckKind,
+    Requirement,
+    RuleBundleRef,
+    WorkerPool,
+)
+from agenticsec.project_runs.profiles import Requirement as ProfileRequirement
 from agenticsec.project_runs.targets import SourceTreeTarget, target_id
 
 
@@ -18,6 +25,7 @@ def job() -> AnalyzerJob:
         profile_id="standard.v1",
         profile_version=1,
         step_key="scan-secrets",
+        requirement="optional",
         analyzer_key="secrets.example",
         check_kind=CheckKind.secrets,
         worker_pool=WorkerPool.secret,
@@ -32,6 +40,22 @@ def test_analyzer_job_json_round_trip(job: AnalyzerJob) -> None:
     restored = AnalyzerJob.model_validate_json(job.model_dump_json())
     assert restored == job
     assert restored.schema_version == 1
+
+
+def test_requirement_is_still_exported_from_profiles() -> None:
+    assert ProfileRequirement is Requirement
+
+
+def test_analyzer_job_defaults_to_required_when_reading_old_json(job: AnalyzerJob) -> None:
+    restored = AnalyzerJob.model_validate_json(job.model_dump_json(exclude={"requirement"}))
+    assert restored.requirement == "required"
+
+
+def test_analyzer_job_rejects_unknown_requirement(job: AnalyzerJob) -> None:
+    payload = job.model_dump(mode="json") | {"requirement": "recommended"}
+    with pytest.raises(ValidationError) as error:
+        AnalyzerJob.model_validate(payload)
+    assert error.value.errors()[0]["loc"] == ("requirement",)
 
 
 def test_analyzer_job_accepts_absent_rules(job: AnalyzerJob) -> None:

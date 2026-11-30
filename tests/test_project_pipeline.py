@@ -19,6 +19,9 @@ from tests.fakes import DATABASE_DSN
     "values",
     [
         {"code_capacity": -1},
+        {"secret_capacity": -1},
+        {"dependencies_capacity": 2**31},
+        {"image_capacity": -1},
         {"execution_lease_seconds": 5, "renew_interval_seconds": 5},
         {"outbox_lease_seconds": 0},
         {"dispatch_timeout_seconds": "inf"},
@@ -57,16 +60,35 @@ def test_cli_wires_selected_role(monkeypatch, argv):
     monkeypatch.setattr(pipeline, f"run_{argv[0]}", runner)
     assert pipeline.main(argv) == 0
     settings, rabbit, stop = runner.await_args.args
-    assert settings.project_pipeline.pool_limits == {WorkerPool.code: 7, WorkerPool.config: 1000}
+    assert settings.project_pipeline.code_capacity == 7
     assert rabbit.url.host == "localhost"
     assert not stop.is_set()
-    assert runner.await_args.kwargs == ({"worker_pool": WorkerPool.config} if len(argv) > 1 else {})
+    if argv[0] == "worker":
+        assert runner.await_args.kwargs["worker_pool"] is WorkerPool.config
+    else:
+        assert runner.await_args.kwargs == {}
 
 
-def test_cli_rejects_unrouted_worker_pool():
+def test_cli_rejects_unknown_worker_pool():
     with pytest.raises(SystemExit) as failure:
-        pipeline.main(["worker", "--pool", "image"])
+        pipeline.main(["worker", "--pool", "unknown"])
     assert failure.value.code == 2
+
+
+@pytest.mark.parametrize("pool", [WorkerPool.secret, WorkerPool.dependencies, WorkerPool.image])
+def test_cli_reports_missing_adapter_without_opening_resources(monkeypatch, capsys, pool):
+    monkeypatch.setenv("AGENTICSEC_DATABASE_DSN", DATABASE_DSN)
+    monkeypatch.setenv("AGENTICSEC_PROJECT_RABBITMQ_URL", "amqp://localhost/")
+    database, broker = MagicMock(), MagicMock()
+    monkeypatch.setattr(pipeline, "_database", database)
+    monkeypatch.setattr(pipeline, "_broker", broker)
+
+    assert pipeline.main(["worker", "--pool", pool.value]) == 1
+    assert f"No analyzer adapter is configured for Project Scan worker pool '{pool}'." in (
+        capsys.readouterr().err
+    )
+    database.assert_not_called()
+    broker.assert_not_called()
 
 
 @pytest.mark.parametrize("complete", [True, False])

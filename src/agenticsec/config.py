@@ -1,7 +1,7 @@
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 
 from pydantic import AmqpDsn, BaseModel, ConfigDict, Field, HttpUrl, PostgresDsn, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -28,7 +28,6 @@ class LogLevel(StrEnum):
     critical = "CRITICAL"
 
 
-type ProjectWorkerPool = Literal[WorkerPool.code, WorkerPool.config]
 type IntervalSeconds = Annotated[float, Field(gt=0, le=3600)]
 
 
@@ -72,6 +71,9 @@ class ProjectPipelineSettings(BaseModel):
 
     code_capacity: int = Field(default=1000, ge=0, le=2**31 - 1)
     config_capacity: int = Field(default=1000, ge=0, le=2**31 - 1)
+    secret_capacity: int = Field(default=0, ge=0, le=2**31 - 1)
+    dependencies_capacity: int = Field(default=0, ge=0, le=2**31 - 1)
+    image_capacity: int = Field(default=0, ge=0, le=2**31 - 1)
     dispatch_timeout_seconds: IntervalSeconds = 60
     execution_lease_seconds: IntervalSeconds = 30
     renew_interval_seconds: IntervalSeconds = 5
@@ -92,7 +94,13 @@ class ProjectPipelineSettings(BaseModel):
 
     @property
     def pool_limits(self) -> dict[WorkerPool, int]:
-        return {WorkerPool.code: self.code_capacity, WorkerPool.config: self.config_capacity}
+        return {
+            WorkerPool.code: self.code_capacity,
+            WorkerPool.config: self.config_capacity,
+            WorkerPool.secret: self.secret_capacity,
+            WorkerPool.dependencies: self.dependencies_capacity,
+            WorkerPool.image: self.image_capacity,
+        }
 
 
 class Settings(BaseSettings):

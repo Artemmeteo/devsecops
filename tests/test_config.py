@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from agenticsec.config import Environment, Settings
 from agenticsec.project_inputs.limits import SnapshotUploadLimits
 from agenticsec.project_inputs.models import MAX_BLOB_BYTES, MAX_FILES, MAX_SNAPSHOT_BYTES
+from agenticsec.project_runs.jobs import WorkerPool
 from tests.fakes import DATABASE_DSN
 
 
@@ -51,6 +52,38 @@ def test_settings_default_to_no_snapshot_root() -> None:
 
     assert settings.snapshot_root is None
     assert settings.snapshot_upload_limits == SnapshotUploadLimits()
+
+
+def test_settings_default_to_zero_capacity_for_new_project_pools() -> None:
+    settings = Settings(database_dsn=DATABASE_DSN, _env_file=None)
+
+    assert settings.project_pipeline.pool_limits == {
+        WorkerPool.code: 1000,
+        WorkerPool.config: 1000,
+        WorkerPool.secret: 0,
+        WorkerPool.dependencies: 0,
+        WorkerPool.image: 0,
+    }
+
+
+def test_settings_read_project_pool_capacities_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AGENTICSEC_PROJECT_PIPELINE__CODE_CAPACITY", "7")
+    monkeypatch.setenv("AGENTICSEC_PROJECT_PIPELINE__CONFIG_CAPACITY", "8")
+    monkeypatch.setenv("AGENTICSEC_PROJECT_PIPELINE__SECRET_CAPACITY", "9")
+    monkeypatch.setenv("AGENTICSEC_PROJECT_PIPELINE__DEPENDENCIES_CAPACITY", "10")
+    monkeypatch.setenv("AGENTICSEC_PROJECT_PIPELINE__IMAGE_CAPACITY", "11")
+
+    settings = Settings(database_dsn=DATABASE_DSN, _env_file=None)
+
+    assert settings.project_pipeline.pool_limits == {
+        WorkerPool.code: 7,
+        WorkerPool.config: 8,
+        WorkerPool.secret: 9,
+        WorkerPool.dependencies: 10,
+        WorkerPool.image: 11,
+    }
 
 
 def test_settings_read_snapshot_upload_environment(

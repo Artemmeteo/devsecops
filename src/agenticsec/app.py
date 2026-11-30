@@ -16,12 +16,14 @@ from agenticsec.api.runs import router as runs_router
 from agenticsec.api.snapshots import SnapshotUploads
 from agenticsec.api.snapshots import router as snapshots_router
 from agenticsec.api.version import router as version_router
+from agenticsec.bootstrap.analyzer_catalog import build_analyzer_catalog
 from agenticsec.config import Settings
 from agenticsec.db import (
     DatabasePoolFactory,
     close_database_pool,
     create_database_pool,
 )
+from agenticsec.infrastructure.rabbitmq.project_scan import ROUTES
 from agenticsec.logging_config import setup_logging
 from agenticsec.middleware import RequestContextMiddleware
 from agenticsec.project_inputs.ingest import SnapshotIngestService
@@ -49,6 +51,9 @@ def _prepare_snapshot_storage(root: Path) -> Path:
 def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI:
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
+        profiles = settings.project_run_profiles
+        pool_limits = settings.project_pipeline.pool_limits
+        build_analyzer_catalog().validate_profiles(profiles, ROUTES.keys(), pool_limits)
         pool = await pool_factory(settings)
         application.state.database_pool = pool
         log.info(
@@ -63,7 +68,7 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
             if isinstance(pool, asyncpg.Pool):
                 submissions = PostgresRunSubmissionStore(
                     pool,
-                    settings.project_pipeline.pool_limits,
+                    pool_limits,
                     settings.project_pipeline.dispatch_timeout,
                 )
                 reader = (
@@ -74,9 +79,7 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
                     if settings.snapshot_root is not None
                     else None
                 )
-                application.state.project_runs = ProjectRuns(
-                    submissions, settings.project_run_profiles, reader
-                )
+                application.state.project_runs = ProjectRuns(submissions, profiles, reader)
                 application.state.run_queries = PostgresRunQueries(pool)
             limits = settings.snapshot_upload_limits
             with ThreadPoolExecutor(max_workers=limits.max_concurrent_uploads) as executor:

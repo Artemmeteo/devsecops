@@ -1,4 +1,4 @@
-"""Launch the Project Scan sender, a pool worker, or both DLQ consumers."""
+"""Launch the Project Scan sender, a pool worker, or the DLQ consumers."""
 
 import argparse
 import asyncio
@@ -15,10 +15,10 @@ import aio_pika
 import asyncpg
 from aio_pika.abc import AbstractConnection
 from aio_pika.exceptions import CONNECTION_EXCEPTIONS
-from pydantic import TypeAdapter, ValidationError
+from pydantic import ValidationError
 
-from agenticsec.application.ports.project_scan import Analyzer
-from agenticsec.config import ProjectWorkerPool, RabbitSettings, Settings
+from agenticsec.bootstrap.analyzer_catalog import AnalyzerCatalogError, build_analyzer_catalog
+from agenticsec.config import RabbitSettings, Settings
 from agenticsec.infrastructure.rabbitmq.project_scan import (
     ROUTES,
     consume_dead_letters,
@@ -28,18 +28,14 @@ from agenticsec.infrastructure.rabbitmq.project_scan import (
 )
 from agenticsec.logging_config import setup_logging
 from agenticsec.project_inputs.local_reader import LocalSnapshotReader
-from agenticsec.project_runs.foundation_profile import FOUNDATION_CODE, FOUNDATION_CONFIG
 from agenticsec.project_runs.jobs import WorkerPool
-from agenticsec.project_runs.models import AnalyzerKey
 from agenticsec.project_runs.postgres_execution import PostgresExecutionStore
 from agenticsec.project_runs.postgres_outbox import PostgresOutboxStore
 from agenticsec.services.project_outbox_sender import ProjectOutboxSender
 from agenticsec.services.project_worker import ProjectWorker
-from agenticsec.tools.foundation_scan import FoundationCodeAnalyzer, FoundationConfigAnalyzer
 
 _LOG = logging.getLogger(__name__)
 _CLOSE_TIMEOUT = 5
-_POOL = TypeAdapter(ProjectWorkerPool)
 
 
 @asynccontextmanager
@@ -107,26 +103,23 @@ async def run_worker(
     rabbit: RabbitSettings,
     stop: asyncio.Event,
     *,
-    worker_pool: ProjectWorkerPool,
+    worker_pool: WorkerPool,
 ) -> None:
-    if settings.snapshot_root is None:
-        raise ValueError("snapshot_root_required")
     config = settings.project_pipeline
-    reader = LocalSnapshotReader(settings.snapshot_root, settings.snapshot_project_ids)
-    analyzers: dict[WorkerPool, dict[AnalyzerKey, Analyzer]] = {
-        WorkerPool.code: {FOUNDATION_CODE.analyzer_key: FoundationCodeAnalyzer()},
-        WorkerPool.config: {FOUNDATION_CONFIG.analyzer_key: FoundationConfigAnalyzer()},
-    }
-    async with _database(settings) as pool, _broker(settings, rabbit) as connection:
-        worker = ProjectWorker(
-            _execution_store(pool, settings, rabbit),
-            reader,
-            analyzers[worker_pool],
-            worker_pool,
-            renew_interval=timedelta(seconds=config.renew_interval_seconds),
-            retry_delay=timedelta(seconds=config.retry_delay_seconds),
-        )
-        await consume_worker(connection, rabbit, worker_pool, worker, stop=stop)
+    async with build_analyzer_catalog().open_pool(worker_pool) as analyzers:
+        if settings.snapshot_root is None:
+            raise ValueError("snapshot_root_required")
+        reader = LocalSnapshotReader(settings.snapshot_root, settings.snapshot_project_ids)
+        async with _database(settings) as pool, _broker(settings, rabbit) as connection:
+            worker = ProjectWorker(
+                _execution_store(pool, settings, rabbit),
+                reader,
+                analyzers,
+                worker_pool,
+                renew_interval=timedelta(seconds=config.renew_interval_seconds),
+                retry_delay=timedelta(seconds=config.retry_delay_seconds),
+            )
+            await consume_worker(connection, rabbit, worker_pool, worker, stop=stop)
 
 
 async def run_dlq(settings: Settings, rabbit: RabbitSettings, stop: asyncio.Event) -> None:
@@ -181,7 +174,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands.add_parser("sender")
     commands.add_parser("dlq")
     worker = commands.add_parser("worker")
-    worker.add_argument("--pool", choices=tuple(ROUTES), required=True)
+    worker.add_argument("--pool", type=WorkerPool, choices=tuple(WorkerPool), required=True)
     args = parser.parse_args(argv)
 
     try:
@@ -203,12 +196,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             case "sender":
                 runner = partial(run_sender, settings, rabbit)
             case "worker":
-                runner = partial(
-                    run_worker, settings, rabbit, worker_pool=_POOL.validate_python(args.pool)
-                )
+                runner = partial(run_worker, settings, rabbit, worker_pool=args.pool)
             case "dlq":
                 runner = partial(run_dlq, settings, rabbit)
         asyncio.run(_serve(runner, config.shutdown_grace_seconds))
+    except AnalyzerCatalogError as exc:
+        print(exc, file=sys.stderr)
     except ValidationError, ValueError:
         print("Invalid Project Scan settings.", file=sys.stderr)
     except (
