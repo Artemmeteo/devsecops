@@ -9,7 +9,12 @@ from pydantic import ValidationError
 
 from agenticsec.config import Settings
 
-_MIGRATIONS = ("0001_project_runs.sql", "0002_project_run_dispatch.sql")
+_MIGRATIONS = (
+    "0001_project_runs.sql",
+    "0002_project_run_dispatch.sql",
+    "0003_project_reviews.sql",
+    "0004_project_review_dispatch.sql",
+)
 _LOCK_ID = 0x50726F6A52756E73
 
 

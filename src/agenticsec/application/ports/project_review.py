@@ -1,0 +1,145 @@
+"""Contracts for submitting reviews and reading their history."""
+
+from datetime import datetime, timedelta
+from typing import Literal, Protocol
+from uuid import UUID
+
+from project_review.models import (
+    DataMode,
+    ErrorCode,
+    ReviewInput,
+    ReviewModel,
+    ReviewResult,
+    ScanRef,
+    Version,
+)
+from pydantic import Field, field_validator
+
+type ReviewStatus = Literal["pending_dispatch", "queued", "running", "finished", "failed"]
+
+
+class ReviewSubmission(ReviewModel):
+    review_id: UUID
+    scan: ScanRef
+    idempotency_key: str = Field(min_length=1, repr=False)
+    workflow_version: Version
+    data_mode: DataMode = "metadata_only"
+
+
+class ReviewReceipt(ReviewModel):
+    review_id: UUID
+    status: ReviewStatus
+    replayed: bool
+
+
+class StoredReview(ReviewModel):
+    review_id: UUID
+    scan: ScanRef
+    workflow_version: Version
+    data_mode: DataMode
+    status: ReviewStatus
+    dispatch_generation: int = Field(gt=0)
+    created_at: datetime
+    finished_at: datetime | None
+    result: ReviewResult | None
+    error_code: ErrorCode | None
+
+
+class ReviewStoreError(Exception):
+    """Review persistence or stored identity is invalid."""
+
+
+class ReviewIdempotencyConflictError(ReviewStoreError):
+    """Another run in this project owns the key."""
+
+
+class ReviewAdmissionFullError(ReviewStoreError):
+    """The database-wide unfinished review limit has been reached."""
+
+
+class ReviewStore(Protocol):
+    async def submit(self, submission: ReviewSubmission) -> ReviewReceipt: ...
+
+    async def get_review(
+        self, review_id: UUID, allowed_projects: frozenset[str]
+    ) -> StoredReview | None: ...
+
+
+class ReviewJobMessage(ReviewModel):
+    schema_version: Literal[1]
+    review_id: UUID
+    dispatch_generation: Version
+
+    @field_validator("schema_version", mode="before")
+    @classmethod
+    def check_version_type(cls, value: object) -> int:
+        if type(value) is not int:
+            raise ValueError("invalid_schema_version")
+        return value
+
+
+class ReviewOutboxClaim(ReviewModel):
+    message: ReviewJobMessage
+    lease_token: UUID = Field(repr=False)
+    publish_count: int = Field(ge=0)
+    publish_window: timedelta = Field(ge=timedelta(0))
+
+
+type ReviewPublishOutcome = Literal["confirmed", "rejected", "unroutable", "unknown"]
+type ReviewDispatchOutcome = ReviewPublishOutcome | Literal["expired"]
+type ReviewSettleResult = Literal["confirmed", "retry_scheduled", "failed", "stale"]
+
+
+class ReviewJobPublisher(Protocol):
+    async def publish(self, message: ReviewJobMessage) -> ReviewPublishOutcome: ...
+
+
+class ReviewOutboxStore(Protocol):
+    async def claim_next(self) -> ReviewOutboxClaim | None:
+        """Return a committed lease. Settle a zero publish window as expired."""
+        ...
+
+    async def settle(
+        self, claim: ReviewOutboxClaim, outcome: ReviewDispatchOutcome, retry_delay: timedelta
+    ) -> ReviewSettleResult: ...
+
+
+class ReviewExecutionClaim(ReviewModel):
+    message: ReviewJobMessage
+    lease_token: UUID = Field(repr=False)
+    attempt_count: Version
+    scan: ScanRef
+    workflow_version: Version
+    data_mode: DataMode
+
+
+type ReviewDeliveryOutcome = Literal["finished", "failed", "superseded", "busy", "invalid_delivery"]
+type ReviewClaimResult = ReviewExecutionClaim | ReviewDeliveryOutcome
+type ReviewRenewResult = Literal["renewed", "lease_lost"]
+type ReviewCompleteResult = Literal["finished", "lease_lost", "invalid_result"]
+type ReviewFailResult = Literal["failed", "lease_lost"]
+type ReviewRetryResult = Literal["retry_scheduled", "failed", "lease_lost"]
+
+
+class ReviewExecutionStore(Protocol):
+    async def claim(self, message: ReviewJobMessage) -> ReviewClaimResult: ...
+
+    async def renew(self, message: ReviewJobMessage, lease_token: UUID) -> ReviewRenewResult: ...
+
+    async def complete(
+        self, message: ReviewJobMessage, lease_token: UUID, result: ReviewResult
+    ) -> ReviewCompleteResult: ...
+
+    async def fail(
+        self, message: ReviewJobMessage, lease_token: UUID, reason_code: ErrorCode
+    ) -> ReviewFailResult: ...
+
+    async def schedule_retry(
+        self, message: ReviewJobMessage, lease_token: UUID, reason_code: ErrorCode, delay: timedelta
+    ) -> ReviewRetryResult: ...
+
+    async def finalize_dead_letter(self, message: ReviewJobMessage) -> ReviewDeliveryOutcome: ...
+
+
+class ReviewRunner(Protocol):
+    async def run(self, review: ReviewInput) -> ReviewResult: ...

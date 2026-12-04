@@ -292,7 +292,7 @@ def test_migration_command_upgrades_v1_history_and_parallel_replay_keeps_it(clus
         async with asyncpg.create_pool(dsn, min_size=1) as pool:
             assert await pool.fetchval(
                 "SELECT array_agg(version ORDER BY version) FROM project_run_schema_migrations"
-            ) == [1, 2]
+            ) == [1, 2, 3, 4]
             store: ProjectRunStore = PostgresRunStore(pool)
             assert await store.register_execution(run, "scan") == execution
             assert not await store.finish_attempt(
@@ -311,6 +311,37 @@ def test_migration_command_upgrades_v1_history_and_parallel_replay_keeps_it(clus
             assert (new.id, new.number, new.status) == (retry, 2, "running")
 
     asyncio.run(replay())
+
+
+async def test_parallel_upgrade_from_v2_preserves_existing_run(cluster):
+    database = "upgrade_v2"
+    dsn = cluster.rsplit("/", 1)[0] + "/" + database
+    async with asyncpg.create_pool(cluster, min_size=1) as admin:
+        await admin.execute("CREATE DATABASE upgrade_v2")
+    async with asyncpg.create_pool(dsn, min_size=1) as pool:
+        directory = files("agenticsec.project_runs").joinpath("migrations")
+        for name in ("0001_project_runs.sql", "0002_project_run_dispatch.sql"):
+            await pool.execute(directory.joinpath(name).read_text(encoding="utf-8"))
+        await pool.execute(
+            "CREATE TABLE project_run_schema_migrations (version integer PRIMARY KEY);"
+            "INSERT INTO project_run_schema_migrations VALUES (1), (2)"
+        )
+        run = uuid4()
+        await pool.execute(
+            """INSERT INTO project_runs (id, project_id, snapshot_id, profile_id,
+                profile_version, ci_run_id, idempotency_key, request_hash, accepted_at, omissions)
+               VALUES ($1,'keep',$2,'pilot',1,'ci','old-key',$2,now(),'[]')""",
+            run,
+            "a" * 64,
+        )
+        previous = await pool.fetchrow("SELECT * FROM project_runs WHERE id=$1", run)
+        await asyncio.gather(migrate(dsn), migrate(dsn), migrate(dsn))
+        assert await pool.fetchrow("SELECT * FROM project_runs WHERE id=$1", run) == previous
+        assert await pool.fetchval(
+            "SELECT array_agg(version ORDER BY version) FROM project_run_schema_migrations"
+        ) == [1, 2, 3, 4]
+        assert await pool.fetchval("SELECT count(*) FROM project_reviews") == 0
+        assert await pool.fetchval("SELECT count(*) FROM project_review_outbox") == 0
 
 
 @pytest.fixture
