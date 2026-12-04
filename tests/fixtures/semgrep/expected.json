@@ -1,0 +1,22 @@
+{
+  "version": "1.187.0",
+  "errors": [],
+  "scanned": [
+    "Parameters.java", "Settings.cs", "View.jsx", "View.tsx", "decode.py",
+    "decode.rb", "input.c", "input.cpp", "preview.php", "settings.go"
+  ],
+  "findings": [
+    ["Parameters.java", 12, 13, "gcm-static-iv", "OSS"],
+    ["Settings.cs", 8, 8, "csharp_crypto_rule-CertificateValidationDisabled", "OSS"],
+    ["Settings.cs", 16, 16, "csharp_crypto_rule-WeakCipherAlgorithm", "OSS"],
+    ["View.jsx", 1, 1, "javascript_react_rule-dangerouslysetinnerhtml", "OSS"],
+    ["View.tsx", 1, 1, "javascript_react_rule-dangerouslysetinnerhtml", "OSS"],
+    ["decode.py", 6, 6, "python_deserialization_rule-pickle", "OSS"],
+    ["decode.rb", 4, 4, "codeql-ruby-unsafe-deserialization", "OSS"],
+    ["input.c", 5, 5, "raptor-insecure-api-gets", "OSS"],
+    ["input.cpp", 7, 7, "raptor-insecure-api-gets", "OSS"],
+    ["preview.php", 3, 3, "php-filter-chain-read-from-oracle", "OSS"],
+    ["settings.go", 9, 9, "go_crypto_rule-tlsversion", "OSS"],
+    ["settings.go", 13, 13, "go_crypto_rule-weakkeystrength", "OSS"]
+  ]
+}

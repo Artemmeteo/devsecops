@@ -1,0 +1,62 @@
+x-test-api: &api
+  image: ${SUPPLY_TEST_API:?}
+  pull_policy: never
+services:
+  app: *api
+  project-migrate: *api
+  project-topology: *api
+  project-sender: *api
+  project-dlq: *api
+  postgres:
+    image: postgres@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24
+  rabbitmq:
+    image: rabbitmq@sha256:e27f29f825ac85e01f9971e077ce4c0d08cb97c677be67c8d2970bcb58bfbc08
+    ports: ["127.0.0.1::5672"]
+  supply-chain-registry:
+    image: registry@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e
+  project-worker-dependencies:
+    image: ${SUPPLY_TEST_DEPENDENCIES:?}
+    restart: "no"
+    volumes:
+      - test-release:/release:ro
+  project-worker-image:
+    image: ${SUPPLY_TEST_IMAGE:?}
+    restart: "no"
+    volumes:
+      - test-release:/release:ro
+      - test-auth:/auth:ro
+  release-init:
+    <<: *api
+    network_mode: none
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ${SUPPLY_TEST_RELEASE:?}:/source:ro
+      - test-release:/release
+    command: ["cp", "-R", "/source/.", "/release/"]
+  auth-init:
+    environment:
+      SUPPLY_TEST_AUTH: ${SUPPLY_TEST_AUTH:?}
+    <<: *api
+    user: "0:0"
+    read_only: true
+    network_mode: none
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: [no-new-privileges:true]
+    volumes: [test-auth:/auth]
+  registry-seed:
+    <<: *api
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks: [supply-chain-registry]
+    volumes:
+      - ./tests/fixtures/supply_chain_live/registry_seed.py:/seed.py:ro
+      - ${PROJECT_SUPPLY_CHAIN_TLS_DIR:?}/ca.crt:/etc/ssl/certs/supply-chain-registry-ca.crt:ro
+    command: ["python", "/seed.py"]
+volumes:
+  test-auth:
+  test-release:
