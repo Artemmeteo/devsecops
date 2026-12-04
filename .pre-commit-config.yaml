@@ -14,8 +14,16 @@ repos:
       - id: check-toml
       - id: check-yaml
         args: ["--allow-multiple-documents"]
-        # Trivy's parser test needs an intentionally malformed YAML document.
-        exclude: ^services/config-analyzer/tests/fixtures/trivy/inputs/broken-yaml/pod\.yaml$
+        exclude: >-
+          (?x)^(
+            compose\.project-scan-(code|config)\.yml |
+            services/config-analyzer/tests/fixtures/trivy/inputs/broken-yaml/pod\.yaml
+          )$
+      # Docker Compose defines the !override tag used by these overlays.
+      - id: check-yaml
+        name: check Compose YAML syntax
+        args: ["--unsafe"]
+        files: ^compose\.project-scan-(code|config)\.yml$
       - id: detect-private-key
       # Vendored upstream files must stay byte-identical.
       - id: end-of-file-fixer

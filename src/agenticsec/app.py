@@ -53,7 +53,7 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
         profiles = settings.project_run_profiles
         pool_limits = settings.project_pipeline.pool_limits
-        build_analyzer_catalog().validate_profiles(profiles, ROUTES.keys(), pool_limits)
+        build_analyzer_catalog(settings).validate_profiles(profiles, ROUTES.keys(), pool_limits)
         pool = await pool_factory(settings)
         application.state.database_pool = pool
         log.info(

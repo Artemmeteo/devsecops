@@ -1,0 +1,29 @@
+services:
+  project-worker-code:
+    image: ${COMPOSE_PROJECT_NAME:-agenticsec}-project-scan-code:dev
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: code-worker
+    environment:
+      AGENTICSEC_SEMGREP__CLI_PATH: /opt/semgrep/.venv/bin/semgrep
+      AGENTICSEC_SEMGREP__STAGING_ROOT: /var/lib/agenticsec/semgrep
+      TMPDIR: /var/lib/agenticsec/semgrep
+    tmpfs:
+      - /var/lib/agenticsec/semgrep:size=768m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
+    cpus: 2.0
+    mem_limit: 2g
+    memswap_limit: 2g
+    pids_limit: 128
+    networks: !override [code-internal]
+
+  postgres:
+    networks: [code-internal]
+
+  rabbitmq:
+    networks: [code-internal]
+
+networks:
+  code-internal:
+    driver: bridge
+    internal: true

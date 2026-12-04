@@ -3,14 +3,36 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Self
 
-from pydantic import AmqpDsn, BaseModel, ConfigDict, Field, HttpUrl, PostgresDsn, model_validator
+from pydantic import (
+    AfterValidator,
+    AmqpDsn,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    PostgresDsn,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from agenticsec.infrastructure.analyzers.cli import CliLimits
+from agenticsec.infrastructure.analyzers.workspace import WorkspaceLimits
 from agenticsec.project_inputs.limits import SnapshotUploadLimits
+from agenticsec.project_inputs.models import Digest
 from agenticsec.project_runs.foundation_profile import FOUNDATION_SMOKE
 from agenticsec.project_runs.jobs import WorkerPool
-from agenticsec.project_runs.profiles import AnalyzerProfile
+from agenticsec.project_runs.profiles import AnalyzerProfile, ProfileRef
+from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
+from agenticsec.project_runs.semgrep_profile import CODE_PILOT
+from agenticsec.project_runs.supply_chain_profile import SUPPLY_CHAIN_PILOT
+from agenticsec.project_runs.trivy_profile import CONFIG_PILOT
 from agenticsec.services.project_access import ProjectUploadGrant
+
+_PROJECT_PROFILES = {
+    (profile.profile_id, profile.profile_version): profile
+    for profile in (FOUNDATION_SMOKE, CODE_PILOT, CONFIG_PILOT, SUPPLY_CHAIN_PILOT, PROJECT_PILOT)
+}
 
 
 class Environment(StrEnum):
@@ -29,6 +51,15 @@ class LogLevel(StrEnum):
 
 
 type IntervalSeconds = Annotated[float, Field(gt=0, le=3600)]
+
+
+def _absolute_path(path: Path) -> Path:
+    if not path.is_absolute() or "\0" in str(path):
+        raise ValueError("absolute_path_required")
+    return path
+
+
+AbsolutePath = Annotated[Path, AfterValidator(_absolute_path)]
 
 
 class RabbitSettings(BaseSettings):
@@ -103,6 +134,103 @@ class ProjectPipelineSettings(BaseModel):
         }
 
 
+# Environment variables supply strings. Keep the adapter's model constraints.
+class _SemgrepCliLimits(CliLimits):
+    model_config = ConfigDict(strict=False)
+
+
+class _SemgrepWorkspaceLimits(WorkspaceLimits):
+    model_config = ConfigDict(strict=False)
+
+
+class SemgrepSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    cli_path: AbsolutePath
+    staging_root: AbsolutePath
+    bundle_root: Path | None = None
+    cli_limits: _SemgrepCliLimits = Field(default_factory=_SemgrepCliLimits)
+    workspace_limits: _SemgrepWorkspaceLimits = Field(default_factory=_SemgrepWorkspaceLimits)
+
+    @field_validator("bundle_root", mode="before")
+    @classmethod
+    def empty_bundle_root_uses_default(cls, value: object) -> object:
+        return None if value == "" else value
+
+
+class TrivyConfigSettings(BaseModel):
+    """Worker resources. Presence of these settings enables consumption."""
+
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, allow_inf_nan=False)
+
+    executable: AbsolutePath
+    staging_root: AbsolutePath
+    sandbox_executable: AbsolutePath = Path("/opt/agenticsec/bin/trivy-offline")
+    timeout_seconds: IntervalSeconds = 60
+    max_stdout_bytes: int = Field(default=4 * 1024**2, gt=0)
+    max_stderr_bytes: int = Field(default=256 * 1024, gt=0)
+
+
+class SupplyChainCliLimits(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True, allow_inf_nan=False)
+
+    timeout_seconds: IntervalSeconds
+    max_stdout_bytes: int = Field(ge=0)
+    max_stderr_bytes: int = Field(ge=0)
+
+
+class SupplyChainRuntimeSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    workspace: AbsolutePath
+    scratch_root: AbsolutePath
+    max_scratch_bytes: int = Field(gt=0)
+    binary_dir: AbsolutePath
+    launcher: AbsolutePath
+    launcher_sha256: Digest
+    database_root: AbsolutePath
+    database_manifest_sha256: Digest
+    max_age: timedelta = Field(gt=timedelta(0), le=timedelta(days=5))
+    limits: SupplyChainCliLimits
+
+
+class SupplyChainDependenciesSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    runtime: SupplyChainRuntimeSettings
+    workspace_limits: WorkspaceLimits = Field(default_factory=WorkspaceLimits)
+
+
+class SupplyChainRegistryGrant(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    project_id: str = Field(min_length=1, max_length=256)
+    registry: str = Field(min_length=1, max_length=260)
+    repository_prefix: str = Field(min_length=1, max_length=255)
+
+
+class SupplyChainImageTransferLimits(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
+
+    download_timeout_seconds: IntervalSeconds | None = None
+    max_workspace_bytes: int = Field(default=5 * 1024**3, gt=0)
+    max_metadata_bytes: int = Field(default=4 * 1024**2, gt=0)
+    max_descriptors: int = Field(default=256, gt=0)
+    max_layer_bytes: int = Field(default=1024**3, gt=0)
+    max_total_layer_bytes: int = Field(default=4 * 1024**3, gt=0)
+
+
+class SupplyChainImageSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+
+    runtime: SupplyChainRuntimeSettings
+    authfile: AbsolutePath = Field(repr=False)
+    registry_grants: tuple[SupplyChainRegistryGrant, ...] = Field(default=(), repr=False)
+    transfer_limits: SupplyChainImageTransferLimits = Field(
+        default_factory=SupplyChainImageTransferLimits
+    )
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -126,7 +254,12 @@ class Settings(BaseSettings):
     snapshot_upload_limits: SnapshotUploadLimits = Field(default_factory=SnapshotUploadLimits)
     snapshot_upload_grants: tuple[ProjectUploadGrant, ...] = ()
     foundation_smoke_enabled: bool = False
+    enabled_project_profiles: tuple[ProfileRef, ...] = ()
+    supply_chain_dependencies: SupplyChainDependenciesSettings | None = None
+    supply_chain_image: SupplyChainImageSettings | None = None
     project_pipeline: ProjectPipelineSettings = Field(default_factory=ProjectPipelineSettings)
+    semgrep: SemgrepSettings | None = None
+    trivy_config: TrivyConfigSettings | None = None
 
     @property
     def snapshot_project_ids(self) -> frozenset[str]:
@@ -134,9 +267,38 @@ class Settings(BaseSettings):
 
     @property
     def project_run_profiles(self) -> tuple[AnalyzerProfile, ...]:
-        if self.environment == Environment.development and self.foundation_smoke_enabled:
-            return (FOUNDATION_SMOKE,)
-        return ()
+        profiles = tuple(
+            _PROJECT_PROFILES[ref.profile_id, ref.profile_version]
+            for ref in self.enabled_project_profiles
+        )
+        if (
+            self.environment == Environment.development
+            and self.foundation_smoke_enabled
+            and FOUNDATION_SMOKE not in profiles
+        ):
+            return (*profiles, FOUNDATION_SMOKE)
+        return profiles
+
+    @model_validator(mode="after")
+    def validate_project_profiles(self) -> Self:
+        seen: set[tuple[str, int]] = set()
+        for ref in self.enabled_project_profiles:
+            key = (ref.profile_id, ref.profile_version)
+            if key in seen:
+                raise ValueError(
+                    f"Duplicate project profile '{ref.profile_id}' v{ref.profile_version}"
+                )
+            if key not in _PROJECT_PROFILES:
+                raise ValueError(
+                    f"Unknown project profile '{ref.profile_id}' v{ref.profile_version}"
+                )
+            if (
+                _PROJECT_PROFILES[key] is FOUNDATION_SMOKE
+                and self.environment != Environment.development
+            ):
+                raise ValueError("foundation-smoke requires development")
+            seen.add(key)
+        return self
 
     @model_validator(mode="after")
     def validate_pool_bounds(self) -> Self:

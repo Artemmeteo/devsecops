@@ -35,6 +35,122 @@ API: `http://127.0.0.1:8000`. Документация: `http://127.0.0.1:8000/d
 
 `AGENTICSEC_DATABASE_DSN` обязателен. Без него приложение не запускается.
 
+### Профили Project Scan
+
+`AGENTICSEC_ENABLED_PROJECT_PROFILES` задаёт JSON-список точных пар ID и версии.
+По умолчанию список пуст (`[]`). Неизвестная пара или повтор в списке вызывает
+ошибку конфигурации. В development можно выбрать smoke через `.env`.
+
+```dotenv
+AGENTICSEC_ENABLED_PROJECT_PROFILES='[{"profile_id":"foundation-smoke","profile_version":1}]'
+```
+
+`foundation-smoke` доступен только в development. Здесь его также включает
+`AGENTICSEC_FOUNDATION_SMOKE_ENABLED=true`. При выборе обоими способами профиль
+включается один раз. В других окружениях флаг игнорируется, а явный выбор smoke
+отклоняется.
+
+При развёртывании задайте одинаковый выбор профилей для API и всех процессов
+воркеров. До открытия БД API сверяет маршруты, положительную ёмкость пулов,
+регистрации анализаторов и наборы правил. Воркер проверяет наличие адаптеров
+для всех выбранных шагов своего пула до подключения к БД и RabbitMQ.
+При пустом списке профилей воркеры foundation могут запускаться как обычно.
+
+Для запуска анализа исходников включите `code-pilot` v1.
+
+```dotenv
+AGENTICSEC_ENABLED_PROJECT_PROFILES='[{"profile_id":"code-pilot","profile_version":1}]'
+```
+
+Для проверки профиля API использует метаданные Semgrep и закреплённый набор правил.
+Code-воркер требует extra `code-scan`, Semgrep CE 1.187.0 и абсолютные пути
+к CLI и существующему рабочему каталогу. Порядок установки описан в [Code Analyzer](services/code-analyzer/README.md).
+
+Для анализа конфигураций включите `config-pilot` v1 в
+`AGENTICSEC_ENABLED_PROJECT_PROFILES`. Config-воркер требует extra `config-scan`,
+проверенный Linux-бинарник Trivy 0.77.0 и sandbox launcher.
+Настройки описаны в [Config Analyzer](services/config-analyzer/README.md).
+
+Для анализа зависимостей включите `supply-chain-pilot` v1 и задайте положительные
+ёмкости пулов `dependencies` и `image`. Оба воркера требуют extra `supply-chain-scan`.
+Пул `dependencies` проверяет lockfile через Trivy FS и переданные SBOM через Grype.
+Пул `image` получает разрешённый образ через Skopeo и проверяет его через Trivy Image.
+Настройки выпуска БД и изоляции описаны в [Supply Chain Analyzer](services/supply-chain-analyzer/README.md#офлайн-воркер).
+
+Приём запусков для `project-pilot` v1 закрыт до регистрации Betterleaks.
+
+### Проверочный запуск в Compose
+
+Начните с нового Compose-проекта или закройте приём пилотов в уже работающем API.
+Выберите строку для нужного пилота. Последняя колонка перечисляет сервисы,
+которые нужно запустить перед API.
+
+| Профиль v1 | Оверлей | Потребители |
+| --- | --- | --- |
+| `code-pilot` | `compose.project-scan-code.yml` | `project-worker-code` |
+| `config-pilot` | `compose.project-scan-config.yml` | `project-worker-config` |
+| `supply-chain-pilot` | `compose.project-scan-supply-chain.yml` | `project-worker-dependencies`, `project-worker-image` |
+
+Пример для Code из корня checkout:
+
+```sh
+export COMPOSE_FILE=docker-compose.yml:compose.project-scan.yml:compose.project-scan-code.yml
+export AGENTICSEC_ENABLED_PROJECT_PROFILES='[{"profile_id":"code-pilot","profile_version":1}]'
+docker compose config --quiet
+docker compose build app project-worker-code
+docker compose up -d project-worker-code project-sender project-dlq
+docker compose exec -T rabbitmq rabbitmqctl list_queues -p project-scan name consumers
+```
+
+Для Config замените профиль, оверлей и потребителя по таблице. Для Supply Chain
+сначала подготовьте закреплённые выпуски БД, SHA-256 launcher, TLS и authfile
+по [инструкции пакета](services/supply-chain-analyzer/README.md#docker-воркеры-пилота).
+Задайте `AGENTICSEC_PROJECT_PIPELINE__DEPENDENCIES_CAPACITY=8` и
+`AGENTICSEC_PROJECT_PIPELINE__IMAGE_CAPACITY=1`. Соберите оба образа воркеров,
+добавьте оба сервиса к команде запуска и поднимите `supply-chain-registry`.
+
+В выводе RabbitMQ у каждой выбранной очереди должно быть не менее одного
+потребителя: `project.scan.code`, `project.scan.config` или обе
+`project.scan.dependencies` и `project.scan.image`. После проверки запустите
+API в том же окружении:
+
+```sh
+docker compose up -d --no-deps app
+```
+
+При совместном запуске добавьте все три оверлея в `COMPOSE_FILE` и передайте
+API и всем воркерам один JSON:
+
+```dotenv
+AGENTICSEC_ENABLED_PROJECT_PROFILES='[{"profile_id":"code-pilot","profile_version":1},{"profile_id":"config-pilot","profile_version":1},{"profile_id":"supply-chain-pilot","profile_version":1}]'
+```
+
+В базовом dev-стенде smoke включается через `AGENTICSEC_FOUNDATION_SMOKE_ENABLED=true`.
+
+### Покрытие и отчёты Project Scan
+
+Адаптер проверяет свидетельства анализа, а контракт результата проверяет
+согласованность счётчиков. Пустой список находок сам по себе не подтверждает
+покрытие. Значение `checked` зависит от входа.
+
+- Для исходников Semgrep учитывает файл из `paths.scanned`, если для него
+  не зафиксирован пропуск или ошибка. Отдельное подтверждение успешного разбора
+  не требуется. Исключения политики лежат вне `expected`.
+- Для Config учитываются проверенные файлы конфигурации. Если встроенные
+  подавления невозможно наблюдать, ограничение `inline_suppressions_unobservable`
+  даёт `partial` даже при 1/1. В этом случае счётчики сохраняются, а код
+  ограничения служит причиной неполного результата.
+- Для каждого lockfile нужна проверка именно этого файла (единица `file`).
+  Для SBOM число проверенных компонентов сверяется с инвентарём (`component`).
+  Образ OCI считается проверенным после анализа системных пакетов и библиотек
+  выбранной платформы (`image`).
+
+`GET /api/v1/runs/{run_id}/report` возвращает общий исход, пропуски планирования
+и полные результаты v1 итоговых попыток в порядке плана.
+`GET /api/v1/runs/{run_id}/report/coverage` возвращает в том же порядке пары
+`execution_id` и `result_id` с файловой детализацией или `null`.
+Оба маршрута проверяют доступ к проекту и возвращают 409 до готовности отчёта.
+
 ## История запусков проекта
 
 Перед первым использованием хранилища запусков и после обновления его схемы примените

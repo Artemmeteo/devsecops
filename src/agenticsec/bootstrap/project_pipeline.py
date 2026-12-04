@@ -106,7 +106,14 @@ async def run_worker(
     worker_pool: WorkerPool,
 ) -> None:
     config = settings.project_pipeline
-    async with build_analyzer_catalog().open_pool(worker_pool) as analyzers:
+    required_keys = {
+        step.analyzer_key
+        for profile in settings.project_run_profiles
+        for step in profile.steps
+        if step.worker_pool == worker_pool
+    }
+    catalog = build_analyzer_catalog(settings)
+    async with catalog.open_pool(worker_pool, required_keys=required_keys) as analyzers:
         if settings.snapshot_root is None:
             raise ValueError("snapshot_root_required")
         reader = LocalSnapshotReader(settings.snapshot_root, settings.snapshot_project_ids)

@@ -1,4 +1,6 @@
 x-project-db-env: &project-db-env
+  AGENTICSEC_ENABLED_PROJECT_PROFILES: ${AGENTICSEC_ENABLED_PROJECT_PROFILES:-[]}
+  AGENTICSEC_FOUNDATION_SMOKE_ENABLED: ${AGENTICSEC_FOUNDATION_SMOKE_ENABLED:-false}
   AGENTICSEC_ENVIRONMENT: development
   AGENTICSEC_LOG_LEVEL: ${AGENTICSEC_LOG_LEVEL:-INFO}
   AGENTICSEC_DATABASE_DSN: postgresql://${POSTGRES_USER:-agenticsec}:${POSTGRES_PASSWORD:-local}@postgres:5432/${POSTGRES_DB:-agenticsec}
@@ -67,7 +69,6 @@ services:
     image: *project-image
     environment:
       <<: *project-db-env
-      AGENTICSEC_FOUNDATION_SMOKE_ENABLED: 'true'
     depends_on:
       project-migrate:
         condition: service_completed_successfully

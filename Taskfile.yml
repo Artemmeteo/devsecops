@@ -10,7 +10,7 @@ tasks:
   install:
     desc: Install dependencies strictly from uv.lock
     cmds:
-      - uv sync --frozen --extra secret-scan
+      - uv sync --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan
 
   lint:
     desc: Check code and formatting
@@ -27,7 +27,7 @@ tasks:
   test:
     desc: Run tests with branch coverage
     cmds:
-      - uv run --extra secret-scan pytest -q
+      - uv run --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan pytest -q
 
   check:
     desc: Run all local quality checks
@@ -69,6 +69,42 @@ tasks:
     desc: Stop the Project Scan dev stack and keep its data
     cmds:
       - docker compose -f docker-compose.yml -f compose.project-scan.yml down
+
+  code-analyzer:check:
+    desc: Check the Code Analyzer lock, lint, formatting, types and unit tests
+    dir: services/code-analyzer
+    cmds:
+      - uv lock --check
+      - uv sync --frozen
+      - uv run --no-sync ruff check .
+      - uv run --no-sync ruff format --check .
+      - uv run --no-sync ty check
+      - uv run --no-sync pytest -q tests
+
+  config-analyzer:check:
+    desc: Check the Config Analyzer lock, lint, formatting, types and unit tests
+    dir: services/config-analyzer
+    cmds:
+      - uv sync --locked --python 3.14
+      - uv run --locked ruff check .
+      - uv run --locked ruff format --check .
+      - uv run --locked ty check
+      - uv run --locked pytest -q
+
+  supply-chain:config:
+    desc: Validate the Project Scan Compose overlay for supply chain workers
+    cmds:
+      - docker compose -f docker-compose.yml -f compose.project-scan.yml -f compose.project-scan-supply-chain.yml config --quiet
+
+  supply-chain:check:
+    desc: Check the isolated supply chain analyzer package
+    dir: services/supply-chain-analyzer
+    cmds:
+      - uv sync --locked --inexact
+      - uv run --no-sync ruff check .
+      - uv run --no-sync ruff format --check .
+      - uv run --no-sync ty check
+      - uv run --no-sync pytest -q tests
 
   scanner:install:
     desc: Install the isolated Secret Scanner environment

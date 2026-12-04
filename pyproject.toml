@@ -18,9 +18,15 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+code-scan = ["agenticsec-code-analyzer==0.1.0"]
+config-scan = ["agenticsec-config-analyzer==0.1.0"]
+supply-chain-scan = ["agenticsec-supply-chain-analyzer==0.1.0"]
 secret-scan = ["agenticsec-secret-scanner[client]==0.4.0"]
 
 [tool.uv.sources]
+agenticsec-code-analyzer = { path = "services/code-analyzer", editable = true }
+agenticsec-config-analyzer = { path = "services/config-analyzer", editable = true }
+agenticsec-supply-chain-analyzer = { path = "services/supply-chain-analyzer", editable = true }
 agenticsec-secret-scanner = { path = "services/secret-scanner", editable = true }
 
 [dependency-groups]

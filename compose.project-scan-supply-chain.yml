@@ -1,0 +1,177 @@
+x-supply-chain-env: &supply-chain-env
+  AGENTICSEC_ENABLED_PROJECT_PROFILES: ${AGENTICSEC_ENABLED_PROJECT_PROFILES:-[]}
+  AGENTICSEC_FOUNDATION_SMOKE_ENABLED: ${AGENTICSEC_FOUNDATION_SMOKE_ENABLED:-false}
+  AGENTICSEC_ENVIRONMENT: development
+  AGENTICSEC_LOG_LEVEL: ${AGENTICSEC_LOG_LEVEL:-INFO}
+  AGENTICSEC_DATABASE_DSN: postgresql://${POSTGRES_USER:-agenticsec}:${POSTGRES_PASSWORD:-local}@postgres:5432/${POSTGRES_DB:-agenticsec}
+  AGENTICSEC_DATABASE_POOL_MIN_SIZE: ${AGENTICSEC_DATABASE_POOL_MIN_SIZE:-0}
+  AGENTICSEC_DATABASE_POOL_MAX_SIZE: ${AGENTICSEC_DATABASE_POOL_MAX_SIZE:-10}
+  AGENTICSEC_DATABASE_COMMAND_TIMEOUT_SECONDS: ${AGENTICSEC_DATABASE_COMMAND_TIMEOUT_SECONDS:-5}
+  AGENTICSEC_PROJECT_RABBITMQ_URL: amqp://${PROJECT_SCAN_RABBITMQ_USER:-scan}:${PROJECT_SCAN_RABBITMQ_PASSWORD:-scan-dev}@rabbitmq:5672/project-scan
+  AGENTICSEC_PROJECT_RABBITMQ_QUEUE_MAX_LENGTH: ${AGENTICSEC_PROJECT_RABBITMQ_QUEUE_MAX_LENGTH:-1000}
+  AGENTICSEC_PROJECT_RABBITMQ_QUEUE_TTL_MS: ${AGENTICSEC_PROJECT_RABBITMQ_QUEUE_TTL_MS:-60000}
+  AGENTICSEC_PROJECT_RABBITMQ_DELIVERY_LIMIT: ${AGENTICSEC_PROJECT_RABBITMQ_DELIVERY_LIMIT:-3}
+  AGENTICSEC_PROJECT_RABBITMQ_PREFETCH: ${AGENTICSEC_PROJECT_RABBITMQ_PREFETCH:-1}
+  AGENTICSEC_PROJECT_RABBITMQ_MAX_MESSAGE_BYTES: ${AGENTICSEC_PROJECT_RABBITMQ_MAX_MESSAGE_BYTES:-4096}
+  AGENTICSEC_PROJECT_RABBITMQ_CONFIRM_TIMEOUT: ${AGENTICSEC_PROJECT_RABBITMQ_CONFIRM_TIMEOUT:-5}
+  AGENTICSEC_PROJECT_RABBITMQ_REQUEUE_DELAY: ${AGENTICSEC_PROJECT_RABBITMQ_REQUEUE_DELAY:-1}
+  AGENTICSEC_PROJECT_RABBITMQ_MAX_ATTEMPTS: ${AGENTICSEC_PROJECT_RABBITMQ_MAX_ATTEMPTS:-3}
+  AGENTICSEC_PROJECT_PIPELINE__DEPENDENCIES_CAPACITY: ${AGENTICSEC_PROJECT_PIPELINE__DEPENDENCIES_CAPACITY:-0}
+  AGENTICSEC_PROJECT_PIPELINE__IMAGE_CAPACITY: ${AGENTICSEC_PROJECT_PIPELINE__IMAGE_CAPACITY:-0}
+  AGENTICSEC_PROJECT_PIPELINE__EXECUTION_LEASE_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__EXECUTION_LEASE_SECONDS:-30}
+  AGENTICSEC_PROJECT_PIPELINE__RENEW_INTERVAL_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__RENEW_INTERVAL_SECONDS:-5}
+  AGENTICSEC_PROJECT_PIPELINE__OUTBOX_LEASE_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__OUTBOX_LEASE_SECONDS:-20}
+  AGENTICSEC_PROJECT_PIPELINE__RETRY_DELAY_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__RETRY_DELAY_SECONDS:-1}
+  AGENTICSEC_PROJECT_PIPELINE__STARTUP_TIMEOUT_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__STARTUP_TIMEOUT_SECONDS:-30}
+  AGENTICSEC_PROJECT_PIPELINE__SHUTDOWN_GRACE_SECONDS: ${AGENTICSEC_PROJECT_PIPELINE__SHUTDOWN_GRACE_SECONDS:-10}
+  AGENTICSEC_SNAPSHOT_ROOT: /var/lib/agenticsec/snapshots
+  AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS: ${AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS:-[]}
+  TMPDIR: /work
+
+x-supply-chain-worker: &supply-chain-worker
+  pull_policy: never
+  user: "10001:10001"
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 128
+  cpus: 2
+  stop_grace_period: 75s
+  restart: unless-stopped
+  depends_on:
+    postgres: {condition: service_healthy}
+    rabbitmq: {condition: service_healthy}
+    project-migrate: {condition: service_completed_successfully}
+    project-topology: {condition: service_completed_successfully}
+
+services:
+  postgres:
+    networks: [backend, supply-chain-control]
+
+  rabbitmq:
+    networks: [backend, supply-chain-control]
+
+  project-worker-dependencies:
+    <<: *supply-chain-worker
+    image: ${COMPOSE_PROJECT_NAME:-agenticsec}-dependencies-worker:dev
+    build:
+      context: .
+      target: dependencies-worker
+    command: ["python", "-m", "agenticsec.bootstrap.project_pipeline", "worker", "--pool", "dependencies"]
+    mem_limit: 1g
+    networks: [supply-chain-control]
+    environment:
+      <<: *supply-chain-env
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__WORKSPACE: /work
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__SCRATCH_ROOT: /scratch
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__MAX_SCRATCH_BYTES: '134217728'
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__BINARY_DIR: /opt/agenticsec/bin
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__LAUNCHER: /opt/agenticsec/bin/offline
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__LAUNCHER_SHA256: ${PROJECT_SUPPLY_CHAIN_LAUNCHER_SHA256:-}
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__DATABASE_ROOT: /release
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__DATABASE_MANIFEST_SHA256: ${PROJECT_SUPPLY_CHAIN_DEPENDENCIES_DB_SHA256:-}
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__MAX_AGE: P5D
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__LIMITS__TIMEOUT_SECONDS: '90'
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__LIMITS__MAX_STDOUT_BYTES: '16777216'
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__RUNTIME__LIMITS__MAX_STDERR_BYTES: '65536'
+      AGENTICSEC_SUPPLY_CHAIN_DEPENDENCIES__WORKSPACE_LIMITS: '{"max_total_bytes":201326592}'
+    tmpfs:
+      - /work:size=256m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
+      - /scratch:size=128m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
+    volumes:
+      - snapshot-data:/var/lib/agenticsec/snapshots:ro
+      - supply-chain-dependencies-db:/release:ro
+
+  project-worker-image:
+    <<: *supply-chain-worker
+    image: ${COMPOSE_PROJECT_NAME:-agenticsec}-image-worker:dev
+    build:
+      context: .
+      target: image-worker
+    command: ["python", "-m", "agenticsec.bootstrap.project_pipeline", "worker", "--pool", "image"]
+    mem_limit: 2g
+    networks: [supply-chain-control, supply-chain-registry]
+    environment:
+      <<: *supply-chain-env
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__WORKSPACE: /staging
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__SCRATCH_ROOT: /work
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__MAX_SCRATCH_BYTES: '134217728'
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__BINARY_DIR: /opt/agenticsec/bin
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__LAUNCHER: /opt/agenticsec/bin/offline
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__LAUNCHER_SHA256: ${PROJECT_SUPPLY_CHAIN_LAUNCHER_SHA256:-}
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__DATABASE_ROOT: /release
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__DATABASE_MANIFEST_SHA256: ${PROJECT_SUPPLY_CHAIN_IMAGE_DB_SHA256:-}
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__MAX_AGE: P5D
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__LIMITS__TIMEOUT_SECONDS: '120'
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__LIMITS__MAX_STDOUT_BYTES: '16777216'
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__RUNTIME__LIMITS__MAX_STDERR_BYTES: '65536'
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__TRANSFER_LIMITS: '{"download_timeout_seconds":90,"max_workspace_bytes":536870912,"max_descriptors":128,"max_layer_bytes":134217728,"max_total_layer_bytes":503316480}'
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__AUTHFILE: /auth/auth.json
+      AGENTICSEC_SUPPLY_CHAIN_IMAGE__REGISTRY_GRANTS: ${PROJECT_SUPPLY_CHAIN_REGISTRY_GRANTS:-[]}
+    tmpfs:
+      - /work:size=128m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
+      - /staging:size=768m,mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
+    volumes:
+      - snapshot-data:/var/lib/agenticsec/snapshots:ro
+      - supply-chain-image-db:/release:ro
+      - supply-chain-auth:/auth:ro
+      - type: bind
+        source: ${PROJECT_SUPPLY_CHAIN_TLS_DIR:-./.local/supply-chain/tls}/ca.crt
+        target: /etc/ssl/certs/supply-chain-registry-ca.crt
+        read_only: true
+        bind: {create_host_path: false}
+
+  supply-chain-registry:
+    image: registry:3.0.0
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    networks:
+      supply-chain-registry:
+        aliases: [registry.supply-chain.test]
+    environment:
+      REGISTRY_HTTP_ADDR: '0.0.0.0:5000'
+      REGISTRY_HTTP_TLS_CERTIFICATE: /certs/server.crt
+      REGISTRY_HTTP_TLS_KEY: /certs/server.key
+      REGISTRY_STORAGE_REDIRECT_DISABLE: 'true'
+      REGISTRY_LOG_LEVEL: warn
+      REGISTRY_LOG_ACCESSLOG_DISABLED: 'true'
+      OTEL_TRACES_EXPORTER: none
+    volumes:
+      - supply-chain-registry-data:/var/lib/registry
+      - type: bind
+        source: ${PROJECT_SUPPLY_CHAIN_TLS_DIR:-./.local/supply-chain/tls}/server.crt
+        target: /certs/server.crt
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${PROJECT_SUPPLY_CHAIN_TLS_DIR:-./.local/supply-chain/tls}/server.key
+        target: /certs/server.key
+        read_only: true
+        bind: {create_host_path: false}
+
+volumes:
+  supply-chain-dependencies-db:
+    external: true
+    name: ${PROJECT_SUPPLY_CHAIN_DEPENDENCIES_DB_VOLUME:-agenticsec-supply-chain-dependencies-db}
+  supply-chain-image-db:
+    external: true
+    name: ${PROJECT_SUPPLY_CHAIN_IMAGE_DB_VOLUME:-agenticsec-supply-chain-image-db}
+  supply-chain-auth:
+    external: true
+    name: ${PROJECT_SUPPLY_CHAIN_AUTH_VOLUME:-agenticsec-supply-chain-auth}
+  supply-chain-registry-data:
+
+networks:
+  supply-chain-control:
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  supply-chain-registry:
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated

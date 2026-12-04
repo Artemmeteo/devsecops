@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -8,6 +9,44 @@ from agenticsec.project_inputs.limits import SnapshotUploadLimits
 from agenticsec.project_inputs.models import MAX_BLOB_BYTES, MAX_FILES, MAX_SNAPSHOT_BYTES
 from agenticsec.project_runs.jobs import WorkerPool
 from tests.fakes import DATABASE_DSN
+
+
+def test_project_profiles_default_to_empty_and_resolve_json_in_order(monkeypatch):
+    settings = Settings(database_dsn=DATABASE_DSN)
+    assert settings.enabled_project_profiles == settings.project_run_profiles == ()
+    ids = ["project-pilot", "config-pilot", "code-pilot", "supply-chain-pilot"]
+    refs = [{"profile_id": name, "profile_version": 1} for name in ids]
+    monkeypatch.setenv("AGENTICSEC_ENABLED_PROJECT_PROFILES", json.dumps(refs))
+    selected = Settings(database_dsn=DATABASE_DSN, environment="production").project_run_profiles
+    assert [(p.profile_id, p.profile_version) for p in selected] == [(name, 1) for name in ids]
+
+
+@pytest.mark.parametrize(
+    ("refs", "error"),
+    [
+        ([{"profile_id": "code-pilot", "profile_version": 1}] * 2, "Duplicate"),
+        ([{"profile_id": "unknown", "profile_version": 1}], "Unknown"),
+        ([{"profile_id": "code-pilot", "profile_version": 2}], "Unknown"),
+        ([{"profile_id": "code-pilot", "profile_version": "1"}], "profile_version"),
+        ([{"profile_id": "code-pilot", "profile_version": 0}], "profile_version"),
+        ([{"profile_id": "code-pilot", "profile_version": 1, "steps": []}], "extra_forbidden"),
+    ],
+)
+def test_invalid_project_profile_selection_is_rejected(refs, error):
+    with pytest.raises(ValidationError, match=error):
+        Settings(database_dsn=DATABASE_DSN, enabled_project_profiles=refs)
+
+
+def test_explicit_smoke_and_legacy_flag_enable_one_development_profile(monkeypatch):
+    monkeypatch.setenv("AGENTICSEC_FOUNDATION_SMOKE_ENABLED", "true")
+    monkeypatch.setenv(
+        "AGENTICSEC_ENABLED_PROJECT_PROFILES",
+        '[{"profile_id":"foundation-smoke","profile_version":1}]',
+    )
+    (profile,) = Settings(database_dsn=DATABASE_DSN).project_run_profiles
+    assert profile.profile_id == "foundation-smoke"
+    with pytest.raises(ValidationError, match="requires development"):
+        Settings(database_dsn=DATABASE_DSN, environment="production")
 
 
 def test_settings_read_prefixed_environment(monkeypatch: pytest.MonkeyPatch) -> None:

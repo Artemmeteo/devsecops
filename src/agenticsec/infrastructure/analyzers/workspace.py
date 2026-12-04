@@ -16,6 +16,7 @@ from agenticsec.project_inputs.models import (
     MAX_FILES,
     MAX_SNAPSHOT_BYTES,
     Manifest,
+    SbomRef,
     SourceFileRef,
     relative_path,
 )
@@ -37,6 +38,12 @@ class MaterializedSourceTree:
 
     root: Path
     paths: tuple[str, ...]
+
+    async def read_contents(self) -> dict[str, bytes]:
+        def read() -> dict[str, bytes]:
+            return {path: (self.root / path).read_bytes() for path in self.paths}
+
+        return await run_workspace_io(read)
 
 
 class WorkspaceError(ValueError):
@@ -86,7 +93,7 @@ def _write_file(root: Path, file: SourceFileRef, data: bytes) -> None:
         stream.write(data)
 
 
-async def _run_io[T](operation: Callable[[], T]) -> T:
+async def run_workspace_io[T](operation: Callable[[], T]) -> T:
     worker = asyncio.create_task(asyncio.to_thread(operation))
     try:
         return await asyncio.shield(worker)
@@ -103,6 +110,20 @@ async def _run_io[T](operation: Callable[[], T]) -> T:
 
 
 @asynccontextmanager
+async def temporary_workspace(staging_root: Path) -> AsyncIterator[Path]:
+    """Own a private directory through cancellation of creation, use and cleanup."""
+    cleanup = ExitStack()
+
+    def create_root() -> Path:
+        return Path(cleanup.enter_context(TemporaryDirectory(dir=staging_root)))
+
+    try:
+        yield await run_workspace_io(create_root)
+    finally:
+        await run_workspace_io(cleanup.close)
+
+
+@asynccontextmanager
 async def materialize_source_tree(
     snapshot: VerifiedSnapshot,
     target: SourceTreeTarget,
@@ -113,17 +134,21 @@ async def materialize_source_tree(
 ) -> AsyncIterator[MaterializedSourceTree]:
     """Create a private project-relative tree under an existing staging directory."""
     files = _select_files(snapshot.manifest, target, limits, selected_paths)
-    cleanup = ExitStack()
-
-    def create_root() -> Path:
-        return Path(cleanup.enter_context(TemporaryDirectory(dir=staging_root)))
-
-    try:
-        root = await _run_io(create_root)
+    async with temporary_workspace(staging_root) as root:
         for file in files:
             data = await snapshot.read_blob(file.blob)
-            await _run_io(partial(_write_file, root, file, data))
+            await run_workspace_io(partial(_write_file, root, file, data))
             del data
         yield MaterializedSourceTree(root, tuple(file.path for file in files))
-    finally:
-        await _run_io(cleanup.close)
+
+
+@asynccontextmanager
+async def materialize_sbom(
+    snapshot: VerifiedSnapshot, ref: SbomRef, *, staging_root: Path
+) -> AsyncIterator[Path]:
+    file = SourceFileRef(path="sbom.json", blob=ref.blob)
+    async with temporary_workspace(staging_root) as root:
+        data = await snapshot.read_blob(ref.blob)
+        await run_workspace_io(partial(_write_file, root, file, data))
+        del data
+        yield root / file.path

@@ -1,0 +1,29 @@
+services:
+  project-worker-config:
+    image: ${COMPOSE_PROJECT_NAME:-agenticsec}-project-scan-config:dev
+    build:
+      context: .
+      target: config-worker
+    user: "10001:10001"
+    cpus: ${PROJECT_CONFIG_CPUS:-2}
+    mem_limit: ${PROJECT_CONFIG_MEMORY:-1g}
+    pids_limit: ${PROJECT_CONFIG_PIDS:-128}
+    tmpfs:
+      - /work:size=${PROJECT_CONFIG_TMPFS:-256m},mode=0700,uid=10001,gid=10001,noexec,nosuid,nodev
+    environment:
+      TMPDIR: /work
+      AGENTICSEC_TRIVY_CONFIG__STAGING_ROOT: /work
+      AGENTICSEC_TRIVY_CONFIG__EXECUTABLE: /opt/agenticsec/bin/trivy
+      AGENTICSEC_TRIVY_CONFIG__SANDBOX_EXECUTABLE: /opt/agenticsec/bin/trivy-offline
+    networks: !override [config-internal]
+
+  postgres:
+    networks: [config-internal]
+
+  rabbitmq:
+    networks: [config-internal]
+
+networks:
+  config-internal:
+    driver: bridge
+    internal: true
