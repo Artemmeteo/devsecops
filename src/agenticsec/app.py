@@ -3,6 +3,7 @@ import logging
 from collections.abc import AsyncGenerator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from datetime import timedelta
 from pathlib import Path
 from tempfile import TemporaryFile
 
@@ -49,6 +50,8 @@ def _prepare_snapshot_storage(root: Path) -> Path:
 
 
 def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI:
+    review_settings = settings.project_review
+
     @asynccontextmanager
     async def lifespan(application: FastAPI) -> AsyncGenerator[None]:
         profiles = settings.project_run_profiles
@@ -65,6 +68,7 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
         try:
             application.state.project_runs = None
             application.state.run_queries = None
+            application.state.project_reviews = None
             if isinstance(pool, asyncpg.Pool):
                 submissions = PostgresRunSubmissionStore(
                     pool,
@@ -80,7 +84,27 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
                     else None
                 )
                 application.state.project_runs = ProjectRuns(submissions, profiles, reader)
-                application.state.run_queries = PostgresRunQueries(pool)
+                run_queries = PostgresRunQueries(pool)
+                application.state.run_queries = run_queries
+                if review_settings is not None:
+                    from agenticsec.infrastructure.project_review.postgres import (
+                        PostgresReviewStore,
+                    )
+                    from agenticsec.infrastructure.project_review.project_scan import (
+                        ProjectScanReportReader,
+                    )
+                    from agenticsec.services.project_reviews import ProjectReviews
+
+                    application.state.project_reviews = ProjectReviews(
+                        ProjectScanReportReader(run_queries),
+                        PostgresReviewStore(
+                            pool,
+                            review_settings.max_pending_reviews,
+                            timedelta(seconds=review_settings.dispatch_timeout_seconds),
+                        ),
+                        review_settings.workflow_version,
+                        excerpt_projects=review_settings.excerpt_project_ids,
+                    )
             limits = settings.snapshot_upload_limits
             with ThreadPoolExecutor(max_workers=limits.max_concurrent_uploads) as executor:
                 application.state.snapshot_uploads = None
@@ -123,6 +147,10 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
     application.include_router(version_router)
     application.include_router(snapshots_router)
     application.include_router(runs_router)
+    if review_settings is not None:
+        from agenticsec.api.project_reviews import router as reviews_router
+
+        application.include_router(reviews_router)
     return application
 
 
