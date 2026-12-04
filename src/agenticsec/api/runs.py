@@ -1,4 +1,3 @@
-import re
 from typing import Annotated, cast
 from uuid import UUID
 
@@ -15,6 +14,7 @@ from agenticsec.services.project_access import ProjectAccessError
 from agenticsec.services.project_runs import ProfileNotFoundError, ProjectRuns
 
 from .project_access import allowed_projects, project_error
+from .project_requests import IDEMPOTENCY_KEY_PARAMETER, read_idempotency_key
 from .project_schemas import (
     CreateRunRequest,
     ExecutionCoverage,
@@ -27,7 +27,6 @@ from .project_schemas import (
 
 router = APIRouter(tags=["project runs"])
 AllowedProjects = Annotated[frozenset[str], Depends(allowed_projects)]
-_KEY_PATTERN = r"^[!-~]{1,128}$"
 _MAX_BODY_BYTES = 64 * 1024
 _RETRY = {"Retry-After": "1"}
 
@@ -46,14 +45,7 @@ def _errors(*statuses: int) -> dict[int, dict[str, type[ProjectApiError]]]:
             "required": True,
             "content": {"application/json": {"schema": CreateRunRequest.model_json_schema()}},
         },
-        "parameters": [
-            {
-                "in": "header",
-                "name": "Idempotency-Key",
-                "required": True,
-                "schema": {"type": "string", "pattern": _KEY_PATTERN, "maxLength": 128},
-            }
-        ],
+        "parameters": [IDEMPOTENCY_KEY_PARAMETER],
     },
 )
 async def create_run(
@@ -61,8 +53,8 @@ async def create_run(
 ) -> RunAccepted | JSONResponse:
     if project_id not in projects:
         raise ProjectAccessError("project_access_denied")
-    keys = request.headers.getlist("idempotency-key")
-    if len(keys) != 1 or not re.fullmatch(_KEY_PATTERN, keys[0]):
+    key = read_idempotency_key(request.headers)
+    if key is None:
         return project_error(400, "invalid_idempotency_key")
     if (
         request.headers.get("content-type", "").partition(";")[0].strip().lower()
@@ -85,7 +77,7 @@ async def create_run(
     except ValidationError:
         return project_error(422, "invalid_run_request")
     try:
-        receipt = await service.create(project_id, dto, keys[0])
+        receipt = await service.create(project_id, dto, key)
     except IdempotencyConflictError:
         return project_error(409, "idempotency_conflict")
     except RunAdmissionFullError:
