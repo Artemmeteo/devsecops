@@ -210,6 +210,152 @@ uv run --frozen python -m agenticsec.project_runs.migrate
 PROJECT_RUNS_TEST_POSTGRES=1 uv run --frozen --extra secret-scan pytest tests/test_project_runs*.py --no-cov
 ```
 
+## Ручное ревью отчёта Project Scan
+
+Ручки ревью включаются явно. Для локального API задайте в `.env` блок
+настроек и разрешите bearer-токену доступ к проекту через
+`AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS`.
+
+```dotenv
+AGENTICSEC_PROJECT_REVIEW='{"workflow_version":1,"max_pending_reviews":32}'
+```
+
+До старта API примените миграции к `AGENTICSEC_DATABASE_DSN`.
+
+```bash
+uv run --frozen --extra project-review python -m agenticsec.project_runs.migrate
+uv run --frozen --extra project-review uvicorn --factory agenticsec.app:get_app
+```
+
+`POST /api/v1/runs/{run_id}/reviews` принимает пустое тело и один
+`Idempotency-Key` длиной 1–128 печатных ASCII-символов без пробела.
+Ответ `202` содержит ID ревью, текущий статус и заголовок `Location`
+с адресом `GET /api/v1/reviews/{review_id}`. Повтор с тем же ключом и запуском
+возвращает тот же ID с сохранённым режимом ревью даже после изменения разрешений.
+Приём создаёт `pending_dispatch`, подтверждение публикации
+переводит ревью в `queued`, захват воркером — в `running`. Воркер может получить
+доставку до подтверждения и перейти сразу из `pending_dispatch` в `running`.
+GET возвращает итоговый `ReviewResult` при `finished` или код ошибки при `failed`.
+`max_pending_reviews` ограничивает число
+незавершённых ревью во всех проектах.
+
+При создании ревью API записывает в outbox срок доставки (`dispatch_timeout_seconds`,
+по умолчанию 60 секунд). Для отправителя предусмотрена аренда `outbox_lease_seconds`
+(20 секунд). Для выполнения ревью заданы `execution_lease_seconds` (30 секунд),
+`renew_interval_seconds` (5 секунд), `execution_timeout_seconds` (120 секунд)
+и `max_attempts` (3). Интервал продления должен быть короче аренды выполнения.
+
+Для запуска API, миграций, топологии, sender и обработчика DLQ в общем
+стенде Project Scan включите `AGENTICSEC_PROJECT_REVIEW` и выполните
+
+```bash
+docker compose -f docker-compose.yml -f compose.project-scan.yml -f compose.project-review.yml up --build -d
+```
+
+Локально задайте `AGENTICSEC_PROJECT_RABBITMQ_URL` с тем же vhost, что у Scan.
+Для установки политики также нужен `AGENTICSEC_PROJECT_RABBITMQ_MANAGEMENT_URL`.
+После миграции выполните `topology`, затем запустите `sender` и `dlq` в отдельных
+процессах. Аренда отправителя должна превышать сумму тайм-аутов подтверждения
+брокера и команды PostgreSQL.
+
+```bash
+uv run --frozen --extra project-review python -m agenticsec.bootstrap.project_review topology
+uv run --frozen --extra project-review python -m agenticsec.bootstrap.project_review sender
+uv run --frozen --extra project-review python -m agenticsec.bootstrap.project_review dlq
+```
+
+Ревью сохраняет исходы сканеров, включая `partial`. Пока воркер отсутствует,
+доставка по истечении TTL попадает в DLQ.
+Доставка допускает повторы. При временном сбое воркер атомарно создаёт
+новое поколение в `pending_dispatch`. Для каждого `review_id` сохраняется
+один терминальный итог, а вызов роли при сбое может повториться.
+
+### Воркер с моделями OpenRouter
+
+Задайте JSON `AGENTICSEC_PROJECT_REVIEW_WORKER`. Для смены модели
+верификатора измените `models.evidence.model_id`, для автора рекомендаций —
+`models.recommendations.model_id`. В каждом блоке задайте `allowed_endpoints`
+для выбранной модели. Ниже пример со значениями, которые нужно заменить.
+
+```dotenv
+AGENTICSEC_PROJECT_REVIEW_WORKER='{"allowed_projects":["demo"],"max_groups":4,"models":{"evidence":{"provider":"openrouter","model_id":"vendor/evidence-model","prompt_version":1,"allowed_endpoints":["evidence-endpoint"]},"recommendations":{"provider":"openrouter","model_id":"vendor/recommendation-model","prompt_version":1,"allowed_endpoints":["recommendation-endpoint"]}}}'
+```
+
+Проектный grant разрешает клиенту создать и прочитать ревью через API.
+`allowed_projects` отдельно разрешает воркеру передавать метаданные проекта
+настроенным моделям и маршрутам обеих ролей. По умолчанию список пуст.
+Воркер берёт проект из сохранённой заявки и при отказе сохраняет
+`review_metadata_denied`. `max_groups` допускает от 0 до 16, по умолчанию 4.
+
+#### Разрешение на фрагменты исходников
+
+По умолчанию `excerpt_grants` пуст, и API сохраняет новые ревью в режиме
+`metadata_only`. Для проекта с разрешением API сохраняет `approved_excerpts`
+после проверки доступа к проекту и готовности отчёта. Укажите по одной записи
+на проект с конкретной моделью верификатора вида `vendor/model` и списком
+разрешённых фильтров OpenRouter. Пример с условными значениями, согласованный
+с настройками воркера выше.
+
+```dotenv
+AGENTICSEC_PROJECT_REVIEW__EXCERPT_GRANTS='[{"project_id":"demo","provider":"openrouter","model_id":"vendor/evidence-model","allowed_endpoints":["evidence-endpoint"]}]'
+```
+
+Для запроса фрагментов каждый фактический фильтр `only` должен совпадать с
+разрешённым фильтром или быть его потомком по сегментам через `/`. Разрешение
+`host/fp8` покрывает `host/fp8/us`, а запрос с `only: ["host"]` требует
+разрешения на весь `host`. Используйте самый узкий фильтр, который соответствует
+согласованному набору маршрутов. [Правила маршрутизации OpenRouter](https://openrouter.ai/docs/guides/routing/provider-selection#targeting-specific-provider-endpoints)
+
+Для ключа и группы моделей этого маршрута задайте в настройках приватности
+или guardrail OpenRouter **ZDR only**. Отключите **Allow Safety Retention**.
+Воркер передаёт `zdr: true`, `data_collection: "deny"`, `require_parameters: true`,
+согласованный `only` и `allow_fallbacks: false` в запросах верификатора с
+фрагментами. Выбор ZDR only применяется на стороне OpenRouter.
+[Настройки ZDR в OpenRouter](https://openrouter.ai/docs/guides/features/zdr#allowing-or-excluding-safety-retention)
+
+Воркер читает конфигурацию при старте. Для отзыва разрешения обновите настройки
+API и перезапустите воркеры с новой конфигурацией. В Compose после изменения
+переменных окружения пересоздайте контейнеры, чтобы они получили новые значения.
+При захвате сохранённого `approved_excerpts` воркер сверяет действующее
+разрешение с настроенной моделью и маршрутом. Отзыв или несовпадение приводит к
+`review_excerpts_denied` до чтения снимка и вызова роли. Сохранённые ревью
+`metadata_only` продолжают выполняться в этом режиме.
+
+Compose монтирует `snapshot-data` в `review-worker` только для чтения.
+Для локального воркера задайте `AGENTICSEC_SNAPSHOT_ROOT` на то же хранилище
+снимков, которое использует Project Scan.
+
+#### Запуск
+
+Передайте `OPENROUTER_API_KEY` через окружение воркера. Для Compose включите
+профиль `review-llm`. API, sender и DLQ используют образ без Pydantic AI.
+
+```bash
+docker compose -f docker-compose.yml -f compose.project-scan.yml -f compose.project-review.yml --profile review-llm up --build -d
+```
+
+Для локального процесса после настройки БД, RabbitMQ и топологии выполните
+
+```bash
+uv run --frozen --extra project-review-llm python -m agenticsec.bootstrap.project_review worker
+```
+
+Учебный шлюз доступен в отдельном smoke-тесте со встроенным синтетическим
+отчётом. Задайте `EDUCATION_GATEWAY_API_KEY` в окружении и включите обычный
+режим или отдельный opt-in для medium. Стандартный воркер принимает OpenRouter
+для обеих ролей. [Настройки и лимиты моделей](services/project-review/README.md#клиенты-моделей)
+
+```bash
+PROJECT_REVIEW_TEST_EDUCATION_GATEWAY=1 uv run --project services/project-review --locked --extra llm pytest -q services/project-review/tests/test_education_gateway_live.py
+PROJECT_REVIEW_TEST_EDUCATION_MEDIUM=1 uv run --project services/project-review --locked --extra llm pytest -q services/project-review/tests/test_education_gateway_live.py
+```
+
+Сквозной тест создаёт отдельный Compose-проект и запускает воркер с тестовыми ролями.
+
+```bash
+PROJECT_REVIEW_TEST_DOCKER=1 uv run --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan --extra project-review-llm pytest --no-cov tests/test_project_review_pipeline_live.py
+```
+
 ## API
 
 | Запрос | Ответ |

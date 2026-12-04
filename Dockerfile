@@ -200,4 +200,20 @@ COPY --from=application /usr/share/common-licenses/Apache-2.0 /opt/agenticsec/li
 RUN /opt/agenticsec/bin/skopeo --version
 CMD ["python", "-m", "agenticsec.bootstrap.project_pipeline", "worker", "--pool", "image"]
 
+FROM application AS project-review-runtime
+USER root
+COPY services/project-review/pyproject.toml services/project-review/README.md ./services/project-review/
+COPY services/project-review/src ./services/project-review/src
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --extra project-review
+USER 10001:10001
+
+FROM project-review-runtime AS project-review-worker
+USER root
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --extra project-review-llm
+USER 10001:10001
+HEALTHCHECK NONE
+CMD ["python", "-m", "agenticsec.bootstrap.project_review", "worker"]
+
 FROM application AS app

@@ -21,3 +21,4 @@ tests
 !services/code-analyzer/rules/semgrep/README.md
 !services/config-analyzer/README.md
 !services/supply-chain-analyzer/README.md
+!services/project-review/README.md
