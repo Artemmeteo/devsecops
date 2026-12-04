@@ -1,0 +1,8 @@
+[project]
+name = "example-app"
+version = "1.0.0"
+requires-python = ">=3.12"
+dependencies = ["urllib3==1.26.5"]
+
+[tool.poetry.group.dev.dependencies]
+pytest = "8.3.4"

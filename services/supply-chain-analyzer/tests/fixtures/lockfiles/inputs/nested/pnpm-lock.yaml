@@ -1,0 +1,20 @@
+lockfileVersion: '9.0'
+
+importers:
+  .:
+    dependencies:
+      lodash:
+        specifier: 4.17.20
+        version: 4.17.20
+    devDependencies:
+      minimist:
+        specifier: 1.2.0
+        version: 1.2.0
+
+packages:
+  lodash@4.17.20: {}
+  minimist@1.2.0: {}
+
+snapshots:
+  lodash@4.17.20: {}
+  minimist@1.2.0: {}

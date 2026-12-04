@@ -1,0 +1,1 @@
+locals { label = "example" }

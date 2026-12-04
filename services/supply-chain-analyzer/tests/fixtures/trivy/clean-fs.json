@@ -1,0 +1,25 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.77.0"
+  },
+  "ArtifactType": "filesystem",
+  "Results": [
+    {
+      "Target": "package-lock.json",
+      "Class": "lang-pkgs",
+      "Type": "npm",
+      "Packages": [
+        {
+          "ID": "example-widget@1.2.3",
+          "Name": "example-widget",
+          "Identifier": {
+            "PURL": "pkg:npm/example-widget@1.2.3",
+            "UID": "452342dc8653bf1b"
+          },
+          "Version": "1.2.3"
+        }
+      ]
+    }
+  ]
+}

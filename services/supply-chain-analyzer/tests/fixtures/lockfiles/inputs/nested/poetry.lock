@@ -1,0 +1,22 @@
+[[package]]
+name = "urllib3"
+version = "1.26.5"
+description = ""
+optional = false
+python-versions = ">=3.7"
+groups = ["main"]
+files = []
+
+[[package]]
+name = "pytest"
+version = "8.3.4"
+description = ""
+optional = false
+python-versions = ">=3.8"
+groups = ["dev"]
+files = []
+
+[metadata]
+lock-version = "2.1"
+python-versions = ">=3.12"
+content-hash = "0000000000000000000000000000000000000000000000000000000000000000"

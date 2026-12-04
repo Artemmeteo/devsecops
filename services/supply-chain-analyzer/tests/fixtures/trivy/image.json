@@ -1,0 +1,91 @@
+{
+  "SchemaVersion": 2,
+  "Trivy": {
+    "Version": "0.77.0"
+  },
+  "ArtifactType": "container_image",
+  "Metadata": {
+    "OS": {
+      "Family": "debian",
+      "Name": "12.5"
+    },
+    "ImageConfig": {
+      "os": "linux"
+    }
+  },
+  "Results": [
+    {
+      "Target": "vuln-image.tar (debian 12.5)",
+      "Class": "os-pkgs",
+      "Type": "debian",
+      "Packages": [
+        {
+          "ID": "libssl3@3.0.11-1~deb12u2",
+          "Name": "libssl3",
+          "Identifier": {
+            "PURL": "pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&distro=debian-12.5",
+            "UID": "c98fa46f0d54e6ed"
+          },
+          "Version": "3.0.11",
+          "Release": "1~deb12u2",
+          "Arch": "amd64",
+          "Layer": {
+            "DiffID": "sha256:6612321f4c14b6a94f9f0f4a546ffa6ddf713fb1a0106e5f1946f2f5e071b50a"
+          }
+        },
+        {
+          "ID": "openssl@3.0.11-1~deb12u2",
+          "Name": "openssl",
+          "Identifier": {
+            "PURL": "pkg:deb/debian/openssl@3.0.11-1~deb12u2?arch=amd64&distro=debian-12.5",
+            "UID": "483b6222982c05e4"
+          },
+          "Version": "3.0.11",
+          "Release": "1~deb12u2",
+          "Arch": "amd64",
+          "Layer": {
+            "DiffID": "sha256:6612321f4c14b6a94f9f0f4a546ffa6ddf713fb1a0106e5f1946f2f5e071b50a"
+          }
+        }
+      ],
+      "Vulnerabilities": [
+        {
+          "VulnerabilityID": "CVE-2025-27587",
+          "PkgID": "libssl3@3.0.11-1~deb12u2",
+          "PkgName": "libssl3",
+          "PkgIdentifier": {
+            "PURL": "pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=amd64&distro=debian-12.5",
+            "UID": "c98fa46f0d54e6ed"
+          },
+          "InstalledVersion": "3.0.11-1~deb12u2",
+          "Layer": {
+            "DiffID": "sha256:6612321f4c14b6a94f9f0f4a546ffa6ddf713fb1a0106e5f1946f2f5e071b50a"
+          },
+          "SeveritySource": "debian",
+          "Severity": "LOW",
+          "DataSource": {
+            "ID": "debian"
+          }
+        },
+        {
+          "VulnerabilityID": "CVE-2025-27587",
+          "PkgID": "openssl@3.0.11-1~deb12u2",
+          "PkgName": "openssl",
+          "PkgIdentifier": {
+            "PURL": "pkg:deb/debian/openssl@3.0.11-1~deb12u2?arch=amd64&distro=debian-12.5",
+            "UID": "483b6222982c05e4"
+          },
+          "InstalledVersion": "3.0.11-1~deb12u2",
+          "Layer": {
+            "DiffID": "sha256:6612321f4c14b6a94f9f0f4a546ffa6ddf713fb1a0106e5f1946f2f5e071b50a"
+          },
+          "SeveritySource": "debian",
+          "Severity": "LOW",
+          "DataSource": {
+            "ID": "debian"
+          }
+        }
+      ]
+    }
+  ]
+}

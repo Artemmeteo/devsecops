@@ -1,0 +1,32 @@
+{
+  "version": "0.77.0",
+  "source": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/",
+  "license": "Apache-2.0",
+  "license_url": "https://github.com/aquasecurity/trivy/blob/v0.77.0/LICENSE",
+  "checks": {
+    "source": "embedded",
+    "module": "github.com/aquasecurity/trivy-checks",
+    "version": "v1.12.2-0.20261130103318-671ed08f30d4",
+    "license": "MIT",
+    "license_url": "https://github.com/aquasecurity/trivy-checks/blob/671ed08f30d4300f972f136df7b2679f5952af85/LICENSE"
+  },
+  "checksums": {
+    "file": "trivy_0.77.0_checksums.txt",
+    "sha256": "8bae635124385ea8e63dfbf5308ea30df8de6326a01be38368360b67de65977a",
+    "bundle": "trivy_0.77.0_checksums.txt.sigstore.json",
+    "identity": "https://github.com/aquasecurity/trivy/.github/workflows/reusable-release.yaml@refs/tags/v0.77.0",
+    "issuer": "https://token.actions.githubusercontent.com"
+  },
+  "linux": {
+    "amd64": {
+      "archive": "trivy_0.77.0_Linux-64bit.tar.gz",
+      "archive_sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
+      "binary_sha256": "ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37"
+    },
+    "arm64": {
+      "archive": "trivy_0.77.0_Linux-ARM64.tar.gz",
+      "archive_sha256": "fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595",
+      "binary_sha256": "e6534bc9ee81c177b0c780eb555fa738e76f5d3206a359ae3493f2c1b3721c2c"
+    }
+  }
+}

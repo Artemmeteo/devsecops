@@ -1,0 +1,50 @@
+{
+  "trivy": {
+    "version": "0.77.0",
+    "origin": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/",
+    "artifacts": {
+      "linux/amd64": {
+        "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz",
+        "archive_sha256": "c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6",
+        "binary_sha256": "ced1c210b96d6c27142c6d08b2abcd5a818cc3248c9d98deb23e8f93ed39ac37"
+      },
+      "linux/arm64": {
+        "url": "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-ARM64.tar.gz",
+        "archive_sha256": "fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595",
+        "binary_sha256": "e6534bc9ee81c177b0c780eb555fa738e76f5d3206a359ae3493f2c1b3721c2c"
+      }
+    }
+  },
+  "grype": {
+    "version": "0.122.1",
+    "origin": "https://github.com/anchore/grype/releases/tag/v0.122.1",
+    "artifacts": {
+      "linux/amd64": {
+        "url": "https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_amd64.tar.gz",
+        "archive_sha256": "f1ba7e2917ee1395618de20a98da0aa7c0fb1788927797651047c50502a37538",
+        "binary_sha256": "322a7839c1c9f6c1b6ac0aa6b61a7d94139b7f24780b82a05b63caab56d4286b"
+      },
+      "linux/arm64": {
+        "url": "https://github.com/anchore/grype/releases/download/v0.122.1/grype_0.122.1_linux_arm64.tar.gz",
+        "archive_sha256": "819e5be3d9516432fedb7b6b56df7306c3a16607606dfc05826eefbb00e471da",
+        "binary_sha256": "bd313717cfe7fa6807fed57942b661b02aa1709c77faaf3079a9b217b3a3d98c"
+      }
+    }
+  },
+  "skopeo": {
+    "version": "1.25.2",
+    "origin": "https://gitlab.alpinelinux.org/alpine/aports/-/tree/7621868966fadf0ef665c9d79ea6b2c10b2e1af4/community/skopeo",
+    "artifacts": {
+      "linux/amd64": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/edge/community/x86_64/skopeo-1.25.2-r0.apk",
+        "archive_sha256": "5fa5476feb5b417d9e870ba9c11d7ff3b05f6f6a245b4b91a3cd8c466725c378",
+        "binary_sha256": "92c8ca6d24afccc703034fc11fc646bef257bc96c1a1dbe56e568c41d27db6b6"
+      },
+      "linux/arm64": {
+        "url": "https://dl-cdn.alpinelinux.org/alpine/edge/community/aarch64/skopeo-1.25.2-r0.apk",
+        "archive_sha256": "7509af0ee71ee30bda748c7e2f2aa5324529b8dcc5cd8b05321986e2e40f66a8",
+        "binary_sha256": "5479b45cce75672473a10f06e4d374d3d9698695a34df6d4cf13c717b23e2c2f"
+      }
+    }
+  }
+}

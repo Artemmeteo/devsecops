@@ -13,6 +13,9 @@ repos:
       - id: check-merge-conflict
       - id: check-toml
       - id: check-yaml
+        args: ["--allow-multiple-documents"]
+        # Trivy's parser test needs an intentionally malformed YAML document.
+        exclude: ^services/config-analyzer/tests/fixtures/trivy/inputs/broken-yaml/pod\.yaml$
       - id: detect-private-key
       # Vendored upstream files must stay byte-identical.
       - id: end-of-file-fixer

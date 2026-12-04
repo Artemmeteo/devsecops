@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agenticsec-supply-chain-analyzer"
+version = "0.1.0"
+description = "Contracts for static software supply chain analysis"
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = ["pydantic>=2.11,<3"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.4,<10",
+    "ruff>=0.15,<0.16",
+    "ty>=0.0.1,<2",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/supply_chain_analyzer"]
+
+[tool.uv]
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "README.md" },
+    { file = "src/**/*.py" },
+    { file = "runtime/**/*" },
+]
+
+[tool.pytest.ini_options]
+addopts = ["--strict-config", "--strict-markers"]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["ANN", "ASYNC", "B", "BLE", "E", "F", "I", "N", "RUF", "S", "TRY", "UP", "W"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101"]  # pytest rewrites assertions for diagnostics.
+
+[tool.hatch.build.targets.wheel.force-include]
+"runtime" = "supply_chain_analyzer/runtime"

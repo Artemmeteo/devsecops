@@ -1,1 +1,2 @@
 * text=auto eol=lf
+services/code-analyzer/rules/semgrep/** -text

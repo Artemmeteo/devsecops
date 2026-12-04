@@ -1,0 +1,392 @@
+{
+  "npm": {
+    "SchemaVersion": 2,
+    "Trivy": {
+      "Version": "0.77.0"
+    },
+    "ArtifactType": "filesystem",
+    "Results": [
+      {
+        "Target": "nested/package-lock.json",
+        "Class": "lang-pkgs",
+        "Type": "npm",
+        "Packages": [
+          {
+            "ID": "lodash@4.17.20",
+            "Name": "lodash",
+            "Version": "4.17.20",
+            "Identifier": {
+              "PURL": "pkg:npm/lodash@4.17.20",
+              "UID": "1ef3da78b19f593b"
+            },
+            "Relationship": "direct"
+          },
+          {
+            "ID": "minimist@1.2.0",
+            "Name": "minimist",
+            "Version": "1.2.0",
+            "Identifier": {
+              "PURL": "pkg:npm/minimist@1.2.0",
+              "UID": "e64cc2b0f4b683a"
+            },
+            "Dev": true,
+            "Relationship": "direct"
+          }
+        ],
+        "Vulnerabilities": [
+          {
+            "VulnerabilityID": "CVE-2021-23337",
+            "PkgID": "lodash@4.17.20",
+            "PkgName": "lodash",
+            "PkgIdentifier": {
+              "PURL": "pkg:npm/lodash@4.17.20",
+              "UID": "1ef3da78b19f593b"
+            },
+            "InstalledVersion": "4.17.20",
+            "FixedVersion": "4.17.21",
+            "Severity": "HIGH",
+            "SeveritySource": "ghsa",
+            "DataSource": {
+              "ID": "ghsa"
+            }
+          },
+          {
+            "VulnerabilityID": "CVE-2021-44906",
+            "PkgID": "minimist@1.2.0",
+            "PkgName": "minimist",
+            "PkgIdentifier": {
+              "PURL": "pkg:npm/minimist@1.2.0",
+              "UID": "e64cc2b0f4b683a"
+            },
+            "InstalledVersion": "1.2.0",
+            "FixedVersion": "1.2.6, 0.2.4",
+            "Severity": "CRITICAL",
+            "SeveritySource": "ghsa",
+            "DataSource": {
+              "ID": "ghsa"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "pnpm": {
+    "SchemaVersion": 2,
+    "Trivy": {
+      "Version": "0.77.0"
+    },
+    "ArtifactType": "filesystem",
+    "Results": [
+      {
+        "Target": "nested/pnpm-lock.yaml",
+        "Class": "lang-pkgs",
+        "Type": "pnpm",
+        "Packages": [
+          {
+            "ID": "lodash@4.17.20",
+            "Name": "lodash",
+            "Version": "4.17.20",
+            "Identifier": {
+              "PURL": "pkg:npm/lodash@4.17.20",
+              "UID": "39c697178acb5e76"
+            },
+            "Relationship": "direct"
+          },
+          {
+            "ID": "minimist@1.2.0",
+            "Name": "minimist",
+            "Version": "1.2.0",
+            "Identifier": {
+              "PURL": "pkg:npm/minimist@1.2.0",
+              "UID": "4a0e6ac535d4a4a"
+            },
+            "Dev": true,
+            "Relationship": "direct"
+          }
+        ],
+        "Vulnerabilities": [
+          {
+            "VulnerabilityID": "CVE-2021-23337",
+            "PkgID": "lodash@4.17.20",
+            "PkgName": "lodash",
+            "PkgIdentifier": {
+              "PURL": "pkg:npm/lodash@4.17.20",
+              "UID": "39c697178acb5e76"
+            },
+            "InstalledVersion": "4.17.20",
+            "FixedVersion": "4.17.21",
+            "Severity": "HIGH",
+            "SeveritySource": "ghsa",
+            "DataSource": {
+              "ID": "ghsa"
+            }
+          },
+          {
+            "VulnerabilityID": "CVE-2021-44906",
+            "PkgID": "minimist@1.2.0",
+            "PkgName": "minimist",
+            "PkgIdentifier": {
+              "PURL": "pkg:npm/minimist@1.2.0",
+              "UID": "4a0e6ac535d4a4a"
+            },
+            "InstalledVersion": "1.2.0",
+            "FixedVersion": "1.2.6, 0.2.4",
+            "Severity": "CRITICAL",
+            "SeveritySource": "ghsa",
+            "DataSource": {
+              "ID": "ghsa"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "uv": {
+    "SchemaVersion": 2,
+    "Trivy": {
+      "Version": "0.77.0"
+    },
+    "ArtifactType": "filesystem",
+    "Results": [
+      {
+        "Target": "nested/uv.lock",
+        "Class": "lang-pkgs",
+        "Type": "uv",
+        "Packages": [
+          {
+            "ID": "example-app@1.0.0",
+            "Name": "example-app",
+            "Version": "1.0.0",
+            "Identifier": {
+              "PURL": "pkg:pypi/example-app@1.0.0",
+              "UID": "adc8f97c16e7ebe2"
+            },
+            "Relationship": "root"
+          },
+          {
+            "ID": "pytest@8.3.4",
+            "Name": "pytest",
+            "Version": "8.3.4",
+            "Identifier": {
+              "PURL": "pkg:pypi/pytest@8.3.4",
+              "UID": "60199a02f24af977"
+            },
+            "Dev": true,
+            "Relationship": "direct"
+          },
+          {
+            "ID": "urllib3@1.26.5",
+            "Name": "urllib3",
+            "Version": "1.26.5",
+            "Identifier": {
+              "PURL": "pkg:pypi/urllib3@1.26.5",
+              "UID": "9cb6a36c69472306"
+            },
+            "Relationship": "direct"
+          }
+        ],
+        "Vulnerabilities": [
+          {
+            "VulnerabilityID": "CVE-2025-71176",
+            "PkgID": "pytest@8.3.4",
+            "PkgName": "pytest",
+            "PkgIdentifier": {
+              "PURL": "pkg:pypi/pytest@8.3.4",
+              "UID": "60199a02f24af977"
+            },
+            "InstalledVersion": "8.3.4",
+            "FixedVersion": "9.0.3",
+            "Severity": "MEDIUM",
+            "SeveritySource": "ghsa",
+            "DataSource": {
+              "ID": "ghsa"
+            }
+          },
+          {
+            "VulnerabilityID": "CVE-2023-43804",
+            "PkgID": "urllib3@1.26.5",
+            "PkgName": "urllib3",
+            "PkgIdentifier": {
+              "PURL": "pkg:pypi/urllib3@1.26.5",
+              "UID": "9cb6a36c69472306"
+            },
+            "InstalledVersion": "1.26.5",
+            "FixedVersion": "2.0.6, 1.26.17",
+            "Severity": "HIGH",
+            "SeveritySource": "ghsa",
+            "DataSource": {
+              "ID": "ghsa"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "poetry": {
+    "SchemaVersion": 2,
+    "Trivy": {
+      "Version": "0.77.0"
+    },
+    "ArtifactType": "filesystem",
+    "Results": [
+      {
+        "Target": "nested/poetry.lock",
+        "Class": "lang-pkgs",
+        "Type": "poetry",
+        "Packages": [
+          {
+            "ID": "pytest@8.3.4",
+            "Name": "pytest",
+            "Version": "8.3.4",
+            "Identifier": {
+              "PURL": "pkg:pypi/pytest@8.3.4",
+              "UID": "fca10bcb326f97af"
+            },
+            "Dev": true,
+            "Relationship": "direct"
+          },
+          {
+            "ID": "urllib3@1.26.5",
+            "Name": "urllib3",
+            "Version": "1.26.5",
+            "Identifier": {
+              "PURL": "pkg:pypi/urllib3@1.26.5",
+              "UID": "357f6136af1c893a"
+            },
+            "Relationship": "direct"
+          }
+        ],
+        "Vulnerabilities": [
+          {
+            "VulnerabilityID": "CVE-2025-71176",
+            "PkgID": "pytest@8.3.4",
+            "PkgName": "pytest",
+            "PkgIdentifier": {
+              "PURL": "pkg:pypi/pytest@8.3.4",
+              "UID": "fca10bcb326f97af"
+            },
+            "InstalledVersion": "8.3.4",
+            "FixedVersion": "9.0.3",
+            "Severity": "MEDIUM",
+            "SeveritySource": "ghsa",
+            "DataSource": {
+              "ID": "ghsa"
+            }
+          },
+          {
+            "VulnerabilityID": "CVE-2023-43804",
+            "PkgID": "urllib3@1.26.5",
+            "PkgName": "urllib3",
+            "PkgIdentifier": {
+              "PURL": "pkg:pypi/urllib3@1.26.5",
+              "UID": "357f6136af1c893a"
+            },
+            "InstalledVersion": "1.26.5",
+            "FixedVersion": "2.0.6, 1.26.17",
+            "Severity": "HIGH",
+            "SeveritySource": "ghsa",
+            "DataSource": {
+              "ID": "ghsa"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "cargo": {
+    "SchemaVersion": 2,
+    "Trivy": {
+      "Version": "0.77.0"
+    },
+    "ArtifactType": "filesystem",
+    "Results": [
+      {
+        "Target": "nested/Cargo.lock",
+        "Class": "lang-pkgs",
+        "Type": "cargo",
+        "Packages": [
+          {
+            "ID": "example-app@1.0.0",
+            "Name": "example-app",
+            "Version": "1.0.0",
+            "Identifier": {
+              "PURL": "pkg:cargo/example-app@1.0.0",
+              "UID": "4c9db2ce25ff21d5"
+            }
+          },
+          {
+            "ID": "smallvec@0.6.13",
+            "Name": "smallvec",
+            "Version": "0.6.13",
+            "Identifier": {
+              "PURL": "pkg:cargo/smallvec@0.6.13",
+              "UID": "2bda0e505e7cbcdd"
+            }
+          }
+        ],
+        "Vulnerabilities": [
+          {
+            "VulnerabilityID": "CVE-2021-25900",
+            "PkgID": "smallvec@0.6.13",
+            "PkgName": "smallvec",
+            "PkgIdentifier": {
+              "PURL": "pkg:cargo/smallvec@0.6.13",
+              "UID": "2bda0e505e7cbcdd"
+            },
+            "InstalledVersion": "0.6.13",
+            "FixedVersion": "0.6.14, 1.6.1",
+            "Severity": "CRITICAL",
+            "SeveritySource": "ghsa",
+            "DataSource": {
+              "ID": "ghsa"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "bundler": {
+    "SchemaVersion": 2,
+    "Trivy": {
+      "Version": "0.77.0"
+    },
+    "ArtifactType": "filesystem",
+    "Results": [
+      {
+        "Target": "nested/Gemfile.lock",
+        "Class": "lang-pkgs",
+        "Type": "bundler",
+        "Packages": [
+          {
+            "ID": "rack@2.2.3",
+            "Name": "rack",
+            "Version": "2.2.3",
+            "Identifier": {
+              "PURL": "pkg:gem/rack@2.2.3",
+              "UID": "12a866b7d36d1c8a"
+            },
+            "Relationship": "direct"
+          }
+        ],
+        "Vulnerabilities": [
+          {
+            "VulnerabilityID": "CVE-2022-30123",
+            "PkgID": "rack@2.2.3",
+            "PkgName": "rack",
+            "PkgIdentifier": {
+              "PURL": "pkg:gem/rack@2.2.3",
+              "UID": "12a866b7d36d1c8a"
+            },
+            "InstalledVersion": "2.2.3",
+            "FixedVersion": "~> 2.0.9, >= 2.0.9.1, ~> 2.1.4, >= 2.1.4.1, >= 2.2.3.1",
+            "Severity": "CRITICAL",
+            "SeveritySource": "ruby-advisory-db",
+            "DataSource": {
+              "ID": "ruby-advisory-db"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

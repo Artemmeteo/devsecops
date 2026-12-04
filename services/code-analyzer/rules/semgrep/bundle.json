@@ -1,0 +1,164 @@
+{
+  "bundle_id": "agenticsec-code",
+  "version": "0.1.0",
+  "semgrep_ce_version": "1.187.0",
+  "rules": [
+    {
+      "path": "checks/unsafe-deserialization.yaml",
+      "rule_id": "codeql-ruby-unsafe-deserialization",
+      "languages": [
+        "ruby"
+      ],
+      "license": "MIT",
+      "license_files": [
+        "licenses/semgrep-codeql.txt",
+        "licenses/codeql.txt"
+      ],
+      "source_repository": "https://github.com/andrew/semgrep-codeql",
+      "commit": "84a03f39cff88b1599b632118961a5b603acfda7",
+      "source_path": "rules/ruby/security/unsafe-deserialization.yaml",
+      "sha256": "cb7721e21462557f648a472ce08340800dacb9b2418a999735be0d441daf2183",
+      "original_source": "https://github.com/github/codeql/blob/4dd5870d3d2271f73bc94497a9faec53af6295af/ruby/ql/src/queries/security/cwe-502/UnsafeDeserialization.ql"
+    },
+    {
+      "path": "checks/rule-CertificateValidationDisabled.yml",
+      "rule_id": "csharp_crypto_rule-CertificateValidationDisabled",
+      "languages": [
+        "csharp"
+      ],
+      "license": "MIT",
+      "license_files": [
+        "licenses/gitlab.txt"
+      ],
+      "source_repository": "https://gitlab.com/gitlab-org/security-products/sast-rules",
+      "commit": "c2968c5442acb50587b79c1c510f8fc3d5929a5f",
+      "source_path": "csharp/crypto/rule-CertificateValidationDisabled.yml",
+      "sha256": "82fc136e533e5de3ae17faccb8a92a7291e06df030cbb9ed8d6f0e2dce9c098c",
+      "source_sha256": "462cbd7629ec148ecd1ef5265d84809556af33ce484835a074a4577868775d2b",
+      "modification": "Removed statement terminator from the callback expression pattern for Semgrep CE 1.187.0."
+    },
+    {
+      "path": "checks/rule-WeakCipherAlgorithm.yml",
+      "rule_id": "csharp_crypto_rule-WeakCipherAlgorithm",
+      "languages": [
+        "csharp"
+      ],
+      "license": "MIT",
+      "license_files": [
+        "licenses/gitlab.txt"
+      ],
+      "source_repository": "https://gitlab.com/gitlab-org/security-products/sast-rules",
+      "commit": "c2968c5442acb50587b79c1c510f8fc3d5929a5f",
+      "source_path": "csharp/crypto/rule-WeakCipherAlgorithm.yml",
+      "sha256": "d3b96f2fd5e2563210848fd671305b00334e9801a8f976f0bdabc03e19fc60b2"
+    },
+    {
+      "path": "checks/gcm-static-iv.yml",
+      "rule_id": "gcm-static-iv",
+      "languages": [
+        "java"
+      ],
+      "license": "MIT",
+      "license_files": [
+        "licenses/elttam.txt"
+      ],
+      "source_repository": "https://github.com/elttam/semgrep-rules",
+      "commit": "244268562cc92d33f54b8a60a187df5520f91b26",
+      "source_path": "rules/java/lang/security/audit/crypto/gcm-static-iv.yml",
+      "sha256": "0645dd9a51aae960198033a619fc7ed5d4376caf974b86049f7d1b883b2d91f7"
+    },
+    {
+      "path": "checks/rule-tlsversion.yml",
+      "rule_id": "go_crypto_rule-tlsversion",
+      "languages": [
+        "go"
+      ],
+      "license": "MIT",
+      "license_files": [
+        "licenses/gitlab.txt"
+      ],
+      "source_repository": "https://gitlab.com/gitlab-org/security-products/sast-rules",
+      "commit": "c2968c5442acb50587b79c1c510f8fc3d5929a5f",
+      "source_path": "go/crypto/rule-tlsversion.yml",
+      "sha256": "447cfe992de2ef972ae8ebda534653290c23d12a0860385401be779634891d9d"
+    },
+    {
+      "path": "checks/rule-weakkeystrength.yml",
+      "rule_id": "go_crypto_rule-weakkeystrength",
+      "languages": [
+        "go"
+      ],
+      "license": "Apache-2.0",
+      "license_files": [
+        "licenses/gosec.txt"
+      ],
+      "source_repository": "https://gitlab.com/gitlab-org/security-products/sast-rules",
+      "commit": "c2968c5442acb50587b79c1c510f8fc3d5929a5f",
+      "source_path": "go/crypto/rule-weakkeystrength.yml",
+      "sha256": "4bc5ea4080746745677533317f4b8a15c02561ee2462bad4b1a278ed0cdfa137",
+      "original_source": "https://github.com/securego/gosec/blob/d5287b9ede7bdae15feab06909dca3e46acb5580/rules/rsa.go"
+    },
+    {
+      "path": "checks/rule-dangerouslysetinnerhtml.yml",
+      "rule_id": "javascript_react_rule-dangerouslysetinnerhtml",
+      "languages": [
+        "typescript",
+        "javascript"
+      ],
+      "license": "MIT",
+      "license_files": [
+        "licenses/gitlab.txt"
+      ],
+      "source_repository": "https://gitlab.com/gitlab-org/security-products/sast-rules",
+      "commit": "c2968c5442acb50587b79c1c510f8fc3d5929a5f",
+      "source_path": "javascript/react/rule-dangerouslysetinnerhtml.yml",
+      "sha256": "1a43ece6a249e7486bfb156a4bfc0ea7043d477e36d52442b07fd9291ae60e68"
+    },
+    {
+      "path": "checks/php-filter-chain-read-from-oracle.yml",
+      "rule_id": "php-filter-chain-read-from-oracle",
+      "languages": [
+        "php"
+      ],
+      "license": "MIT",
+      "license_files": [
+        "licenses/elttam.txt"
+      ],
+      "source_repository": "https://github.com/elttam/semgrep-rules",
+      "commit": "244268562cc92d33f54b8a60a187df5520f91b26",
+      "source_path": "rules/php/php-filter-chain-read-from-oracle.yml",
+      "sha256": "b706141d7cbfb088244d82e503f259dfd535bfe6830fe52dc63b9e9fcc65fd30"
+    },
+    {
+      "path": "checks/rule-pickle.yml",
+      "rule_id": "python_deserialization_rule-pickle",
+      "languages": [
+        "python"
+      ],
+      "license": "MIT",
+      "license_files": [
+        "licenses/gitlab.txt"
+      ],
+      "source_repository": "https://gitlab.com/gitlab-org/security-products/sast-rules",
+      "commit": "c2968c5442acb50587b79c1c510f8fc3d5929a5f",
+      "source_path": "python/deserialization/rule-pickle.yml",
+      "sha256": "604febbd00d5d0aec6f12b515330aa99cb39af30e237afa64415fcc70c8a2a8d"
+    },
+    {
+      "path": "checks/insecure-api-gets.yaml",
+      "rule_id": "raptor-insecure-api-gets",
+      "languages": [
+        "c",
+        "cpp"
+      ],
+      "license": "MIT",
+      "license_files": [
+        "licenses/raptor.txt"
+      ],
+      "source_repository": "https://github.com/0xdea/semgrep-rules",
+      "commit": "0c6df4b12563b7834ccaf0bf1bbb91809f376429",
+      "source_path": "rules/c/insecure-api-gets.yaml",
+      "sha256": "184afb46808532ae024322322b0bc0171859ef833b79e8ee7ea47a84820d067f"
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "check-for-app-update": false,
+  "ignore": [],
+  "exclude": [],
+  "vex-documents": [],
+  "external-sources": {
+    "enable": false,
+    "maven": {
+      "search-maven-upstream": false
+    }
+  },
+  "db": {
+    "auto-update": false,
+    "validate-age": true,
+    "max-allowed-built-age": "120h",
+    "validate-by-hash-on-start": true
+  }
+}

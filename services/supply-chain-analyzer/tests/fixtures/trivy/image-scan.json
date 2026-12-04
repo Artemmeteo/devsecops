@@ -1,0 +1,282 @@
+{
+  "mixed": {
+    "report": {
+      "SchemaVersion": 2,
+      "Trivy": {
+        "Version": "0.77.0"
+      },
+      "ArtifactType": "container_image",
+      "ArtifactName": ".@sha256:aa91c2ec22faee668b06d582ac237492e8ecd1eb0bb8b3d0ab015250c8fff8f3",
+      "Metadata": {
+        "OS": {
+          "Family": "debian",
+          "Name": "12.5"
+        },
+        "ImageID": "sha256:5ca6dc97ea4bc4e8475b59b0825911dd305b52c742a7b76c888c30bcea474415"
+      },
+      "Results": [
+        {
+          "Target": ".@sha256:aa91c2ec22faee668b06d582ac237492e8ecd1eb0bb8b3d0ab015250c8fff8f3 (debian 12.5)",
+          "Class": "os-pkgs",
+          "Type": "debian",
+          "Packages": [
+            {
+              "ID": "libssl3@3.0.11-1~deb12u2",
+              "Name": "libssl3",
+              "Identifier": {
+                "PURL": "pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=arm64&distro=debian-12.5",
+                "UID": "15be7017e5799e45"
+              },
+              "Version": "3.0.11",
+              "Release": "1~deb12u2",
+              "Arch": "arm64",
+              "SrcName": "openssl",
+              "SrcVersion": "3.0.11",
+              "SrcRelease": "1~deb12u2",
+              "Repository": {
+                "Class": "official"
+              },
+              "Layer": {
+                "Digest": "sha256:977455496657ebf82586de84f3e79e37255636f0824291f96de13f97c011b94b",
+                "DiffID": "sha256:a77c23c5c2ce9536aa17fe811125ee2f4a5feb7fbbf054ed7dd61df35a37a039"
+              },
+              "AnalyzedBy": "dpkg"
+            }
+          ],
+          "Vulnerabilities": [
+            {
+              "VulnerabilityID": "CVE-2026-31789",
+              "PkgID": "libssl3@3.0.11-1~deb12u2",
+              "PkgName": "libssl3",
+              "PkgIdentifier": {
+                "PURL": "pkg:deb/debian/libssl3@3.0.11-1~deb12u2?arch=arm64&distro=debian-12.5",
+                "UID": "15be7017e5799e45"
+              },
+              "InstalledVersion": "3.0.11-1~deb12u2",
+              "FixedVersion": "3.0.19-1~deb12u2",
+              "Layer": {
+                "Digest": "sha256:977455496657ebf82586de84f3e79e37255636f0824291f96de13f97c011b94b",
+                "DiffID": "sha256:a77c23c5c2ce9536aa17fe811125ee2f4a5feb7fbbf054ed7dd61df35a37a039"
+              },
+              "SeveritySource": "nvd",
+              "Severity": "CRITICAL",
+              "DataSource": {
+                "ID": "debian",
+                "Name": "Debian Security Tracker",
+                "URL": "https://salsa.debian.org/security-tracker-team/security-tracker"
+              }
+            }
+          ]
+        },
+        {
+          "Target": "Node.js",
+          "Class": "lang-pkgs",
+          "Type": "node-pkg",
+          "Packages": [
+            {
+              "ID": "lodash@4.17.20",
+              "Name": "lodash",
+              "Identifier": {
+                "PURL": "pkg:npm/lodash@4.17.20",
+                "UID": "722a3da677c83ab3"
+              },
+              "Version": "4.17.20",
+              "Layer": {
+                "Digest": "sha256:977455496657ebf82586de84f3e79e37255636f0824291f96de13f97c011b94b",
+                "DiffID": "sha256:a77c23c5c2ce9536aa17fe811125ee2f4a5feb7fbbf054ed7dd61df35a37a039"
+              },
+              "FilePath": "app/node_modules/lodash/package.json",
+              "AnalyzedBy": "node-pkg"
+            }
+          ],
+          "Vulnerabilities": [
+            {
+              "VulnerabilityID": "CVE-2021-23337",
+              "PkgID": "lodash@4.17.20",
+              "PkgName": "lodash",
+              "PkgIdentifier": {
+                "PURL": "pkg:npm/lodash@4.17.20",
+                "UID": "722a3da677c83ab3"
+              },
+              "InstalledVersion": "4.17.20",
+              "FixedVersion": "4.17.21",
+              "Layer": {
+                "Digest": "sha256:977455496657ebf82586de84f3e79e37255636f0824291f96de13f97c011b94b",
+                "DiffID": "sha256:a77c23c5c2ce9536aa17fe811125ee2f4a5feb7fbbf054ed7dd61df35a37a039"
+              },
+              "SeveritySource": "ghsa",
+              "Severity": "HIGH",
+              "DataSource": {
+                "ID": "ghsa",
+                "Name": "GitHub Security Advisory npm",
+                "URL": "https://github.com/advisories?query=type%3Areviewed+ecosystem%3Anpm"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "stderr": "2026-12-04T09:56:05+03:00\tINFO\tNumber of language-specific files\tnum=1\n"
+  },
+  "clean": {
+    "report": {
+      "SchemaVersion": 2,
+      "Trivy": {
+        "Version": "0.77.0"
+      },
+      "ArtifactType": "container_image",
+      "ArtifactName": ".@sha256:4fe57cfeb7a000871d5101483d0bbd88bfcd6739d63abc4b0f86ee9207303375",
+      "Metadata": {
+        "OS": {
+          "Family": "debian",
+          "Name": "12.5"
+        },
+        "ImageID": "sha256:67e068e399586d2ad77fea4ff25aa68a7cbda1ffe10a61c6a190c5bbd5bb8295"
+      },
+      "Results": [
+        {
+          "Target": ".@sha256:4fe57cfeb7a000871d5101483d0bbd88bfcd6739d63abc4b0f86ee9207303375 (debian 12.5)",
+          "Class": "os-pkgs",
+          "Type": "debian",
+          "Packages": [
+            {
+              "ID": "agenticsec-fixture-only@999.0-1",
+              "Name": "agenticsec-fixture-only",
+              "Identifier": {
+                "PURL": "pkg:deb/debian/agenticsec-fixture-only@999.0-1?arch=arm64&distro=debian-12.5",
+                "UID": "a1c0e51ce8b9ae58"
+              },
+              "Version": "999.0",
+              "Release": "1",
+              "Arch": "arm64",
+              "SrcName": "agenticsec-fixture-only",
+              "SrcVersion": "999.0",
+              "SrcRelease": "1",
+              "Repository": {
+                "Class": "official"
+              },
+              "Layer": {
+                "Digest": "sha256:704388cd041608f21c3b1a645065e5784739c3c0dfea0fcc6808c1ee1455a413",
+                "DiffID": "sha256:18157e95599cf3683a92f7a4eaf25f4b4294c248fa6c4b92b93f17800663870d"
+              },
+              "AnalyzedBy": "dpkg"
+            }
+          ]
+        }
+      ]
+    },
+    "stderr": "2026-12-04T09:56:05+03:00\tINFO\tNumber of language-specific files\tnum=0\n"
+  },
+  "eol": {
+    "report": {
+      "SchemaVersion": 2,
+      "Trivy": {
+        "Version": "0.77.0"
+      },
+      "ArtifactType": "container_image",
+      "ArtifactName": ".@sha256:15a9f435a0117713aa9868e6f1366b0295c3f391efd267a6889235c921160159",
+      "Metadata": {
+        "OS": {
+          "Family": "debian",
+          "Name": "9.0",
+          "EOSL": true
+        },
+        "ImageID": "sha256:2ee37db2a33d7134362a398926fba16d411711b7a72bdeeec948b3fb4d732f89"
+      },
+      "Results": [
+        {
+          "Target": ".@sha256:15a9f435a0117713aa9868e6f1366b0295c3f391efd267a6889235c921160159 (debian 9.0)",
+          "Class": "os-pkgs",
+          "Type": "debian",
+          "Packages": [
+            {
+              "ID": "agenticsec-fixture-only@999.0-1",
+              "Name": "agenticsec-fixture-only",
+              "Identifier": {
+                "PURL": "pkg:deb/debian/agenticsec-fixture-only@999.0-1?arch=arm64&distro=debian-9.0",
+                "UID": "a1c0e51ce8b9ae58"
+              },
+              "Version": "999.0",
+              "Release": "1",
+              "Arch": "arm64",
+              "SrcName": "agenticsec-fixture-only",
+              "SrcVersion": "999.0",
+              "SrcRelease": "1",
+              "Repository": {
+                "Class": "official"
+              },
+              "Layer": {
+                "Digest": "sha256:cd4ec6786002033c8d016df5d603151f296b3baea6eab4c818cdedd2347906fb",
+                "DiffID": "sha256:4e69c1171cd82ff2b5120ff1cd7ca11c0f9496285b11d69982e87670edf4fb56"
+              },
+              "AnalyzedBy": "dpkg"
+            }
+          ]
+        }
+      ]
+    },
+    "stderr": "2026-12-04T09:56:05+03:00\tINFO\tNumber of language-specific files\tnum=0\n"
+  },
+  "unknown": {
+    "report": {
+      "SchemaVersion": 2,
+      "Trivy": {
+        "Version": "0.77.0"
+      },
+      "ArtifactType": "container_image",
+      "ArtifactName": ".@sha256:093b6f629ba136da15e8b6dfa06460e944673fcac206408c752d64f05243e04d",
+      "Metadata": {
+        "ImageID": "sha256:c68296ab6188e4a6dc53650583b39b842b8bb7d2b9a9cfe3a70ee7ea379719a3"
+      },
+      "Results": [
+        {
+          "Target": "Node.js",
+          "Class": "lang-pkgs",
+          "Type": "node-pkg",
+          "Packages": [
+            {
+              "ID": "lodash@4.17.20",
+              "Name": "lodash",
+              "Identifier": {
+                "PURL": "pkg:npm/lodash@4.17.20",
+                "UID": "722a3da677c83ab3"
+              },
+              "Version": "4.17.20",
+              "Layer": {
+                "Digest": "sha256:64ff964bef936ec8f0dd034f88e04b575bf21a06a499380b8a90affb74f43fef",
+                "DiffID": "sha256:b64c5b9ca4e8a716da1314afe35b265243b7b57d5acdbc37328cb3f80d36cdaa"
+              },
+              "FilePath": "app/node_modules/lodash/package.json",
+              "AnalyzedBy": "node-pkg"
+            }
+          ],
+          "Vulnerabilities": [
+            {
+              "VulnerabilityID": "CVE-2021-23337",
+              "PkgID": "lodash@4.17.20",
+              "PkgName": "lodash",
+              "PkgIdentifier": {
+                "PURL": "pkg:npm/lodash@4.17.20",
+                "UID": "722a3da677c83ab3"
+              },
+              "InstalledVersion": "4.17.20",
+              "FixedVersion": "4.17.21",
+              "Layer": {
+                "Digest": "sha256:64ff964bef936ec8f0dd034f88e04b575bf21a06a499380b8a90affb74f43fef",
+                "DiffID": "sha256:b64c5b9ca4e8a716da1314afe35b265243b7b57d5acdbc37328cb3f80d36cdaa"
+              },
+              "SeveritySource": "ghsa",
+              "Severity": "HIGH",
+              "DataSource": {
+                "ID": "ghsa",
+                "Name": "GitHub Security Advisory npm",
+                "URL": "https://github.com/advisories?query=type%3Areviewed+ecosystem%3Anpm"
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "stderr": "2026-12-04T09:56:05+03:00\tINFO\tNumber of language-specific files\tnum=1\n"
+  }
+}
