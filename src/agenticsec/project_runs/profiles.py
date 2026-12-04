@@ -29,9 +29,12 @@ class ProfileStep(RunModel):
         return self
 
 
-class AnalyzerProfile(RunModel):
-    profile_id: AnalyzerKey
+class ProfileRef(RunModel):
+    profile_id: AnalyzerKey = Field(strict=True)
     profile_version: int = Field(ge=1, strict=True)
+
+
+class AnalyzerProfile(ProfileRef):
     steps: tuple[ProfileStep, ...] = Field(min_length=1)
 
     @field_validator("steps", mode="before")

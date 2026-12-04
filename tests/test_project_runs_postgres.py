@@ -9,6 +9,7 @@ from importlib.resources import files
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import AsyncMock
 from urllib.parse import quote
 from uuid import UUID, uuid4
 
@@ -18,18 +19,27 @@ import pytest
 from agenticsec.app import create_app
 from agenticsec.application.ports.project_execution import ClaimedExecution, ExecutionStore
 from agenticsec.project_inputs.local_reader import project_snapshot_store
+from agenticsec.project_inputs.models import (
+    BlobRef,
+    Manifest,
+    OciImageRef,
+    OciPlatform,
+    SbomRef,
+    SourceFileRef,
+)
 from agenticsec.project_inputs.store import SnapshotStore
 from agenticsec.project_runs.jobs import AnalyzerJob, CheckKind, Requirement, WorkerPool
 from agenticsec.project_runs.migrate import main, migrate
 from agenticsec.project_runs.models import ArtifactRef, AttemptOutcome
 from agenticsec.project_runs.outbox import ProjectJobMessage, PublishOutcome
-from agenticsec.project_runs.planning import PlanOmission, RunPlan
+from agenticsec.project_runs.planning import PlanOmission, RunPlan, plan_run
 from agenticsec.project_runs.port import ProjectRunStore, RunNotFoundError, RunStoreError
 from agenticsec.project_runs.postgres import PostgresRunStore
 from agenticsec.project_runs.postgres_execution import PostgresExecutionStore
 from agenticsec.project_runs.postgres_outbox import PostgresOutboxStore
 from agenticsec.project_runs.postgres_queries import PostgresRunQueries
 from agenticsec.project_runs.postgres_submission import PostgresRunSubmissionStore
+from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
 from agenticsec.project_runs.results import AnalyzerResult, Coverage
 from agenticsec.project_runs.submission import (
     IdempotencyConflictError,
@@ -39,6 +49,7 @@ from agenticsec.project_runs.submission import (
 )
 from agenticsec.project_runs.targets import SourceTreeTarget, target_id
 from agenticsec.services.project_outbox_sender import ProjectOutboxSender
+from agenticsec.services.project_worker import ProjectWorker
 from tests.conftest import serve_app
 from tests.test_project_run_api import AUTH, HEADERS, OTHER, URL, run_settings
 
@@ -1057,7 +1068,9 @@ async def test_report_uses_saved_requirement_for_skipped_execution(
     assert report.results == tuple(results)
 
 
-@pytest.mark.parametrize("corruption", ["missing", "malformed", "wrong_attempt", "wrong_run"])
+@pytest.mark.parametrize(
+    "corruption", ["missing", "malformed", "wrong_attempt", "wrong_run", "raw_output"]
+)
 async def test_bad_final_result_fails_report_but_status_is_independent(
     pool, executions, corruption
 ):
@@ -1072,6 +1085,7 @@ async def test_bad_final_result_fails_report_but_status_is_independent(
     bad = {
         "missing": None,
         "malformed": '{"private":true}',
+        "raw_output": json.dumps(result.model_dump(mode="json") | {"raw_output": "private"}),
         "wrong_attempt": result.model_copy(update={"attempt_id": uuid4()}).model_dump_json(),
         "wrong_run": result.model_copy(update={"run_id": uuid4()}).model_dump_json(),
     }[corruption]
@@ -1108,7 +1122,7 @@ async def test_run_api_replays_committed_receipt_and_scopes_reads(pool, executio
         assert (await client.get(location + "/report", headers=AUTH)).json() == {
             "code": "report_not_ready"
         }
-        for suffix in ("", "/report"):
+        for suffix in ("", "/report", "/report/coverage"):
             hidden = await client.get(location + suffix, headers=OTHER)
             assert hidden.status_code == 404 and hidden.json() == {"code": "run_not_found"}
 
@@ -1129,3 +1143,124 @@ async def test_run_api_replays_committed_receipt_and_scopes_reads(pool, executio
         report = await client.get(location + "/report", headers=AUTH)
         assert report.status_code == 200 and report.json()["outcome"] == "partial"
         assert [r["outcome"] for r in report.json()["results"]] == ["completed", "failed"]
+
+
+def pilot_result(claim: ClaimedExecution) -> AnalyzerResult:
+    job = claim.job
+    payload = completed(claim).model_dump()
+    payload["provenance"] = [{"kind": "tool", "name": job.analyzer_key, "version": "synthetic"}]
+    if job.step_key == "semgrep":
+        payload["coverage_detail"] = {
+            "languages": {
+                "python": {"expected": 1, "checked": 1, "skipped": 0, "failed": 0, "reasons": {}}
+            },
+            "policy_exclusions": {"outside_scope": {"count": 1, "sample_paths": ["uv.lock"]}},
+        }
+    elif job.step_key == "trivy-config":
+        reason = "inline_suppressions_unobservable"
+        payload.update(outcome="partial", reason_code=reason)
+        payload["coverage"]["limitations"] = [reason]
+    elif job.step_key == "lockfiles":
+        payload["findings"] = [
+            {
+                "finding_id": uuid4(),
+                "rule_id": "TEST-1",
+                "severity": "medium",
+                "location": {"kind": "package", "name": "example", "version": "1.0"},
+                "vulnerability": {"lockfile_path": "uv.lock", "fixed_versions": ["1.1"]},
+            }
+        ]
+    elif job.target.kind == "sbom":
+        payload["coverage"]["unit"] = "component"
+    elif job.target.kind == "oci_image":
+        payload["coverage"]["unit"] = "image"
+        payload["scanned_image"] = {
+            "platform": job.target.platform,
+            "upstream_manifest_digest": "sha256:" + "b" * 64,
+            "local_manifest_digest": "sha256:" + "c" * 64,
+        }
+    return AnalyzerResult.model_validate(payload)
+
+
+async def test_pilot_results_survive_worker_jsonb_and_both_reports(
+    pool, executions, tmp_path, monkeypatch
+):
+    blob = BlobRef(sha256="a" * 64, size=1)
+    manifest = Manifest(
+        project_id="demo",
+        files=tuple(
+            SourceFileRef(path=path, blob=blob) for path in ("app.py", "uv.lock", "Dockerfile")
+        ),
+        sboms=(SbomRef(media_type="application/spdx+json", blob=blob),),
+        image=OciImageRef(reference="registry.example/demo@sha256:" + "b" * 64),
+    )
+    plan = plan_run(
+        "demo",
+        uuid4(),
+        manifest,
+        PROJECT_PILOT,
+        image_platform=OciPlatform(os="linux", architecture="arm64"),
+    )
+    submission = RunSubmission(
+        plan=plan, ci_run_id="pilot", idempotency_key="pilot", request_hash="d" * 64
+    )
+    await PostgresRunSubmissionStore(
+        pool, dict.fromkeys(WorkerPool, 2), timedelta(minutes=1)
+    ).submit(submission)
+    expected = {}
+    for job in reversed(plan.jobs):
+        claim = await executions.claim(job.execution_id, 1, job.worker_pool)
+        assert isinstance(claim, ClaimedExecution)
+        result = pilot_result(claim)
+        adapter = AsyncMock()
+        adapter.analyze.return_value = result
+        worker = ProjectWorker(
+            executions,
+            AsyncMock(),
+            {job.analyzer_key: adapter},
+            job.worker_pool,
+            renew_interval=timedelta(seconds=5),
+            retry_delay=timedelta(seconds=1),
+        )
+        checked = await worker._analyze(claim)
+        assert checked == result
+        if job.step_key == "semgrep":
+            with monkeypatch.context() as patch:
+                patch.setattr(
+                    "agenticsec.project_runs.postgres_execution._finish",
+                    AsyncMock(side_effect=RunStoreError("finish_failed")),
+                )
+                with pytest.raises(RunStoreError):
+                    await executions.complete(job.execution_id, claim.lease_token, checked)
+            assert await pool.fetchval(
+                "SELECT status='running' AND result IS NULL FROM analyzer_attempts WHERE id=$1",
+                claim.attempt_id,
+            )
+            assert await PostgresRunQueries(pool).get_report(plan.run_id, {"demo"}) == "not_ready"
+        assert await executions.complete(job.execution_id, claim.lease_token, checked) == "finished"
+        assert await stored_final(pool, job) == result
+        expected[job.execution_id] = result
+
+    ordered = tuple(expected[job.execution_id] for job in plan.jobs)
+    report = await PostgresRunQueries(pool).get_report(plan.run_id, {"demo"})
+    assert report.outcome == "partial" and report.results == ordered
+    app = create_app(run_settings(tmp_path), AsyncMock(return_value=pool))
+    path = f"/api/v1/runs/{plan.run_id}/report"
+    async with serve_app(app) as client:
+        full = await client.get(path, headers=AUTH)
+        detail = await client.get(path + "/coverage", headers=AUTH)
+        assert full.status_code == detail.status_code == 200
+        assert full.json()["outcome"] == "partial"
+        assert full.json()["results"] == [result.model_dump(mode="json") for result in ordered]
+        assert detail.json() == {
+            "run_id": str(plan.run_id),
+            "snapshot_id": plan.snapshot_id,
+            "results": [
+                {
+                    "execution_id": str(result.execution_id),
+                    "result_id": str(result.result_id),
+                    "coverage_detail": result.model_dump(mode="json").get("coverage_detail"),
+                }
+                for result in ordered
+            ],
+        }

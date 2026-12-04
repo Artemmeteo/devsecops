@@ -9,7 +9,7 @@ from starlette.requests import ClientDisconnect
 
 from agenticsec.project_inputs.store import SnapshotError, SnapshotNotFoundError
 from agenticsec.project_runs.port import RunStoreError
-from agenticsec.project_runs.queries import RunQueries
+from agenticsec.project_runs.queries import RunQueries, RunReportProjection
 from agenticsec.project_runs.submission import IdempotencyConflictError, RunAdmissionFullError
 from agenticsec.services.project_access import ProjectAccessError
 from agenticsec.services.project_runs import ProfileNotFoundError, ProjectRuns
@@ -17,8 +17,10 @@ from agenticsec.services.project_runs import ProfileNotFoundError, ProjectRuns
 from .project_access import allowed_projects, project_error
 from .project_schemas import (
     CreateRunRequest,
+    ExecutionCoverage,
     ProjectApiError,
     RunAccepted,
+    RunCoverageResponse,
     RunReportResponse,
     RunStatusResponse,
 )
@@ -133,14 +135,9 @@ async def get_run_status(
     return RunStatusResponse.model_validate(status, from_attributes=True)
 
 
-@router.get(
-    "/api/v1/runs/{run_id}/report",
-    response_model=RunReportResponse,
-    responses=_errors(401, 404, 409, 503),
-)
-async def get_run_report(
+async def _ready_report(
     request: Request, projects: AllowedProjects, run_id: RunId
-) -> RunReportResponse | JSONResponse:
+) -> RunReportProjection | JSONResponse:
     if run_id is None:
         return project_error(404, "run_not_found")
     queries = cast(RunQueries | None, request.app.state.run_queries)
@@ -154,4 +151,40 @@ async def get_run_report(
         return project_error(404, "run_not_found")
     if report == "not_ready":
         return project_error(409, "report_not_ready")
+    return report
+
+
+ReadyReport = Annotated[RunReportProjection | JSONResponse, Depends(_ready_report)]
+
+
+@router.get(
+    "/api/v1/runs/{run_id}/report",
+    response_model=RunReportResponse,
+    responses=_errors(401, 404, 409, 503),
+)
+async def get_run_report(report: ReadyReport) -> RunReportResponse | JSONResponse:
+    if isinstance(report, JSONResponse):
+        return report
     return RunReportResponse.model_validate(report, from_attributes=True)
+
+
+@router.get(
+    "/api/v1/runs/{run_id}/report/coverage",
+    response_model=RunCoverageResponse,
+    responses=_errors(401, 404, 409, 503),
+)
+async def get_run_coverage(report: ReadyReport) -> RunCoverageResponse | JSONResponse:
+    if isinstance(report, JSONResponse):
+        return report
+    return RunCoverageResponse(
+        run_id=report.run_id,
+        snapshot_id=report.snapshot_id,
+        results=tuple(
+            ExecutionCoverage(
+                execution_id=result.execution_id,
+                result_id=result.result_id,
+                coverage_detail=result.coverage_detail,
+            )
+            for result in report.results
+        ),
+    )

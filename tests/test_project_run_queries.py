@@ -1,14 +1,25 @@
 import json
+from typing import Literal
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
-from agenticsec.project_runs.planning import PlanOmission
+from agenticsec.project_inputs.models import (
+    BlobRef,
+    Manifest,
+    OciImageRef,
+    OciPlatform,
+    SbomRef,
+    SourceFileRef,
+)
+from agenticsec.project_runs.planning import PlanOmission, plan_run
 from agenticsec.project_runs.port import RunStoreError
 from agenticsec.project_runs.postgres_queries import PostgresRunQueries
+from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
 from agenticsec.project_runs.queries import (
     ExecutionProjection,
+    RunOutcome,
     RunQueries,
     aggregate_outcome,
     aggregate_status,
@@ -105,6 +116,68 @@ def test_aggregate_outcome(outcomes, requirements, required_indices, expected):
     )
     required_execution_ids = {results[index].execution_id for index in required_indices}
     assert aggregate_outcome(results, omissions, required_execution_ids) == expected
+
+
+@pytest.mark.parametrize(
+    ("step_key", "step_outcome", "reason", "expected"),
+    [
+        ("trivy-config", "completed", None, "completed"),
+        ("trivy-config", "partial", "inline_suppressions_unobservable", "partial"),
+        ("lockfiles", "skipped", "no_applicable_lockfile", "partial"),
+    ],
+    ids=["all-completed", "config-partial-at-full-counts", "required-lockfile-skipped"],
+)
+def test_project_pilot_outcome_uses_planned_step_requirements(
+    step_key: str, step_outcome: RunOutcome, reason: str | None, expected: RunOutcome
+) -> None:
+    blob = BlobRef(sha256="a" * 64, size=1)
+    manifest = Manifest(
+        project_id="demo",
+        files=(SourceFileRef(path="main.py", blob=blob),),
+        sboms=(SbomRef(media_type="application/spdx+json", blob=blob),),
+        image=OciImageRef(reference="registry.example/demo@sha256:" + "b" * 64),
+    )
+    plan = plan_run(
+        "demo",
+        uuid4(),
+        manifest,
+        PROJECT_PILOT,
+        image_platform=OciPlatform(os="linux", architecture="arm64"),
+    )
+    units: dict[str, Literal["file", "component", "image"]] = {
+        "source_tree": "file",
+        "sbom": "component",
+        "oci_image": "image",
+    }
+    results = []
+    for job in plan.jobs:
+        outcome = step_outcome if job.step_key == step_key else "completed"
+        results.append(
+            AnalyzerResult(
+                result_id=uuid4(),
+                run_id=job.run_id,
+                execution_id=job.execution_id,
+                attempt_id=uuid4(),
+                snapshot_id=job.snapshot_id,
+                analyzer_key=job.analyzer_key,
+                target_id=job.target_id,
+                target=job.target,
+                outcome=outcome,
+                reason_code=reason if job.step_key == step_key else None,
+                coverage=Coverage(
+                    unit=units[job.target.kind],
+                    expected=0 if outcome == "skipped" else 1,
+                    checked=0 if outcome == "skipped" else 1,
+                    skipped=0,
+                    failed=0,
+                    limitations=("inline_suppressions_unobservable",)
+                    if outcome == "partial"
+                    else (),
+                ),
+            )
+        )
+    required_ids = {job.execution_id for job in plan.jobs if job.requirement == "required"}
+    assert aggregate_outcome(results, plan.omissions, required_ids) == expected
 
 
 @pytest.mark.parametrize("method", ["get_status", "get_report"])

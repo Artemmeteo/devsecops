@@ -213,24 +213,80 @@ async def test_status_and_partial_report_are_scoped_and_use_public_dtos(api):
         reason_code="read_failed",
         coverage=Coverage(unit="file", expected=2, checked=1, skipped=0, failed=1),
     )
-    partial = RunReportProjection(**identity, outcome="partial", results=(result,), omissions=())
+
+    class AdapterResult(AnalyzerResult):
+        raw_output: str
+
+    extended = AdapterResult.model_validate(
+        result.model_dump()
+        | {
+            "execution_id": uuid4(),
+            "result_id": uuid4(),
+            "attempt_id": uuid4(),
+            "analyzer_key": "test.files",
+            "raw_output": "private-adapter-data",
+            "coverage": result.coverage.model_dump() | {"reason_codes": ["read_failed"]},
+            "coverage_detail": {
+                "languages": {
+                    "python": {
+                        "expected": 2,
+                        "checked": 1,
+                        "skipped": 0,
+                        "failed": 1,
+                        "reasons": {"read_failed": {"count": 1, "sample_paths": ["app.py"]}},
+                    }
+                },
+                "policy_exclusions": {},
+            },
+        }
+    )
+    partial = RunReportProjection(
+        **identity, outcome="partial", results=(extended, result), omissions=()
+    )
     path = f"/api/v1/runs/{run_id}"
     queries.get_status.return_value = progress
-    queries.get_report.side_effect = ["not_ready", partial]
+    queries.get_report.return_value = "not_ready"
     status = await client.get(path, headers=AUTH)
     assert status.status_code == 200 and status.json()["status"] == "running"
     assert "project_id" not in status.json()
     assert "dispatch_generation" not in status.json()["executions"][0]
-    pending = await client.get(path + "/report", headers=AUTH)
-    assert pending.status_code == 409 and pending.json() == {"code": "report_not_ready"}
+    for suffix in ("/report", "/report/coverage"):
+        assert (await client.get(path + suffix)).status_code == 401
+        pending = await client.get(path + suffix, headers=AUTH)
+        assert pending.status_code == 409 and pending.json() == {"code": "report_not_ready"}
+    queries.get_report.return_value = partial
     report = await client.get(path + "/report", headers=AUTH)
     assert report.status_code == 200 and report.json()["outcome"] == "partial"
-    assert report.json()["results"] == [result.model_dump(mode="json")]
+    public = extended.model_dump(mode="json", exclude={"raw_output"})
+    assert report.json()["results"] == [public, result.model_dump(mode="json")]
+    coverage = await client.get(path + "/report/coverage", headers=AUTH)
+    assert coverage.status_code == 200
+    assert coverage.json() == {
+        "run_id": str(run_id),
+        "snapshot_id": request["snapshot_id"],
+        "results": [
+            {
+                "execution_id": str(extended.execution_id),
+                "result_id": str(extended.result_id),
+                "coverage_detail": public["coverage_detail"],
+            },
+            {
+                "execution_id": str(result.execution_id),
+                "result_id": str(result.result_id),
+                "coverage_detail": None,
+            },
+        ],
+    }
     for read in (queries.get_status, queries.get_report):
         read.assert_awaited_with(run_id, {"demo", "shared"})
         read.side_effect = None
         read.return_value = None
-    for suffix, read in (("", queries.get_status), ("/report", queries.get_report)):
+    for suffix, read in (
+        ("", queries.get_status),
+        ("/report", queries.get_report),
+        ("/report/coverage", queries.get_report),
+    ):
+        read.side_effect = None
         denied = await client.get(path + suffix, headers=OTHER)
         read.assert_awaited_with(run_id, {"other"})
         missing = await client.get(f"/api/v1/runs/{uuid4()}{suffix}", headers=AUTH)

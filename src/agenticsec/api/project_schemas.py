@@ -19,7 +19,7 @@ from agenticsec.project_inputs.models import (
 )
 from agenticsec.project_runs.models import AnalyzerKey, ErrorCode
 from agenticsec.project_runs.planning import PlanOmission
-from agenticsec.project_runs.results import AnalyzerResult
+from agenticsec.project_runs.results import AnalyzerResult, FileCoverageDetail
 from agenticsec.schemas import ApiModel
 
 type RunStatus = Literal["pending_dispatch", "queued", "running", "finished"]
@@ -97,6 +97,18 @@ class RunReportResponse(ApiModel):
     outcome: RunOutcome
     results: tuple[AnalyzerResult, ...] = ()
     omissions: tuple[PlanOmission, ...] = ()
+
+
+class ExecutionCoverage(ApiModel):
+    execution_id: UUID
+    result_id: UUID
+    coverage_detail: FileCoverageDetail | None
+
+
+class RunCoverageResponse(ApiModel):
+    run_id: UUID
+    snapshot_id: Digest
+    results: tuple[ExecutionCoverage, ...]
 
 
 class ProjectApiError(ApiModel):
