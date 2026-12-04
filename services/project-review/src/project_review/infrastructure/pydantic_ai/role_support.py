@@ -1,0 +1,129 @@
+"""Shared metadata projection and SDK boundary for review roles."""
+
+import json
+from dataclasses import dataclass
+from datetime import timedelta
+from math import isfinite
+from typing import Annotated
+
+import httpx2
+from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, ValidationError
+from pydantic_ai import Agent, ModelRetry
+from pydantic_ai.exceptions import AgentRunError, ModelConnectionError, ModelHTTPError, UserError
+from pydantic_ai.usage import UsageLimits
+
+from project_review.application.errors import PermanentRoleError, TransientRoleError
+from project_review.models import (
+    FileLocation,
+    FindingRef,
+    ModelId,
+    PackageLocation,
+    ReviewFinding,
+    Role,
+    RoleProvenance,
+)
+
+from .settings import RoleModelSettings
+
+MAX_INPUT_BYTES = 16 * 1024
+MAX_FINDINGS = 32
+LocalRef = Annotated[str, Field(pattern=r"^f[1-9][0-9]?$")]
+LocalRefs = Annotated[list[LocalRef], Field(min_length=1, max_length=MAX_FINDINGS)]
+Rationale = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
+_REPORTED_MODEL = TypeAdapter(Annotated[ModelId, Field(max_length=200)])
+
+
+@dataclass(frozen=True)
+class ScopedFinding:
+    ref: FindingRef
+    metadata: dict[str, JsonValue]
+
+
+def scoped_findings(findings: tuple[ReviewFinding, ...]) -> dict[str, ScopedFinding]:
+    if len(findings) > MAX_FINDINGS:
+        raise PermanentRoleError("review_role_input_too_large")
+    if len({finding.ref for finding in findings}) != len(findings):
+        raise PermanentRoleError()
+    return {
+        f"f{index}": ScopedFinding(finding.ref, _finding_metadata(finding))
+        for index, finding in enumerate(findings, start=1)
+    }
+
+
+def _finding_metadata(finding: ReviewFinding) -> dict[str, JsonValue]:
+    location = finding.location
+    place: dict[str, JsonValue] = {"kind": location.kind}
+    if isinstance(location, FileLocation):
+        place.update(path=location.path, start_line=location.start_line, end_line=location.end_line)
+    elif isinstance(location, PackageLocation):
+        place.update(name=location.name, version=location.version)
+    metadata: dict[str, JsonValue] = {
+        "rule_id": finding.rule_id,
+        "severity": finding.severity,
+        "location": place,
+    }
+    if finding.vulnerability is not None:
+        metadata["vulnerability"] = {
+            "ecosystem": finding.vulnerability.ecosystem,
+            "namespace": finding.vulnerability.namespace,
+            "fixed_versions": list(finding.vulnerability.fixed_versions),
+        }
+    return metadata
+
+
+def metadata_message(data: dict[str, JsonValue]) -> str:
+    message = json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+    if len(message) > MAX_INPUT_BYTES:
+        raise PermanentRoleError("review_role_input_too_large")
+    return message
+
+
+def validate_citations(refs: list[str], findings: dict[str, ScopedFinding]) -> None:
+    if len(set(refs)) != len(refs) or any(ref not in findings for ref in refs):
+        raise ModelRetry("invalid_local_refs")
+
+
+def _retry_after(error: ModelHTTPError) -> timedelta | None:
+    retry = error.retry_after
+    if retry is not None and isfinite(retry) and retry >= 0:
+        return timedelta(seconds=min(retry, 300))
+    return None
+
+
+async def run_role[Deps, Output](
+    agent: Agent[Deps, Output],
+    message: str,
+    deps: Deps,
+    settings: RoleModelSettings,
+    role: Role,
+    *,
+    limits: UsageLimits,
+) -> tuple[Output, RoleProvenance]:
+    try:
+        result = await agent.run(message, deps=deps, usage_limits=limits)
+    except ModelHTTPError as exc:
+        if exc.status_code == 429:
+            failure = TransientRoleError(_retry_after(exc))
+        elif 500 <= exc.status_code < 600:
+            failure = TransientRoleError()
+        else:
+            failure = PermanentRoleError()
+    except ModelConnectionError, httpx2.TransportError, TimeoutError:
+        failure = TransientRoleError()
+    except AgentRunError, UserError, ValidationError, ValueError:
+        failure = PermanentRoleError()
+    else:
+        reported = result.response.model_name
+        if reported is not None:
+            try:
+                reported = _REPORTED_MODEL.validate_python(reported, strict=True)
+            except ValidationError:
+                reported = None
+        return result.output, RoleProvenance(
+            role=role,
+            provider=settings.provider,
+            prompt_version=settings.prompt_version,
+            requested_model_id=settings.model_id,
+            reported_model_id=reported,
+        )
+    raise failure

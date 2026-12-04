@@ -10,7 +10,7 @@ tasks:
   install:
     desc: Install dependencies strictly from uv.lock
     cmds:
-      - uv sync --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan
+      - uv sync --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan --extra project-review
 
   lint:
     desc: Check code and formatting
@@ -27,7 +27,7 @@ tasks:
   test:
     desc: Run tests with branch coverage
     cmds:
-      - uv run --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan pytest -q
+      - uv run --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan --extra project-review pytest -q
 
   check:
     desc: Run all local quality checks
@@ -69,6 +69,21 @@ tasks:
     desc: Stop the Project Scan dev stack and keep its data
     cmds:
       - docker compose -f docker-compose.yml -f compose.project-scan.yml down
+
+  project-review:check:
+    desc: Check the Project Review lock, lint, formatting, types and contracts
+    cmds:
+      - task: project-review:llm-check
+
+  project-review:llm-check:
+    desc: Check Project Review contracts and model adapters with the llm extra
+    dir: services/project-review
+    cmds:
+      - uv lock --check
+      - uv run --locked --extra llm ruff check .
+      - uv run --locked --extra llm ruff format --check .
+      - uv run --locked --extra llm ty check
+      - uv run --locked --extra llm pytest -q
 
   code-analyzer:check:
     desc: Check the Code Analyzer lock, lint, formatting, types and unit tests

@@ -1,0 +1,575 @@
+import asyncio
+import json
+import logging
+from datetime import timedelta
+
+import httpx2
+import pytest
+from pydantic_ai import models as ai_models
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.models.function import AgentInfo, FunctionModel
+from pydantic_ai.usage import RequestUsage
+from test_workflow import approved_review as approved_review
+from test_workflow import review as review
+
+from project_review import models as m
+from project_review.application.errors import PermanentRoleError, TransientRoleError
+from project_review.application.grouping import group_findings
+from project_review.application.workflow import ReviewWorkflow
+from project_review.infrastructure.pydantic_ai.evidence import PydanticAIEvidenceVerifier
+from project_review.infrastructure.pydantic_ai.providers import open_review_models
+from project_review.infrastructure.pydantic_ai.recommendations import PydanticAIRecommendationWriter
+from project_review.infrastructure.pydantic_ai.role_support import MAX_INPUT_BYTES
+from project_review.infrastructure.pydantic_ai.settings import (
+    ReviewModelSettings,
+    RoleModelSettings,
+)
+
+EVIDENCE = RoleModelSettings(
+    provider="openrouter",
+    model_id="vendor/model",
+    prompt_version=1,
+    allowed_endpoints=("approved",),
+)
+WRITER = RoleModelSettings(provider="education_gateway", model_id="bonsai2-27b", prompt_version=1)
+_MARKER = "synthetic-private-marker"
+
+
+@pytest.fixture(autouse=True)
+def require_fake_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ai_models, "ALLOW_MODEL_REQUESTS", False)
+
+
+@pytest.fixture
+def group(review: m.ReviewInput) -> m.ReviewGroup:
+    return next(group for group in group_findings(review.report) if len(group.source_refs) == 2)
+
+
+def request_parts[Part: (UserPromptPart, ToolReturnPart)](
+    messages: list[ModelMessage], kind: type[Part]
+) -> list[Part]:
+    return [
+        part
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, kind)
+    ]
+
+
+def evidence_output(info: AgentInfo, refs: list[str], **other: object) -> ModelResponse:
+    return ModelResponse(
+        parts=[
+            ToolCallPart(
+                info.output_tools[0].name,
+                {"verdict": "supported", "rationale": "Static evidence", "finding_refs": refs}
+                | other,
+            )
+        ]
+    )
+
+
+async def test_evidence_tool_is_scoped_to_representatives_and_uses_local_ids(
+    group: m.ReviewGroup,
+) -> None:
+    assert len(group.findings) == 1
+    finding = group.findings[0]
+    calls = 0
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        assert info.instructions is not None and "insufficient_evidence" in info.instructions
+        assert [tool.name for tool in info.function_tools] == ["get_finding"]
+        assert [tool.name for tool in info.output_tools] == ["submit_evidence_verdict"]
+        assert info.model_settings is not None and info.model_settings["max_tokens"] == 2048
+        (prompt,) = request_parts(messages, UserPromptPart)
+        assert isinstance(prompt.content, str)
+        assert json.loads(prompt.content) == {
+            "findings": [{"ref": "f1", "severity": finding.severity, "rule_id": finding.rule_id}],
+        }
+        assert group.group_id not in prompt.content
+        if calls == 1:
+            return ModelResponse(parts=[ToolCallPart("get_finding", {"ref": "f1"})])
+        (tool_return,) = request_parts(messages, ToolReturnPart)
+        assert tool_return.content == {
+            "rule_id": finding.rule_id,
+            "severity": finding.severity,
+            "location": {"kind": "file", "path": "main.py", "start_line": None, "end_line": None},
+        }
+        return evidence_output(info, ["f1"])
+
+    verifier = PydanticAIEvidenceVerifier(
+        FunctionModel(model, model_name="vendor/actual"), EVIDENCE
+    )
+    verdict, provenance = await verifier.verify(group, None)
+    assert calls == 2
+    assert (verdict.group_id, verdict.verdict, verdict.finding_refs, verdict.excerpt_refs) == (
+        group.group_id,
+        "supported",
+        (finding.ref,),
+        (),
+    )
+    assert provenance == m.RoleProvenance(
+        role="evidence_verifier",
+        provider="openrouter",
+        prompt_version=1,
+        requested_model_id=EVIDENCE.model_id,
+        reported_model_id="vendor/actual",
+    )
+
+
+async def test_unknown_tool_ref_cannot_read_other_findings(group: m.ReviewGroup) -> None:
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        assert not request_parts(messages, ToolReturnPart)
+        return ModelResponse(parts=[ToolCallPart("get_finding", {"ref": "f2"})])
+
+    with pytest.raises(PermanentRoleError, match=r"^review_role_failed$"):
+        await PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE).verify(group, None)
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"finding_refs": ["f99"]},
+        {"finding_refs": ["f1", "f1"]},
+        {"finding_refs": []},
+        {"group_id": "model-selected"},
+        {"rationale": "x" * 1501},
+        {"verdict": "maybe"},
+    ],
+)
+async def test_invalid_output_exhausts_one_retry(
+    group: m.ReviewGroup, invalid: dict[str, object]
+) -> None:
+    calls = 0
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            assert any(
+                part.outcome == "retried" for part in request_parts(messages, ToolReturnPart)
+            )
+        return evidence_output(info, ["f1"], **invalid)
+
+    with pytest.raises(PermanentRoleError, match=r"^review_role_failed$"):
+        await PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE).verify(group, None)
+    assert calls == 2
+
+
+async def test_validated_retry_can_return_insufficient_and_skip_writer(
+    review: m.ReviewInput,
+) -> None:
+    calls = 0
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return ModelResponse(parts=[TextPart("unstructured")])
+        return evidence_output(info, ["f1"], verdict="insufficient_evidence")
+
+    async def unexpected(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        pytest.fail("Recommendation writer must only run for supported verdicts.")
+
+    verifier = PydanticAIEvidenceVerifier(FunctionModel(model, model_name="invalid id"), EVIDENCE)
+    writer = PydanticAIRecommendationWriter(FunctionModel(unexpected), WRITER)
+    result = await ReviewWorkflow(verifier, writer, max_groups=1).run(review)
+    assert calls == 2
+    assert result.verdicts[0].verdict == "insufficient_evidence"
+    assert result.recommendations == ()
+    assert result.role_provenance[0].reported_model_id is None
+
+
+async def test_writer_gets_all_citations_and_partial_config_without_read_tools(
+    group: m.ReviewGroup,
+    review: m.ReviewInput,
+) -> None:
+    findings = review.report.executions[0].findings[:2]
+    verdict = m.EvidenceVerdict(
+        group_id=group.group_id,
+        verdict="supported",
+        rationale="Verified",
+        finding_refs=tuple(finding.ref for finding in findings),
+    )
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        assert info.instructions is not None and "defensive fix" in info.instructions
+        assert info.function_tools == []
+        (tool,) = info.output_tools
+        assert tool.name == "submit_recommendation"
+        (prompt,) = request_parts(messages, UserPromptPart)
+        assert isinstance(prompt.content, str)
+        assert all(str(finding.ref.finding_id) not in prompt.content for finding in findings)
+        assert str(review.report.scan.snapshot_id) not in prompt.content
+        data = json.loads(prompt.content)
+        assert data["verdict"] == {"verdict": "supported", "rationale": "Verified"}
+        assert [item["ref"] for item in data["findings"]] == ["f1", "f2"]
+        coverage = data["coverage"]
+        assert coverage["outcome"] == "partial"
+        assert coverage["omissions"][0]["reason_code"] == "image_missing"
+        config = coverage["executions"][1]
+        assert config["outcome"] == "partial" and config["analyzer_key"] == "trivy-config"
+        assert config["reason_code"] == "inline_suppressions_unobservable"
+        assert config["coverage"]["expected"] == config["coverage"]["checked"] == 1
+        assert config["coverage"]["limitations"] == ["inline_suppressions_unobservable"]
+        assert "execution_id" not in config and "target_id" not in config
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    tool.name,
+                    {
+                        "priority": "high",
+                        "action": "Correct the configuration",
+                        "rationale": "The finding is supported",
+                        "finding_refs": ["f2"],
+                    },
+                )
+            ]
+        )
+
+    writer = PydanticAIRecommendationWriter(FunctionModel(model, model_name="observed"), WRITER)
+    recommendation, provenance = await writer.recommend(
+        verdict,
+        findings,
+        m.ReviewCoverageSummary.from_report(review.report),
+    )
+    assert recommendation.group_id == verdict.group_id
+    assert recommendation.finding_refs == (findings[1].ref,)
+    assert provenance == m.RoleProvenance(
+        role="recommendation_writer",
+        provider="education_gateway",
+        prompt_version=1,
+        requested_model_id=WRITER.model_id,
+        reported_model_id="observed",
+    )
+
+
+@pytest.mark.parametrize("scenario", ["input", "tokens", "tools"])
+async def test_evidence_budget_rejects_without_truncating(
+    group: m.ReviewGroup,
+    scenario: str,
+) -> None:
+    if scenario == "input":
+        finding = group.findings[0].model_copy(update={"rule_id": "x" * MAX_INPUT_BYTES})
+        group = group.model_copy(update={"findings": (finding,)})
+    calls = 0
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if scenario == "tokens":
+            result = evidence_output(info, ["f1"])
+            result.usage = RequestUsage(input_tokens=32_001)
+            return result
+        return ModelResponse(parts=[ToolCallPart("get_finding", {"ref": "f1"}) for _ in range(5)])
+
+    with pytest.raises(PermanentRoleError):
+        await PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE).verify(group, None)
+    assert calls == {"input": 0, "tokens": 1, "tools": 1}[scenario]
+
+
+async def test_writer_rejects_oversize_or_incomplete_citations(
+    group: m.ReviewGroup,
+    review: m.ReviewInput,
+) -> None:
+    finding = group.findings[0]
+    verdict = m.EvidenceVerdict(
+        group_id=group.group_id,
+        verdict="supported",
+        rationale="Verified",
+        finding_refs=(finding.ref,),
+    )
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        pytest.fail("Invalid packages must be rejected before the request.")
+
+    writer = PydanticAIRecommendationWriter(FunctionModel(model), WRITER)
+    summary = m.ReviewCoverageSummary.from_report(review.report)
+    oversized = finding.model_copy(update={"rule_id": "x" * MAX_INPUT_BYTES})
+    for findings in ((), (oversized,)):
+        with pytest.raises(PermanentRoleError):
+            await writer.recommend(verdict, findings, summary)
+
+
+@pytest.mark.parametrize(
+    "status,header,expected,delay",
+    [
+        (429, "31", TransientRoleError, 31),
+        (429, "1000", TransientRoleError, 300),
+        (429, "invalid", TransientRoleError, None),
+        (503, None, TransientRoleError, None),
+        (401, None, PermanentRoleError, None),
+        (403, None, PermanentRoleError, None),
+        (200, None, PermanentRoleError, None),
+        (0, None, TransientRoleError, None),
+    ],
+)
+async def test_transport_failure_is_typed_and_does_not_log_raw_data(
+    group: m.ReviewGroup,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    header: str | None,
+    expected: type[TransientRoleError | PermanentRoleError],
+    delay: int | None,
+) -> None:
+    monkeypatch.setenv("EDUCATION_GATEWAY_API_KEY", _MARKER)
+    caplog.set_level(logging.DEBUG)
+    calls = 0
+
+    def send(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        assert request.url.path == "/v1/chat/completions"
+        if status == 0:
+            raise httpx2.ReadTimeout(_MARKER)
+        headers = {"Retry-After": header} if header is not None else {}
+        return httpx2.Response(status, json={"error": {"message": _MARKER}}, headers=headers)
+
+    with ai_models.override_allow_model_requests(True):
+        async with open_review_models(
+            ReviewModelSettings(evidence=WRITER, recommendations=WRITER),
+            transports={"education_gateway": httpx2.MockTransport(send)},
+        ) as models:
+            verifier = PydanticAIEvidenceVerifier(models.evidence, WRITER)
+            with pytest.raises(expected) as caught:
+                await verifier.verify(group, None)
+    assert calls == 1
+    assert _MARKER not in caplog.text and _MARKER not in str(caught.value)
+    assert caught.value.__cause__ is caught.value.__context__ is None
+    if isinstance(caught.value, TransientRoleError):
+        assert caught.value.retry_after == (timedelta(seconds=delay) if delay is not None else None)
+
+
+async def test_cancellation_reaches_callers(group: m.ReviewGroup) -> None:
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE).verify(group, None)
+
+
+@pytest.mark.parametrize("citation", ["e1", "e2"])
+async def test_only_verifier_receives_excerpt_and_only_issued_citations_are_accepted(
+    approved_review: m.ReviewInput,
+    caplog: pytest.LogCaptureFixture,
+    citation: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-router")
+    verifier_settings = EVIDENCE.model_copy(
+        update={"allowed_endpoints": ("host/fp8/us", "other-host")}
+    )
+    writer_settings = EVIDENCE.model_copy(
+        update={"model_id": "vendor/writer", "allowed_endpoints": ("writer-host",)}
+    )
+    requests: list[tuple[str, bool]] = []
+
+    class Reader:
+        async def read_excerpt(self, scan: m.ScanRef, ref: m.ExcerptRef) -> m.SourceExcerpt:
+            return m.SourceExcerpt(ref=ref, text=_MARKER)
+
+    def send(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        model = body["model"]
+        assert str(request.url) == "https://openrouter.ai/api/v1/chat/completions"
+        requests.append((model, _MARKER.encode() in request.content))
+        tools = {tool["function"]["name"] for tool in body["tools"]}
+        if model == verifier_settings.model_id:
+            assert body["provider"] == {
+                "zdr": True,
+                "data_collection": "deny",
+                "require_parameters": True,
+                "only": list(verifier_settings.allowed_endpoints),
+                "allow_fallbacks": False,
+            }
+            assert tools == {"get_finding", "read_excerpt", "submit_evidence_verdict"}
+            if len(requests) == 1:
+                name = "read_excerpt"
+                args = {"ref": "f1", "start_line": 3, "end_line": 3}
+            else:
+                name = "submit_evidence_verdict"
+                args = {
+                    "verdict": "supported",
+                    "rationale_code": "evidence_supports",
+                    "finding_refs": ["f1"],
+                    "excerpt_refs": [citation],
+                }
+        else:
+            assert model == writer_settings.model_id
+            assert body["provider"] == {
+                "data_collection": "deny",
+                "require_parameters": True,
+                "only": list(writer_settings.allowed_endpoints),
+                "allow_fallbacks": False,
+            }
+            assert tools == {"submit_recommendation"}
+            name = "submit_recommendation"
+            args = {
+                "priority": "low",
+                "action": "Review the finding",
+                "rationale": "Verified",
+                "finding_refs": ["f1"],
+            }
+        tool_call = {
+            "id": f"call-{len(requests)}",
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args)},
+        }
+        return httpx2.Response(
+            200,
+            json={
+                "id": "synthetic",
+                "created": 1,
+                "object": "chat.completion",
+                "model": model,
+                "provider": body["provider"]["only"][0],
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "tool_calls",
+                        "message": {"role": "assistant", "tool_calls": [tool_call]},
+                    }
+                ],
+                "usage": {"prompt_tokens": 50, "completion_tokens": 30, "total_tokens": 80},
+            },
+        )
+
+    with ai_models.override_allow_model_requests(True):
+        async with open_review_models(
+            ReviewModelSettings(evidence=verifier_settings, recommendations=writer_settings),
+            transports={"openrouter": httpx2.MockTransport(send)},
+        ) as models:
+            workflow = ReviewWorkflow(
+                PydanticAIEvidenceVerifier(
+                    models.evidence, verifier_settings, excerpt_model=models.excerpt_evidence
+                ),
+                PydanticAIRecommendationWriter(models.recommendations, writer_settings),
+                1,
+                Reader(),
+            )
+            if citation == "e2":
+                with pytest.raises(PermanentRoleError):
+                    await workflow.run(approved_review)
+                assert requests == [
+                    (verifier_settings.model_id, False),
+                    (verifier_settings.model_id, True),
+                    (verifier_settings.model_id, True),
+                ]
+            else:
+                result = await workflow.run(approved_review)
+                assert requests == [
+                    (verifier_settings.model_id, False),
+                    (verifier_settings.model_id, True),
+                    (writer_settings.model_id, False),
+                ]
+                assert result.role_provenance[0].prompt_version == 2
+                assert result.role_provenance[1].prompt_version == 1
+                (verdict,) = result.verdicts
+                assert verdict.excerpt_refs[0].finding_ref == verdict.finding_refs[0]
+                assert verdict.rationale == "The cited evidence supports the finding."
+                assert _MARKER not in result.model_dump_json()
+    assert _MARKER not in caplog.text
+
+
+@pytest.mark.parametrize("defect", ["uncited", "free_text", "unknown_code", "inconsistent_code"])
+async def test_approved_output_rejects_unlinked_citations_and_free_rationale(
+    approved_review: m.ReviewInput, defect: str
+) -> None:
+    first, second, *_ = approved_review.report.executions[0].findings
+    group = m.ReviewGroup(
+        group_id="group", findings=(first, second), source_refs=(first.ref, second.ref)
+    )
+
+    class Access:
+        async def read_excerpt(self, ref: str, start_line: int, end_line: int) -> m.SourceExcerpt:
+            assert isinstance(first.location, m.FileLocation)
+            return m.SourceExcerpt(
+                ref=m.ExcerptRef(
+                    finding_ref=first.ref,
+                    path=first.location.path,
+                    start_line=start_line,
+                    end_line=end_line,
+                ),
+                text=_MARKER,
+            )
+
+    async def verify(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if not request_parts(messages, ToolReturnPart):
+            return ModelResponse(
+                parts=[ToolCallPart("read_excerpt", {"ref": "f1", "start_line": 3, "end_line": 3})]
+            )
+        changes = {
+            "uncited": {"finding_refs": ["f2"]},
+            "free_text": {"rationale": _MARKER},
+            "unknown_code": {"rationale_code": _MARKER},
+            "inconsistent_code": {"rationale_code": "evidence_contradicts"},
+        }
+        args = {
+            "verdict": "supported",
+            "rationale_code": "evidence_supports",
+            "finding_refs": ["f1"],
+            "excerpt_refs": ["e1"],
+        }
+        return ModelResponse(
+            parts=[ToolCallPart(info.output_tools[0].name, args | changes[defect])]
+        )
+
+    with pytest.raises(PermanentRoleError):
+        model = FunctionModel(verify)
+        await PydanticAIEvidenceVerifier(model, EVIDENCE, excerpt_model=model).verify(
+            group, Access()
+        )
+
+
+async def test_unavailable_range_allows_insufficient_evidence_without_writer(
+    approved_review: m.ReviewInput,
+) -> None:
+    class Reader:
+        async def read_excerpt(self, scan: m.ScanRef, ref: m.ExcerptRef) -> m.SourceExcerpt | None:
+            pytest.fail("out-of-range request reached the reader")
+
+    async def verify(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returns = request_parts(messages, ToolReturnPart)
+        if not returns:
+            return ModelResponse(
+                parts=[ToolCallPart("read_excerpt", {"ref": "f1", "start_line": 2, "end_line": 3})]
+            )
+        assert returns[0].content == {"status": "excerpt_unavailable"}
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    info.output_tools[0].name,
+                    {
+                        "verdict": "insufficient_evidence",
+                        "rationale_code": "evidence_inconclusive",
+                        "finding_refs": ["f1"],
+                        "excerpt_refs": [],
+                    },
+                )
+            ]
+        )
+
+    async def write(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        pytest.fail("unexpected writer call")
+
+    model = FunctionModel(verify)
+    result = await ReviewWorkflow(
+        PydanticAIEvidenceVerifier(model, EVIDENCE, excerpt_model=model),
+        PydanticAIRecommendationWriter(FunctionModel(write), WRITER),
+        1,
+        Reader(),
+    ).run(approved_review)
+    assert result.verdicts[0].verdict == "insufficient_evidence"
+    assert result.verdicts[0].excerpt_refs == ()
