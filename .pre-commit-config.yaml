@@ -44,7 +44,10 @@ repos:
     hooks:
       - id: tests
         name: pytest with coverage
-        entry: uv run --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan pytest -q
+        entry: >-
+          env PROJECT_RUNS_TEST_POSTGRES=1 uv run --frozen
+          --extra secret-scan --extra code-scan --extra config-scan
+          --extra supply-chain-scan --extra project-review pytest -q
         language: system
         pass_filenames: false
         stages: [pre-push]

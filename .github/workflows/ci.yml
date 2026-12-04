@@ -38,8 +38,18 @@ jobs:
       - name: Check formatting
         run: uv run --no-sync ruff format --check .
 
+      - name: Install PostgreSQL for integration tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends postgresql
+          initdb_path=$(find /usr/lib/postgresql -type f -path '*/bin/initdb' | sort -V | tail -n 1)
+          test -x "$initdb_path"
+          dirname "$initdb_path" >> "$GITHUB_PATH"
+
       - name: Test with branch coverage
         id: tests
+        env:
+          PROJECT_RUNS_TEST_POSTGRES: "1"
         run: uv run --no-sync pytest -q
 
       - name: Upload coverage report

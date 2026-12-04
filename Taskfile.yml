@@ -26,6 +26,8 @@ tasks:
 
   test:
     desc: Run tests with branch coverage
+    env:
+      PROJECT_RUNS_TEST_POSTGRES: "1"
     cmds:
       - uv run --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan --extra project-review pytest -q
 

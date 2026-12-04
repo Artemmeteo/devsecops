@@ -205,6 +205,7 @@ uv run --frozen python -m agenticsec.project_runs.migrate
 
 Для интеграционных тестов хранилища нужны `initdb` и `pg_ctl` в `PATH`. Тесты
 создают временный кластер PostgreSQL с отдельным Unix-сокетом и удаляют его после прогона.
+Этот набор входит в `task check`, проверку pre-push и CI.
 
 ```bash
 PROJECT_RUNS_TEST_POSTGRES=1 uv run --frozen --extra secret-scan pytest tests/test_project_runs*.py --no-cov
