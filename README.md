@@ -77,6 +77,24 @@ Code-воркер требует extra `code-scan`, Semgrep CE 1.187.0 и абс
 Пул `image` получает разрешённый образ через Skopeo и проверяет его через Trivy Image.
 Настройки выпуска БД и изоляции описаны в [Supply Chain Analyzer](services/supply-chain-analyzer/README.md#офлайн-воркер).
 
+Для единого запуска перед ревью включите `project-analysis` v1 в API и во всех
+четырёх воркерах.
+
+```dotenv
+AGENTICSEC_ENABLED_PROJECT_PROFILES='[{"profile_id":"project-analysis","profile_version":1}]'
+```
+
+В профиле пять обязательных шагов. Для их выполнения подготовьте входы одного
+снимка проекта.
+
+| Шаг | Вход |
+| --- | --- |
+| Semgrep | Исходники на поддерживаемых языках. Используется закреплённый набор правил `code-pilot` v1. |
+| Trivy Config | Поддерживаемые файлы конфигурации в дереве исходников, например `Dockerfile`, манифесты Kubernetes или Terraform. |
+| Trivy FS | Поддерживаемые lockfiles в том же дереве, например `uv.lock` или `package-lock.json`. |
+| Grype | Один или несколько переданных SBOM в формате SPDX 2.3 JSON или CycloneDX 1.5/1.6 JSON. Для каждого различного SBOM планируется отдельное исполнение. |
+| Trivy Image | Ссылка на доступный OCI-образ по digest и выбранная платформа, например `linux/amd64`. В манифесте v2 платформа указывается в `origin.image_platform`. |
+
 Приём запусков для `project-pilot` v1 закрыт до регистрации Betterleaks.
 
 ### Проверочный запуск в Compose
@@ -90,6 +108,7 @@ Code-воркер требует extra `code-scan`, Semgrep CE 1.187.0 и абс
 | `code-pilot` | `compose.project-scan-code.yml` | `project-worker-code` |
 | `config-pilot` | `compose.project-scan-config.yml` | `project-worker-config` |
 | `supply-chain-pilot` | `compose.project-scan-supply-chain.yml` | `project-worker-dependencies`, `project-worker-image` |
+| `project-analysis` | `compose.project-scan-code.yml`, `compose.project-scan-config.yml`, `compose.project-scan-supply-chain.yml` | `project-worker-code`, `project-worker-config`, `project-worker-dependencies`, `project-worker-image` |
 
 Пример для Code из корня checkout:
 
@@ -118,8 +137,32 @@ API в том же окружении:
 docker compose up -d --no-deps app
 ```
 
-При совместном запуске добавьте все три оверлея в `COMPOSE_FILE` и передайте
-API и всем воркерам один JSON:
+Для `project-analysis` добавьте все три оверлея после `docker-compose.yml` и
+`compose.project-scan.yml` в `COMPOSE_FILE`. Подготовьте зависимости воркеров
+Supply Chain, как описано выше. Для пулов `dependencies` и `image` задайте
+положительные `AGENTICSEC_PROJECT_PIPELINE__DEPENDENCIES_CAPACITY` и
+`AGENTICSEC_PROJECT_PIPELINE__IMAGE_CAPACITY`, например `8` и `1`. Соберите
+образы API и четырёх воркеров из таблицы. Запустите воркеры вместе с
+`supply-chain-registry`, `project-sender` и `project-dlq` и проверьте потребителей
+всех четырёх очередей перед запуском API.
+
+Чтобы проверить один запуск `project-analysis` v1 через четыре пула, экспортируйте
+`SUPPLY_TEST_API`, `SUPPLY_TEST_CODE`, `SUPPLY_TEST_CONFIG`,
+`SUPPLY_TEST_DEPENDENCIES` и `SUPPLY_TEST_IMAGE` в формате `repository@sha256:…`.
+Это должны быть локальные образы соответствующих целей Dockerfile из проверяемой
+рабочей копии. Тест сверяет исходники и корневой `uv.lock` в каждом контейнере.
+Задайте также `SUPPLY_TEST_RELEASE`, `PROJECT_SUPPLY_CHAIN_TLS_DIR` и
+`SUPPLY_TEST_LAUNCHER_SHA256` по [инструкции подготовки стенда Supply Chain](services/supply-chain-analyzer/README.md#сквозной-docker-тест-профиля-supply-chain-pilot-в-исходной-ветке-516ac86).
+Из корня репозитория запустите только комбинированный тест.
+
+```sh
+PROJECT_SCAN_TEST_SUPPLY_CHAIN_DOCKER=1 \
+  uv run --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan \
+  pytest --no-cov -q tests/test_project_pipeline_supply_chain_live.py -k project_analysis
+```
+
+Для совместного запуска трёх отдельных пилотов добавьте все три оверлея в
+`COMPOSE_FILE` и передайте API и всем воркерам один JSON:
 
 ```dotenv
 AGENTICSEC_ENABLED_PROJECT_PROFILES='[{"profile_id":"code-pilot","profile_version":1},{"profile_id":"config-pilot","profile_version":1},{"profile_id":"supply-chain-pilot","profile_version":1}]'

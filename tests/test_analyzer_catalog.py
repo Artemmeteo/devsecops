@@ -17,6 +17,7 @@ from agenticsec.bootstrap.analyzer_catalog import (
     build_analyzer_catalog,
 )
 from agenticsec.config import Settings
+from agenticsec.infrastructure.rabbitmq.project_scan import ROUTES
 from agenticsec.project_inputs.models import BlobRef, Manifest, SourceFileRef
 from agenticsec.project_runs.foundation_profile import FOUNDATION_CODE
 from agenticsec.project_runs.jobs import CheckKind, WorkerPool
@@ -200,6 +201,34 @@ def test_code_pilot_requires_the_registered_bundle_pin():
     with pytest.raises(AnalyzerCatalogError, match="Rule bundle mismatch"):
         build_analyzer_catalog(settings).validate_profiles(
             [profile], {WorkerPool.code}, {WorkerPool.code: 1}
+        )
+
+
+@pytest.mark.parametrize("image_capacity", [1, 0], ids=["four-pools", "image-disabled"])
+def test_project_analysis_catalog_validates_metadata_without_scanner_runtime(
+    image_capacity: int,
+) -> None:
+    settings = Settings(
+        database_dsn=DATABASE_DSN,
+        enabled_project_profiles=[{"profile_id": "project-analysis", "profile_version": 1}],
+        project_pipeline={
+            "code_capacity": 1,
+            "config_capacity": 1,
+            "dependencies_capacity": 1,
+            "image_capacity": image_capacity,
+            "secret_capacity": 0,
+        },
+    )
+    catalog = build_analyzer_catalog(settings)
+    expected = (
+        nullcontext()
+        if image_capacity > 0
+        else pytest.raises(AnalyzerCatalogError, match="No capacity for worker pool 'image'")
+    )
+
+    with expected:
+        catalog.validate_profiles(
+            settings.project_run_profiles, ROUTES.keys(), settings.project_pipeline.pool_limits
         )
 
 

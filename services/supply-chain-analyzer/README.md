@@ -421,7 +421,7 @@ uv build
 PROJECT_SCAN_TEST_SUPPLY_CHAIN_DOCKER=1 \
 SUPPLY_TEST_RELEASE=/path/to/test-release \
 PROJECT_SUPPLY_CHAIN_TLS_DIR=/path/to/test-tls \
-uv run --locked --extra secret-scan pytest --no-cov -q tests/test_project_pipeline_supply_chain_live.py
+uv run --locked --extra secret-scan --extra supply-chain-scan pytest --no-cov -q tests/test_project_pipeline_supply_chain_live.py -k 'not project_analysis'
 ```
 
 Digest выпуска в контрольном прогоне —

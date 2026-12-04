@@ -23,6 +23,7 @@ from agenticsec.project_inputs.models import Digest
 from agenticsec.project_runs.foundation_profile import FOUNDATION_SMOKE
 from agenticsec.project_runs.jobs import WorkerPool
 from agenticsec.project_runs.profiles import AnalyzerProfile, ProfileRef
+from agenticsec.project_runs.project_analysis_profile import PROJECT_ANALYSIS
 from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
 from agenticsec.project_runs.semgrep_profile import CODE_PILOT
 from agenticsec.project_runs.supply_chain_profile import SUPPLY_CHAIN_PILOT
@@ -31,7 +32,14 @@ from agenticsec.services.project_access import ProjectUploadGrant
 
 _PROJECT_PROFILES = {
     (profile.profile_id, profile.profile_version): profile
-    for profile in (FOUNDATION_SMOKE, CODE_PILOT, CONFIG_PILOT, SUPPLY_CHAIN_PILOT, PROJECT_PILOT)
+    for profile in (
+        FOUNDATION_SMOKE,
+        CODE_PILOT,
+        CONFIG_PILOT,
+        SUPPLY_CHAIN_PILOT,
+        PROJECT_PILOT,
+        PROJECT_ANALYSIS,
+    )
 }
 
 

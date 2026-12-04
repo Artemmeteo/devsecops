@@ -1,0 +1,9 @@
+services:
+  project-worker-code:
+    image: ${SUPPLY_TEST_CODE:?}
+    pull_policy: never
+    restart: "no"
+  project-worker-config:
+    image: ${SUPPLY_TEST_CONFIG:?}
+    pull_policy: never
+    restart: "no"

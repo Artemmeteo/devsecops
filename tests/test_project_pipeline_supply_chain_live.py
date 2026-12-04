@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import tarfile
+from collections.abc import AsyncIterator, Iterator
+from contextlib import contextmanager
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
@@ -15,15 +17,19 @@ import pytest
 from supply_chain_analyzer.runtime_files import releases
 from supply_chain_analyzer.sbom import CYCLONEDX, SPDX
 
-from agenticsec.api.project_schemas import CreateRunRequest, SnapshotReceipt
+from agenticsec.api.project_schemas import CreateRunRequest, RunCoverageResponse, SnapshotReceipt
 from agenticsec.project_runs.jobs import WorkerPool
-from agenticsec.project_runs.targets import target_id
+from agenticsec.project_runs.results import ComponentVersion
+from agenticsec.project_runs.semgrep_profile import SEMGREP_CE_VERSION, SEMGREP_RULES, SEMGREP_STEP
+from agenticsec.project_runs.targets import SbomTarget, SourceTreeTarget, target_id
+from agenticsec.project_runs.trivy_profile import TRIVY_CONFIG_KEY, TRIVY_VERSION
 from tests.test_project_pipeline_live import (
     PROJECT,
     ROOT,
     Compose,
     Pipeline,
     _docker,
+    open_pipeline,
     republish,
     until,
 )
@@ -61,8 +67,10 @@ def check_private(data):
         pytest.fail("private scanner data appeared in public output", pytrace=False)
 
 
-@pytest.fixture(scope="module")
-def stack():
+@contextmanager
+def supply_stack(
+    profile_id: str, pools: tuple[WorkerPool, ...], overlays: tuple[Path, ...]
+) -> Iterator[tuple[Compose, str, str]]:
     docker = shutil.which("docker")
     assert docker, "Docker Compose required"
     env = {
@@ -82,7 +90,7 @@ def stack():
         if not path.is_dir():
             pytest.fail(f"{key} must point to a directory", pytrace=False)
         env[key] = str(path)
-    for role in ("API", "DEPENDENCIES", "IMAGE"):
+    for role in ("API", *(pool.value.upper() for pool in pools)):
         key = f"SUPPLY_TEST_{role}"
         image = env.get(key, "")
         if not re.fullmatch(r"[a-z0-9./:_-]+@sha256:[a-f0-9]{64}", image):
@@ -108,7 +116,9 @@ def stack():
         PROJECT_SUPPLY_CHAIN_LAUNCHER_SHA256=launcher,
         PROJECT_SUPPLY_CHAIN_DEPENDENCIES_DB_SHA256=pin,
         PROJECT_SUPPLY_CHAIN_IMAGE_DB_SHA256=pin,
-        AGENTICSEC_ENABLED_PROJECT_PROFILES='[{"profile_id":"supply-chain-pilot","profile_version":1}]',
+        AGENTICSEC_ENABLED_PROJECT_PROFILES=json.dumps(
+            [{"profile_id": profile_id, "profile_version": 1}]
+        ),
         AGENTICSEC_PROJECT_PIPELINE__DEPENDENCIES_CAPACITY="8",
         AGENTICSEC_PROJECT_PIPELINE__IMAGE_CAPACITY="4",
         AGENTICSEC_PROJECT_PIPELINE__STARTUP_TIMEOUT_SECONDS="180",
@@ -125,7 +135,7 @@ def stack():
         f"supply-live-{uuid4().hex}",
         LIVE / "compose.yml",
         env,
-        (ROOT / "compose.project-scan-supply-chain.yml",),
+        overlays,
     )
     env["SUPPLY_TEST_AUTH"] = json.dumps({"auths": {REGISTRY: {"auth": AUTH.decode()}}})
     try:
@@ -152,11 +162,10 @@ def stack():
             "app",
             "project-sender",
             "project-dlq",
-            "project-worker-dependencies",
-            "project-worker-image",
+            *(f"project-worker-{pool.value}" for pool in pools),
             deadline=300,
         )
-        compose.wait_for_consumers((WorkerPool.dependencies, WorkerPool.image), timeout=200)
+        compose.wait_for_consumers(pools, timeout=200)
         yield compose, owner, ""
     finally:
         try:
@@ -165,11 +174,56 @@ def stack():
             compose.run("down", "--volumes", "--remove-orphans", deadline=150)
 
 
+SUPPLY_OVERLAY = ROOT / "compose.project-scan-supply-chain.yml"
+
+
+@pytest.fixture(scope="module")
+def stack():
+    with supply_stack(
+        "supply-chain-pilot", (WorkerPool.dependencies, WorkerPool.image), (SUPPLY_OVERLAY,)
+    ) as resources:
+        yield resources
+
+
+def check_checkout(compose: Compose, service: str, analyzer: str | None = None) -> None:
+    paths = [ROOT / "pyproject.toml", ROOT / "uv.lock", *(ROOT / "src/agenticsec").rglob("*.py")]
+    if analyzer:
+        directory = ROOT / "services" / analyzer
+        paths.extend([directory / "pyproject.toml", *(directory / "src").rglob("*.py")])
+    relative = [str(path.relative_to(ROOT)) for path in sorted(paths)]
+    expected = [f"{sha256((ROOT / path).read_bytes()).hexdigest()}  {path}" for path in relative]
+    assert (
+        compose.run("exec", "-T", "-w", "/app", service, "sha256sum", *relative).splitlines()
+        == expected
+    )
+
+
+@pytest.fixture
+async def project_analysis_pipeline() -> AsyncIterator[Pipeline]:
+    pools = (WorkerPool.code, WorkerPool.config, WorkerPool.dependencies, WorkerPool.image)
+    overlays = (
+        ROOT / "compose.project-scan-code.yml",
+        ROOT / "compose.project-scan-config.yml",
+        SUPPLY_OVERLAY,
+        LIVE / "project-analysis.yml",
+    )
+    with supply_stack("project-analysis", pools, overlays) as (compose, owner, other):
+        check_checkout(compose, "app")
+        for pool, analyzer in zip(
+            pools,
+            ("code-analyzer", "config-analyzer", "supply-chain-analyzer", "supply-chain-analyzer"),
+            strict=True,
+        ):
+            check_checkout(compose, f"project-worker-{pool.value}", analyzer)
+        async with open_pipeline(compose, owner, other) as client:
+            yield client
+
+
 async def private_response(response):
     check_private(await response.aread())
 
 
-async def scan(pipe: Pipeline, files, *, sboms=(), image=None):
+async def scan(pipe: Pipeline, files, *, sboms=(), image=None, profile_id="supply-chain-pilot"):
     if private_response not in pipe.api.event_hooks["response"]:
         pipe.api.event_hooks["response"].append(private_response)
     archive = BytesIO()
@@ -207,7 +261,7 @@ async def scan(pipe: Pipeline, files, *, sboms=(), image=None):
     receipt = SnapshotReceipt.model_validate_json(upload.raise_for_status().content)
     request = CreateRunRequest(
         snapshot_id=receipt.snapshot_id,
-        profile_id="supply-chain-pilot",
+        profile_id=profile_id,
         profile_version=1,
         ci_run_id=uuid4().hex,
     )
@@ -215,21 +269,29 @@ async def scan(pipe: Pipeline, files, *, sboms=(), image=None):
     status = await until(
         lambda: pipe.status(run),
         lambda s: s.status == "finished",
-        "supply-chain report",
+        f"{profile_id} report",
         deadline_seconds=320,
     )
     report = await pipe.report(run)
+    assert (status.run_id, status.snapshot_id, status.profile_id, status.profile_version) == (
+        run,
+        receipt.snapshot_id,
+        request.profile_id,
+        1,
+    )
     assert (report.run_id, report.snapshot_id, report.profile_id, report.profile_version) == (
         run,
         receipt.snapshot_id,
         request.profile_id,
         1,
     )
+    assert len(status.executions) == len(report.results)
+    assert all(e.status == "finished" for e in status.executions)
     assert {(e.execution_id, e.target_id, e.analyzer_key) for e in status.executions} == {
         (r.execution_id, target_id(r.target), r.analyzer_key) for r in report.results
     }
-    assert len({r.target_id for r in report.results}) == len(report.results)
     for result in report.results:
+        assert result.target_id == target_id(result.target)
         assert (result.run_id, result.snapshot_id) == (run, receipt.snapshot_id)
         row = await pipe.db.fetchrow(
             "SELECT e.final_attempt_id,a.result_id FROM analyzer_executions e "
@@ -347,8 +409,15 @@ async def test_image_manifest_and_platform(pipeline, kind):
     _, report = await scan(pipeline, {}, image=image)
     assert report.outcome == "completed"
     (result,) = [r for r in report.results if r.analyzer_key == "trivy-image"]
-    assert (
-        result.outcome == "completed" and result.coverage.checked == result.coverage.expected == 1
+    check_image(result, pipeline.compose, image, kind)
+
+
+def check_image(result, compose, image, kind):
+    assert result.outcome == "completed"
+    assert (result.coverage.unit, result.coverage.checked, result.coverage.expected) == (
+        "image",
+        1,
+        1,
     )
     assert result.target.image.reference == image["image"]["reference"]
     assert result.target.platform == result.scanned_image.platform
@@ -361,7 +430,7 @@ async def test_image_manifest_and_platform(pipeline, kind):
     )
     assert result.scanned_image.local_manifest_digest == PINS["arm64"]
     assert {"libssl3", "log4j-core"} <= {f.location.name.split(":")[-1] for f in result.findings}
-    provenance(result, pipeline.compose, ["skopeo", "trivy"], ["trivy-vuln", "trivy-java"])
+    provenance(result, compose, ["skopeo", "trivy"], ["trivy-vuln", "trivy-java"])
 
 
 @pytest.mark.parametrize(
@@ -382,3 +451,83 @@ async def test_rejected_optional_image_changes_outcome(pipeline, repository, arc
         "image_fetch_failed",
     )
     assert result.coverage.checked == 0 and not result.findings and result.scanned_image is None
+
+
+async def test_project_analysis_one_run_in_four_pools(project_analysis_pipeline: Pipeline) -> None:
+    pipe = project_analysis_pipeline
+    config_dir = ROOT / "services/config-analyzer"
+    files = {
+        "main.py": b"# " + SOURCE + b"\nvalue = 1\n",
+        "Dockerfile": (config_dir / "tests/fixtures/trivy/inputs/clean/Dockerfile").read_bytes(),
+        **clean_lock(),
+    }
+    doc = (FIXTURES / "sbom/cyclonedx.json").read_bytes()
+    image = image_metadata("test/packages", "index", "arm64")
+    request, report = await scan(
+        pipe,
+        files,
+        sboms=[("cyclonedx.json", CYCLONEDX, doc)],
+        image=image,
+        profile_id="project-analysis",
+    )
+    assert report.outcome == "partial" and not report.omissions
+    assert [r.analyzer_key for r in report.results] == [
+        SEMGREP_STEP.analyzer_key,
+        TRIVY_CONFIG_KEY,
+        "trivy-lockfiles",
+        "grype-sbom",
+        "trivy-image",
+    ]
+    assert len({r.execution_id for r in report.results}) == 5
+    assert len({r.result_id for r in report.results}) == 5
+    code, config, lock, sbom, oci = report.results
+    assert code.target == config.target == lock.target == SourceTreeTarget()
+    assert sbom.target == SbomTarget(media_type=CYCLONEDX, blob_sha256=sha256(doc).hexdigest())
+    for result in report.results:
+        assert result.coverage.has_full_counts
+    assert [(r.coverage.unit, r.coverage.checked) for r in report.results] == [
+        ("file", 1),
+        ("file", 1),
+        ("file", 1),
+        ("component", 2),
+        ("image", 1),
+    ]
+    assert code.outcome == lock.outcome == sbom.outcome == "completed"
+    assert not (code.findings or config.findings or lock.findings)
+    assert code.provenance == (
+        ComponentVersion(kind="tool", name="semgrep", version=SEMGREP_CE_VERSION),
+        ComponentVersion(
+            kind="rules",
+            name=SEMGREP_RULES.bundle_id,
+            version=SEMGREP_RULES.version,
+            sha256=SEMGREP_RULES.sha256,
+        ),
+    )
+    assert config.outcome == "partial" and config.reason_code == "inline_suppressions_unobservable"
+    assert config.coverage.limitations == ("inline_suppressions_unobservable",)
+    trivy = json.loads((config_dir / "trivy-release.json").read_bytes())
+    machine = pipe.compose.run("exec", "-T", "project-worker-config", "uname", "-m")
+    arch = {"aarch64": "arm64", "x86_64": "amd64"}[machine]
+    assert config.provenance == (
+        ComponentVersion(
+            kind="tool",
+            name="trivy",
+            version=TRIVY_VERSION,
+            sha256=trivy["linux"][arch]["binary_sha256"],
+        ),
+        ComponentVersion(kind="rules", name="trivy-embedded-checks", version=TRIVY_VERSION),
+    )
+    provenance(lock, pipe.compose, ["trivy"], ["trivy-vuln"])
+    assert any(f.location.purl == "pkg:npm/lodash@4.17.20" for f in sbom.findings)
+    provenance(sbom, pipe.compose, ["grype"], ["grype"])
+    check_image(oci, pipe.compose, image, "index")
+
+    response = await pipe.api.get(f"/api/v1/runs/{report.run_id}/report/coverage")
+    coverage = RunCoverageResponse.model_validate_json(response.raise_for_status().content)
+    assert (coverage.run_id, coverage.snapshot_id) == (report.run_id, report.snapshot_id)
+    assert [(r.execution_id, r.result_id) for r in coverage.results] == [
+        (r.execution_id, r.result_id) for r in report.results
+    ]
+    replay = await pipe.submit(request)
+    assert replay == report.run_id
+    assert await pipe.report(replay) == report

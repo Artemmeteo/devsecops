@@ -16,6 +16,7 @@ from agenticsec.project_inputs.models import (
 from agenticsec.project_runs.jobs import CheckKind, Requirement, RuleBundleRef, WorkerPool
 from agenticsec.project_runs.planning import PlanError, PlanOmission, RunPlan, plan_run
 from agenticsec.project_runs.profiles import AnalyzerProfile, ProfileStep, TargetKind
+from agenticsec.project_runs.project_analysis_profile import PROJECT_ANALYSIS
 from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
 from agenticsec.project_runs.semgrep_profile import CODE_PILOT
 from agenticsec.project_runs.supply_chain_profile import SUPPLY_CHAIN_PILOT
@@ -267,10 +268,85 @@ def test_plan_rejects_duplicate_job_identities(
 @pytest.fixture
 def pilot_manifest() -> Manifest:
     return Manifest(
+        version=1,
         project_id="p",
         files=(SourceFileRef(path="src/main.py", blob=BLOB),),
         sboms=(SbomRef(media_type="application/spdx+json", blob=BLOB),),
         image=IMAGE,
+    )
+
+
+def test_project_analysis_plans_five_required_jobs_in_four_pools(pilot_manifest: Manifest) -> None:
+    sequence = count(100)
+    plan = plan_run(
+        "p",
+        RUN_ID,
+        pilot_manifest,
+        PROJECT_ANALYSIS,
+        image_platform=PLATFORM,
+        new_execution_id=lambda: UUID(int=next(sequence)),
+    )
+    assert plan.omissions == ()
+    assert (plan.profile_id, plan.profile_version) == ("project-analysis", 1)
+    source = SourceTreeTarget()
+    assert [(job.step_key, job.worker_pool, job.target) for job in plan.jobs] == [
+        ("semgrep", WorkerPool.code, source),
+        ("trivy-config", WorkerPool.config, source),
+        ("lockfiles", WorkerPool.dependencies, source),
+        (
+            "submitted-sbom",
+            WorkerPool.dependencies,
+            SbomTarget(media_type="application/spdx+json", blob_sha256=BLOB.sha256),
+        ),
+        ("oci-image", WorkerPool.image, OciImageTarget(image=IMAGE, platform=PLATFORM)),
+    ]
+    assert {job.target_id for job in plan.jobs[:3]} == {target_id(source)}
+    assert [job.execution_id for job in plan.jobs] == [UUID(int=i) for i in range(100, 105)]
+    assert {(job.run_id, job.snapshot_id) for job in plan.jobs} == {
+        (RUN_ID, pilot_manifest.snapshot_id)
+    }
+    assert all(job.requirement == "required" for job in plan.jobs)
+
+
+def test_project_analysis_records_required_omissions_for_missing_inputs(
+    pilot_manifest: Manifest,
+) -> None:
+    manifest = pilot_manifest.model_copy(update={"sboms": (), "image": None})
+    plan = plan_run("p", RUN_ID, manifest, PROJECT_ANALYSIS)
+
+    assert [job.step_key for job in plan.jobs] == ["semgrep", "trivy-config", "lockfiles"]
+    assert plan.omissions == (
+        PlanOmission(
+            step_key="submitted-sbom",
+            target_kind="sbom",
+            requirement="required",
+            reason_code="sbom_missing",
+        ),
+        PlanOmission(
+            step_key="oci-image",
+            target_kind="oci_image",
+            requirement="required",
+            reason_code="image_missing",
+        ),
+    )
+
+
+def test_project_analysis_requires_image_platform_for_manifest_v1(pilot_manifest: Manifest) -> None:
+    plan = plan_run("p", RUN_ID, pilot_manifest, PROJECT_ANALYSIS)
+
+    assert [job.step_key for job in plan.jobs] == [
+        "semgrep",
+        "trivy-config",
+        "lockfiles",
+        "submitted-sbom",
+    ]
+    assert plan.omissions == (
+        PlanOmission(
+            step_key="oci-image",
+            target_kind="oci_image",
+            requirement="required",
+            reason_code="image_platform_missing",
+        ),
     )
 
 
@@ -316,12 +392,19 @@ def test_project_pilot_plans_six_required_jobs_in_five_pools(pilot_manifest: Man
     assert betterleaks.timeout_seconds == 300
 
 
-def test_project_pilot_plans_independent_grype_executions(pilot_manifest: Manifest) -> None:
+@pytest.mark.parametrize(
+    ("project_profile", "job_count"),
+    [(PROJECT_PILOT, 7), (PROJECT_ANALYSIS, 6)],
+    ids=["project-pilot", "project-analysis"],
+)
+def test_project_profiles_plan_independent_grype_executions(
+    pilot_manifest: Manifest, project_profile: AnalyzerProfile, job_count: int
+) -> None:
     other = SbomRef(media_type="application/spdx+json", blob=BlobRef(sha256="c" * 64, size=1))
     manifest = pilot_manifest.model_copy(update={"sboms": (*pilot_manifest.sboms, other)})
-    plan = plan_run("p", RUN_ID, manifest, PROJECT_PILOT, image_platform=PLATFORM)
+    plan = plan_run("p", RUN_ID, manifest, project_profile, image_platform=PLATFORM)
     first, second = [job for job in plan.jobs if job.analyzer_key == "grype-sbom"]
-    assert len(plan.jobs) == 7
+    assert len(plan.jobs) == job_count
     assert first.execution_id != second.execution_id
     assert first.target_id != second.target_id
     assert [first.target, second.target] == [
@@ -356,6 +439,9 @@ def test_project_pilot_requires_sbom_and_image_platform(pilot_manifest: Manifest
 
 
 @pytest.mark.parametrize(
+    "project_profile", [PROJECT_PILOT, PROJECT_ANALYSIS], ids=["project-pilot", "project-analysis"]
+)
+@pytest.mark.parametrize(
     ("pilot", "profile_id", "steps"),
     [
         (CODE_PILOT, "code-pilot", [("semgrep", "required")]),
@@ -368,10 +454,13 @@ def test_project_pilot_requires_sbom_and_image_platform(pilot_manifest: Manifest
     ],
 )
 def test_individual_pilots_keep_v1_requirements(
-    pilot: AnalyzerProfile, profile_id: str, steps: list[tuple[str, Requirement]]
+    pilot: AnalyzerProfile,
+    profile_id: str,
+    steps: list[tuple[str, Requirement]],
+    project_profile: AnalyzerProfile,
 ) -> None:
     assert (pilot.profile_id, pilot.profile_version) == (profile_id, 1)
     assert [(step.step_key, step.requirement) for step in pilot.steps] == steps
-    project_steps = {step.step_key: step for step in PROJECT_PILOT.steps}
+    project_steps = {step.step_key: step for step in project_profile.steps}
     for step in pilot.steps:
         assert project_steps[step.step_key] == step.model_copy(update={"requirement": "required"})

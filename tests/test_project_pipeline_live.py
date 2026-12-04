@@ -7,8 +7,8 @@ import shutil
 import subprocess
 import tarfile
 import time
-from collections.abc import Awaitable, Callable, Generator, Mapping
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Generator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from hashlib import sha256
 from io import BytesIO
@@ -312,9 +312,8 @@ async def upload_snapshot(api: httpx.AsyncClient, files: Mapping[str, bytes]) ->
     return SnapshotReceipt.model_validate_json(upload.raise_for_status().content)
 
 
-@pytest.fixture
-async def pipeline(stack):
-    compose, owner, other = stack
+@asynccontextmanager
+async def open_pipeline(compose: Compose, owner: str, other: str) -> AsyncIterator[Pipeline]:
     db = await asyncpg.connect(
         host="127.0.0.1",
         port=compose.port("postgres", 5432),
@@ -332,6 +331,12 @@ async def pipeline(stack):
             yield Pipeline(api, compose, db, other, receipt)
     finally:
         await db.close(timeout=5)
+
+
+@pytest.fixture
+async def pipeline(stack):
+    async with open_pipeline(*stack) as client:
+        yield client
 
 
 def check_completed(report: RunReportResponse):

@@ -8,6 +8,7 @@ from agenticsec.config import Environment, Settings
 from agenticsec.project_inputs.limits import SnapshotUploadLimits
 from agenticsec.project_inputs.models import MAX_BLOB_BYTES, MAX_FILES, MAX_SNAPSHOT_BYTES
 from agenticsec.project_runs.jobs import WorkerPool
+from agenticsec.project_runs.project_analysis_profile import PROJECT_ANALYSIS
 from tests.fakes import DATABASE_DSN
 
 
@@ -19,6 +20,17 @@ def test_project_profiles_default_to_empty_and_resolve_json_in_order(monkeypatch
     monkeypatch.setenv("AGENTICSEC_ENABLED_PROJECT_PROFILES", json.dumps(refs))
     selected = Settings(database_dsn=DATABASE_DSN, environment="production").project_run_profiles
     assert [(p.profile_id, p.profile_version) for p in selected] == [(name, 1) for name in ids]
+
+
+def test_project_analysis_v1_is_enabled_by_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        "AGENTICSEC_ENABLED_PROJECT_PROFILES",
+        '[{"profile_id":"project-analysis","profile_version":1}]',
+    )
+
+    settings = Settings(database_dsn=DATABASE_DSN, environment="production")
+
+    assert settings.project_run_profiles == (PROJECT_ANALYSIS,)
 
 
 @pytest.mark.parametrize(
