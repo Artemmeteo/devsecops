@@ -1,0 +1,13 @@
+services:
+  project-worker-secret:
+    image: ${SUPPLY_TEST_SECRET:?}
+    pull_policy: never
+    restart: "no"
+  project-secret-scanner:
+    image: ${SUPPLY_TEST_SCANNER:?}
+    pull_policy: never
+    restart: "no"
+  project-betterleaks:
+    image: ${SUPPLY_TEST_BETTERLEAKS:?}
+    pull_policy: never
+    restart: "no"

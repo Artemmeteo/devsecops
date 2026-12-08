@@ -1,0 +1,9 @@
+x-test-review: &review
+  image: ${SUPPLY_TEST_API:?}
+  pull_policy: never
+
+services:
+  app: *review
+  review-topology: *review
+  review-sender: *review
+  review-dlq: *review

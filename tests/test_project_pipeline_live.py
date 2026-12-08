@@ -386,8 +386,9 @@ async def republish(pipeline: Pipeline, execution_id: UUID, pool: WorkerPool) ->
     )
     envelope = ProjectJobMessage(execution_id=execution_id, dispatch_generation=generation)
     port = pipeline.compose.port("rabbitmq", 5672)
+    password = pipeline.compose.env.get("PROJECT_SCAN_RABBITMQ_PASSWORD", "scan-dev")
     settings = RabbitSettings(
-        url=f"amqp://scan:scan-dev@127.0.0.1:{port}/project-scan",
+        url=f"amqp://scan:{password}@127.0.0.1:{port}/project-scan",
         queue_ttl_ms=int(pipeline.compose.env["AGENTICSEC_PROJECT_RABBITMQ_QUEUE_TTL_MS"]),
         _env_file=None,
     )

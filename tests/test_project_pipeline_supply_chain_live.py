@@ -1,25 +1,41 @@
-"""Real, opt-in upload, dispatch, scan and report on a private TLS registry."""
+"""Opt-in Project Scan and Review with real analyzers and a private TLS registry."""
 
+from __future__ import annotations
+
+import asyncio
 import base64
 import json
 import os
 import re
 import shutil
 import tarfile
-from collections.abc import AsyncIterator, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import asynccontextmanager, contextmanager
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
+import httpx
 import pytest
 from supply_chain_analyzer.runtime_files import releases
 from supply_chain_analyzer.sbom import CYCLONEDX, SPDX
 
-from agenticsec.api.project_schemas import CreateRunRequest, RunCoverageResponse, SnapshotReceipt
+from agenticsec.api.project_schemas import (
+    CreateRunRequest,
+    RunCoverageResponse,
+    RunReportResponse,
+    SnapshotReceipt,
+)
 from agenticsec.project_runs.jobs import WorkerPool
-from agenticsec.project_runs.results import ComponentVersion
+from agenticsec.project_runs.project_pilot_profile import BETTERLEAKS_STEP
+from agenticsec.project_runs.results import (
+    ComponentVersion,
+    Coverage,
+    FileLocation,
+    PackageLocation,
+)
 from agenticsec.project_runs.semgrep_profile import SEMGREP_CE_VERSION, SEMGREP_RULES, SEMGREP_STEP
 from agenticsec.project_runs.targets import SbomTarget, SourceTreeTarget, target_id
 from agenticsec.project_runs.trivy_profile import TRIVY_CONFIG_KEY, TRIVY_VERSION
@@ -35,12 +51,17 @@ from tests.test_project_pipeline_live import (
 )
 from tests.test_project_pipeline_live import pipeline as pipeline
 
+if TYPE_CHECKING:
+    from project_review import models as review
+    from project_review.application.ports import GroupExcerptAccess
+
 pytestmark = pytest.mark.skipif(
     os.environ.get("PROJECT_SCAN_TEST_SUPPLY_CHAIN_DOCKER") != "1",
     reason="enable PROJECT_SCAN_TEST_SUPPLY_CHAIN_DOCKER for the pinned TLS registry stack",
 )
 FIXTURES = ROOT / "services/supply-chain-analyzer/tests/fixtures"
 LIVE = ROOT / "tests/fixtures/supply_chain_live"
+ANALYSIS_SBOM = FIXTURES / "sbom/cyclonedx.json"
 REGISTRY = "registry.supply-chain.test:5000"
 PINS = {
     "index": "sha256:fc1eeb86ff9f497f0e030e25c759fb4cb627e55a376db0054daaa306ae684f57",
@@ -49,9 +70,15 @@ PINS = {
 }
 DB_PIN = "e34ca61332e01c5672bb21c40efbd6881ecd30b7598e319db296e17a381bc01e"
 SOURCE = b"private-source-live12"
+PILOT_TOKEN = b"ghp_" + sha256(b"native-coverage-fixture").hexdigest()[:36].encode()
+REVIEW_SERVICES = ("review-topology", "review-sender", "review-dlq")
+REVIEW_OVERLAYS = (ROOT / "compose.project-review.yml", LIVE / "project-review.yml")
 AUTH = base64.b64encode(b"fixture:synthetic-auth-live12")
 FORBIDDEN = (
     SOURCE,
+    PILOT_TOKEN,
+    b"hmac-sha256:",
+    b'"fingerprint"',
     AUTH,
     b"synthetic-auth-live12",
     b"raw-inventory-live12",
@@ -69,7 +96,13 @@ def check_private(data):
 
 @contextmanager
 def supply_stack(
-    profile_id: str, pools: tuple[WorkerPool, ...], overlays: tuple[Path, ...]
+    profile_id: str,
+    pools: tuple[WorkerPool, ...],
+    overlays: tuple[Path, ...],
+    *,
+    additional_services: tuple[str, ...] = (),
+    additional_images: tuple[str, ...] = (),
+    environment: Mapping[str, str] | None = None,
 ) -> Iterator[tuple[Compose, str, str]]:
     docker = shutil.which("docker")
     assert docker, "Docker Compose required"
@@ -77,7 +110,17 @@ def supply_stack(
         k: v
         for k, v in os.environ.items()
         if not k.startswith(
-            ("AGENTICSEC_", "COMPOSE_", "POSTGRES_", "PROJECT_SCAN_", "PROJECT_SUPPLY_CHAIN_")
+            (
+                "AGENTICSEC_",
+                "COMPOSE_",
+                "EDUCATION_GATEWAY_",
+                "OPENROUTER_",
+                "POSTGRES_",
+                "PROJECT_REVIEW_",
+                "PROJECT_SCAN_",
+                "PROJECT_SUPPLY_CHAIN_",
+                "SECRET_SCANNER_",
+            )
         )
     }
     for key in ("SUPPLY_TEST_RELEASE", "PROJECT_SUPPLY_CHAIN_TLS_DIR"):
@@ -90,7 +133,7 @@ def supply_stack(
         if not path.is_dir():
             pytest.fail(f"{key} must point to a directory", pytrace=False)
         env[key] = str(path)
-    for role in ("API", *(pool.value.upper() for pool in pools)):
+    for role in ("API", *(pool.value.upper() for pool in pools), *additional_images):
         key = f"SUPPLY_TEST_{role}"
         image = env.get(key, "")
         if not re.fullmatch(r"[a-z0-9./:_-]+@sha256:[a-f0-9]{64}", image):
@@ -110,9 +153,10 @@ def supply_stack(
         pytest.fail("Supply Chain database manifest is unavailable", pytrace=False)
     if sha256(manifest).hexdigest() != pin:
         pytest.fail("Supply Chain database manifest digest mismatch", pytrace=False)
-    owner = uuid4().hex
+    owner, other = uuid4().hex, uuid4().hex
     env.update(
         POSTGRES_PASSWORD=uuid4().hex,
+        PROJECT_SCAN_RABBITMQ_PASSWORD=uuid4().hex,
         PROJECT_SUPPLY_CHAIN_LAUNCHER_SHA256=launcher,
         PROJECT_SUPPLY_CHAIN_DEPENDENCIES_DB_SHA256=pin,
         PROJECT_SUPPLY_CHAIN_IMAGE_DB_SHA256=pin,
@@ -124,12 +168,16 @@ def supply_stack(
         AGENTICSEC_PROJECT_PIPELINE__STARTUP_TIMEOUT_SECONDS="180",
         AGENTICSEC_PROJECT_RABBITMQ_QUEUE_TTL_MS="300000",
         AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS=json.dumps(
-            [{"project_id": PROJECT, "token_sha256": sha256(owner.encode()).hexdigest()}]
+            [
+                {"project_id": project, "token_sha256": sha256(token.encode()).hexdigest()}
+                for project, token in ((PROJECT, owner), ("another-project", other))
+            ]
         ),
         PROJECT_SUPPLY_CHAIN_REGISTRY_GRANTS=json.dumps(
             [{"project_id": PROJECT, "registry": REGISTRY, "repository_prefix": "test"}]
         ),
     )
+    env.update(environment or {})
     compose = Compose(
         docker,
         f"supply-live-{uuid4().hex}",
@@ -163,10 +211,11 @@ def supply_stack(
             "project-sender",
             "project-dlq",
             *(f"project-worker-{pool.value}" for pool in pools),
+            *additional_services,
             deadline=300,
         )
         compose.wait_for_consumers(pools, timeout=200)
-        yield compose, owner, ""
+        yield compose, owner, other
     finally:
         try:
             check_private(compose.run("logs", "--no-color").encode())
@@ -185,41 +234,109 @@ def stack():
         yield resources
 
 
-def check_checkout(compose: Compose, service: str, analyzer: str | None = None) -> None:
+def check_checkout(compose: Compose, service: str, package: str | None = None) -> None:
     paths = [ROOT / "pyproject.toml", ROOT / "uv.lock", *(ROOT / "src/agenticsec").rglob("*.py")]
-    if analyzer:
-        directory = ROOT / "services" / analyzer
+    if package:
+        directory = ROOT / "services" / package
         paths.extend([directory / "pyproject.toml", *(directory / "src").rglob("*.py")])
-    relative = [str(path.relative_to(ROOT)) for path in sorted(paths)]
-    expected = [f"{sha256((ROOT / path).read_bytes()).hexdigest()}  {path}" for path in relative]
+    if package == "secret-scanner":
+        paths.append(ROOT / "services/secret-scanner/scanners/betterleaks-catalog.json")
+    check_image_files(compose, service, {str(path.relative_to(ROOT)): path for path in paths})
+
+
+def check_image_files(compose: Compose, service: str, files: Mapping[str, Path]) -> None:
+    expected = [
+        f"{sha256(source.read_bytes()).hexdigest()}  {path}" for path, source in files.items()
+    ]
     assert (
-        compose.run("exec", "-T", "-w", "/app", service, "sha256sum", *relative).splitlines()
+        compose.run("exec", "-T", "-w", "/app", service, "sha256sum", *files).splitlines()
         == expected
     )
 
 
-@pytest.fixture
-async def project_analysis_pipeline() -> AsyncIterator[Pipeline]:
-    pools = (WorkerPool.code, WorkerPool.config, WorkerPool.dependencies, WorkerPool.image)
+def check_scanner_checkout(compose: Compose) -> None:
+    package = ROOT / "services/secret-scanner"
+    files = {
+        str(path.relative_to(package)): path
+        for path in (
+            package / "pyproject.toml",
+            package / "uv.lock",
+            *(package / "src").rglob("*.py"),
+        )
+    }
+    check_image_files(compose, "project-secret-scanner", files)
+    check_image_files(
+        compose,
+        "project-betterleaks",
+        files
+        | {
+            "catalog.json": package / "scanners/betterleaks-catalog.json",
+            "betterleaks.toml": package / "scanners/betterleaks.toml",
+        },
+    )
+
+
+@asynccontextmanager
+async def open_project_analysis(
+    *,
+    profile_id: str = "project-analysis",
+    additional_overlays: tuple[Path, ...] = (),
+    additional_services: tuple[str, ...] = (),
+    environment: Mapping[str, str] | None = None,
+    api_package: str | None = None,
+) -> AsyncIterator[Pipeline]:
+    workers = {
+        WorkerPool.code: "code-analyzer",
+        WorkerPool.config: "config-analyzer",
+        WorkerPool.dependencies: "supply-chain-analyzer",
+        WorkerPool.image: "supply-chain-analyzer",
+    }
+    extra_images = ()
+    if profile_id == "project-pilot":
+        workers[WorkerPool.secret] = "secret-scanner"
+        extra_images = ("SCANNER", "BETTERLEAKS")
     overlays = (
         ROOT / "compose.project-scan-code.yml",
         ROOT / "compose.project-scan-config.yml",
         SUPPLY_OVERLAY,
         LIVE / "project-analysis.yml",
+        *additional_overlays,
     )
-    with supply_stack("project-analysis", pools, overlays) as (compose, owner, other):
-        check_checkout(compose, "app")
-        for pool, analyzer in zip(
-            pools,
-            ("code-analyzer", "config-analyzer", "supply-chain-analyzer", "supply-chain-analyzer"),
-            strict=True,
-        ):
+    with supply_stack(
+        profile_id,
+        tuple(workers),
+        overlays,
+        additional_services=additional_services,
+        additional_images=extra_images,
+        environment=environment,
+    ) as (compose, owner, other):
+        check_checkout(compose, "app", api_package)
+        for pool, analyzer in workers.items():
             check_checkout(compose, f"project-worker-{pool.value}", analyzer)
+        if profile_id == "project-pilot":
+            check_scanner_checkout(compose)
         async with open_pipeline(compose, owner, other) as client:
             yield client
 
 
-async def private_response(response):
+@pytest.fixture
+async def project_analysis_pipeline() -> AsyncIterator[Pipeline]:
+    async with open_project_analysis() as client:
+        yield client
+
+
+@pytest.fixture
+async def project_analysis_review_pipeline() -> AsyncIterator[Pipeline]:
+    async with open_project_analysis(
+        additional_overlays=REVIEW_OVERLAYS,
+        additional_services=REVIEW_SERVICES,
+        environment={"AGENTICSEC_PROJECT_REVIEW": "{}"},
+        api_package="project-review",
+    ) as client:
+        yield client
+
+
+async def private_response(response: httpx.Response) -> None:
     check_private(await response.aread())
 
 
@@ -453,23 +570,29 @@ async def test_rejected_optional_image_changes_outcome(pipeline, repository, arc
     assert result.coverage.checked == 0 and not result.findings and result.scanned_image is None
 
 
-async def test_project_analysis_one_run_in_four_pools(project_analysis_pipeline: Pipeline) -> None:
-    pipe = project_analysis_pipeline
-    config_dir = ROOT / "services/config-analyzer"
+async def scan_project_analysis(
+    pipe: Pipeline,
+    *,
+    profile_id: str = "project-analysis",
+    extra_files: Mapping[str, bytes] | None = None,
+) -> tuple[CreateRunRequest, RunReportResponse]:
+    dockerfile = ROOT / "services/config-analyzer/tests/fixtures/trivy/inputs/clean/Dockerfile"
     files = {
         "main.py": b"# " + SOURCE + b"\nvalue = 1\n",
-        "Dockerfile": (config_dir / "tests/fixtures/trivy/inputs/clean/Dockerfile").read_bytes(),
+        "Dockerfile": dockerfile.read_bytes(),
         **clean_lock(),
+        **(extra_files or {}),
     }
-    doc = (FIXTURES / "sbom/cyclonedx.json").read_bytes()
-    image = image_metadata("test/packages", "index", "arm64")
-    request, report = await scan(
+    return await scan(
         pipe,
         files,
-        sboms=[("cyclonedx.json", CYCLONEDX, doc)],
-        image=image,
-        profile_id="project-analysis",
+        sboms=[("cyclonedx.json", CYCLONEDX, ANALYSIS_SBOM.read_bytes())],
+        image=image_metadata("test/packages", "index", "arm64"),
+        profile_id=profile_id,
     )
+
+
+def check_project_analysis_report(pipe: Pipeline, report: RunReportResponse) -> None:
     assert report.outcome == "partial" and not report.omissions
     assert [r.analyzer_key for r in report.results] == [
         SEMGREP_STEP.analyzer_key,
@@ -482,7 +605,9 @@ async def test_project_analysis_one_run_in_four_pools(project_analysis_pipeline:
     assert len({r.result_id for r in report.results}) == 5
     code, config, lock, sbom, oci = report.results
     assert code.target == config.target == lock.target == SourceTreeTarget()
-    assert sbom.target == SbomTarget(media_type=CYCLONEDX, blob_sha256=sha256(doc).hexdigest())
+    assert sbom.target == SbomTarget(
+        media_type=CYCLONEDX, blob_sha256=sha256(ANALYSIS_SBOM.read_bytes()).hexdigest()
+    )
     for result in report.results:
         assert result.coverage.has_full_counts
     assert [(r.coverage.unit, r.coverage.checked) for r in report.results] == [
@@ -505,7 +630,7 @@ async def test_project_analysis_one_run_in_four_pools(project_analysis_pipeline:
     )
     assert config.outcome == "partial" and config.reason_code == "inline_suppressions_unobservable"
     assert config.coverage.limitations == ("inline_suppressions_unobservable",)
-    trivy = json.loads((config_dir / "trivy-release.json").read_bytes())
+    trivy = json.loads((ROOT / "services/config-analyzer/trivy-release.json").read_bytes())
     machine = pipe.compose.run("exec", "-T", "project-worker-config", "uname", "-m")
     arch = {"aarch64": "arm64", "x86_64": "amd64"}[machine]
     assert config.provenance == (
@@ -520,7 +645,13 @@ async def test_project_analysis_one_run_in_four_pools(project_analysis_pipeline:
     provenance(lock, pipe.compose, ["trivy"], ["trivy-vuln"])
     assert any(f.location.purl == "pkg:npm/lodash@4.17.20" for f in sbom.findings)
     provenance(sbom, pipe.compose, ["grype"], ["grype"])
-    check_image(oci, pipe.compose, image, "index")
+    check_image(oci, pipe.compose, image_metadata("test/packages", "index", "arm64"), "index")
+
+
+async def test_project_analysis_one_run_in_four_pools(project_analysis_pipeline: Pipeline) -> None:
+    pipe = project_analysis_pipeline
+    request, report = await scan_project_analysis(pipe)
+    check_project_analysis_report(pipe, report)
 
     response = await pipe.api.get(f"/api/v1/runs/{report.run_id}/report/coverage")
     coverage = RunCoverageResponse.model_validate_json(response.raise_for_status().content)
@@ -531,3 +662,359 @@ async def test_project_analysis_one_run_in_four_pools(project_analysis_pipeline:
     replay = await pipe.submit(request)
     assert replay == report.run_id
     assert await pipe.report(replay) == report
+
+
+class AnalysisReviewRoles:
+    def __init__(self, supported_ref: review.FindingRef) -> None:
+        self.supported_ref = supported_ref
+
+    async def verify(
+        self, group: review.ReviewGroup, excerpts: GroupExcerptAccess | None
+    ) -> tuple[review.EvidenceVerdict, review.RoleProvenance]:
+        from project_review import models as review
+
+        assert excerpts is None
+        supported = self.supported_ref in group.source_refs
+        return review.EvidenceVerdict(
+            group_id=group.group_id,
+            verdict="supported" if supported else "insufficient_evidence",
+            rationale="Synthetic verification",
+            finding_refs=(self.supported_ref,) if supported else group.source_refs[:1],
+        ), review.RoleProvenance(
+            role="evidence_verifier",
+            prompt_version=1,
+            provider="openrouter",
+            requested_model_id="fake",
+        )
+
+    async def recommend(
+        self,
+        verdict: review.EvidenceVerdict,
+        findings: tuple[review.ReviewFinding, ...],
+        coverage: review.ReviewCoverageSummary,
+    ) -> tuple[review.Recommendation, review.RoleProvenance]:
+        from project_review import models as review
+
+        assert tuple(finding.ref for finding in findings) == (self.supported_ref,)
+        return review.Recommendation(
+            group_id=verdict.group_id,
+            action="Inspect the reported finding",
+            priority="medium",
+            rationale="Synthetic recommendation for the verified finding",
+            finding_refs=verdict.finding_refs,
+        ), review.RoleProvenance(
+            role="recommendation_writer",
+            prompt_version=1,
+            provider="openrouter",
+            requested_model_id="fake",
+        )
+
+
+def check_review_result(
+    result: review.ReviewResult, report: RunReportResponse, supported_ref: review.FindingRef
+) -> None:
+    assert (
+        result.scan.project_id,
+        result.scan.run_id,
+        result.scan.snapshot_id,
+        result.scan.profile_id,
+        result.scan.profile_version,
+    ) == (PROJECT, report.run_id, report.snapshot_id, report.profile_id, report.profile_version)
+    summary = result.coverage_summary
+    assert summary.outcome == report.outcome == "partial"
+    assert [o.model_dump() for o in summary.omissions] == [o.model_dump() for o in report.omissions]
+    identity = {"execution_id", "result_id", "analyzer_key", "target_id", "outcome", "reason_code"}
+    for execution, scanned in zip(summary.executions, report.results, strict=True):
+        assert execution.model_dump(include=identity) == scanned.model_dump(include=identity)
+        assert execution.coverage.model_dump(exclude_defaults=True) == scanned.coverage.model_dump(
+            exclude_defaults=True
+        )
+    (config,) = [
+        execution for execution in summary.executions if execution.analyzer_key == TRIVY_CONFIG_KEY
+    ]
+    assert config.outcome == "partial" and config.reason_code == "inline_suppressions_unobservable"
+    assert config.coverage.has_full_counts
+    assert config.coverage.limitations == ("inline_suppressions_unobservable",)
+
+    scan_refs = {
+        (execution.execution_id, execution.result_id, finding.finding_id)
+        for execution in report.results
+        for finding in execution.findings
+    }
+    for item in (*result.verdicts, *result.recommendations):
+        assert not item.excerpt_refs
+        for ref in item.finding_refs:
+            assert (ref.execution_id, ref.result_id, ref.finding_id) in scan_refs
+    (supported,) = [verdict for verdict in result.verdicts if verdict.verdict == "supported"]
+    (recommendation,) = result.recommendations
+    assert supported.finding_refs == recommendation.finding_refs == (supported_ref,)
+    assert supported.group_id == recommendation.group_id
+    assert not result.over_budget_groups
+
+
+@pytest.mark.skipif(
+    os.getenv("PROJECT_REVIEW_TEST_DOCKER") != "1",
+    reason="enable PROJECT_REVIEW_TEST_DOCKER for Project Review on the Supply Chain stack",
+)
+async def test_project_analysis_to_review(
+    project_analysis_review_pipeline: Pipeline, caplog: pytest.LogCaptureFixture
+) -> None:
+    from project_review import models as review
+
+    pipe = project_analysis_review_pipeline
+    _, report = await scan_project_analysis(pipe)
+    check_project_analysis_report(pipe, report)
+    rows = await pipe.db.fetch(
+        "SELECT id, worker_pool FROM analyzer_executions WHERE run_id=$1 ORDER BY plan_order",
+        report.run_id,
+    )
+    assert [tuple(row) for row in rows] == list(
+        zip(
+            (result.execution_id for result in report.results),
+            ("code", "config", "dependencies", "dependencies", "image"),
+            strict=True,
+        )
+    )
+
+    base = f"/api/v1/runs/{report.run_id}"
+    coverage_path = base + "/report/coverage"
+    coverage_response = (await pipe.api.get(coverage_path)).raise_for_status()
+    coverage = RunCoverageResponse.model_validate_json(coverage_response.content)
+    assert (coverage.run_id, coverage.snapshot_id) == (report.run_id, report.snapshot_id)
+    assert [(r.execution_id, r.result_id, r.coverage_detail) for r in coverage.results] == [
+        (r.execution_id, r.result_id, r.coverage_detail) for r in report.results
+    ]
+
+    (sbom,) = [result for result in report.results if result.analyzer_key == "grype-sbom"]
+    finding = next(
+        (
+            finding
+            for finding in sbom.findings
+            if isinstance(finding.location, PackageLocation)
+            and finding.location.purl == "pkg:npm/lodash@4.17.20"
+            and finding.rule_id in {"GHSA-35jh-r3h4-6jhm", "CVE-2021-23337"}
+        ),
+        None,
+    )
+    assert finding is not None, "Grype must report the lodash advisory from the SBOM fixture"
+    supported_ref = review.FindingRef(
+        execution_id=sbom.execution_id, result_id=sbom.result_id, finding_id=finding.finding_id
+    )
+    await check_saved_review(pipe, report, supported_ref, caplog)
+    assert (await pipe.api.get(coverage_path)).raise_for_status().json() == coverage_response.json()
+
+
+async def check_saved_review(
+    pipe: Pipeline,
+    report: RunReportResponse,
+    supported_ref: review.FindingRef,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from project_review.application.workflow import ReviewWorkflow
+
+    from agenticsec.api.project_review_schemas import ReviewAccepted, ReviewStatusResponse
+    from agenticsec.bootstrap.project_review import run_worker
+    from agenticsec.config import ProjectReviewSettings, RabbitSettings, Settings
+
+    base = f"/api/v1/runs/{report.run_id}"
+    roles = AnalysisReviewRoles(supported_ref)
+    # Each group contains at least one finding, so this budget covers the whole report.
+    workflow = ReviewWorkflow(roles, roles, max_groups=sum(len(r.findings) for r in report.results))
+
+    compose = pipe.compose
+    pg_port, rabbit_port = compose.port("postgres", 5432), compose.port("rabbitmq", 5672)
+    pg_password = compose.env["POSTGRES_PASSWORD"]
+    rabbit_password = compose.env["PROJECT_SCAN_RABBITMQ_PASSWORD"]
+    review_settings = ProjectReviewSettings.model_validate_json(
+        compose.env["AGENTICSEC_PROJECT_REVIEW"]
+    )
+    settings = Settings(
+        database_dsn=f"postgresql://agenticsec:{pg_password}@127.0.0.1:{pg_port}/agenticsec",
+        project_review=review_settings,
+        _env_file=None,
+    )
+    rabbit = RabbitSettings(
+        url=f"amqp://scan:{rabbit_password}@127.0.0.1:{rabbit_port}/project-scan",
+        queue_ttl_ms=int(compose.env["AGENTICSEC_PROJECT_RABBITMQ_QUEUE_TTL_MS"]),
+        _env_file=None,
+    )
+    reviews_path = base + "/reviews"
+    headers = {"Idempotency-Key": f"{report.profile_id}-review"}
+    accepted = await pipe.api.post(reviews_path, headers=headers)
+    assert accepted.status_code == 202
+    receipt = ReviewAccepted.model_validate_json(accepted.content)
+    location = accepted.headers["Location"]
+    assert location == f"/api/v1/reviews/{receipt.review_id}"
+    assert (
+        await pipe.db.fetchval(
+            "SELECT data_mode FROM project_reviews WHERE review_id=$1", receipt.review_id
+        )
+        == "metadata_only"
+    )
+
+    async def read_review() -> ReviewStatusResponse:
+        response = await pipe.api.get(location)
+        return ReviewStatusResponse.model_validate_json(response.raise_for_status().content)
+
+    caplog.set_level("INFO")
+    stop = asyncio.Event()
+    try:
+        async with asyncio.timeout(60), asyncio.TaskGroup() as group:
+            group.create_task(
+                run_worker(
+                    settings,
+                    rabbit,
+                    stop,
+                    workflow=workflow,
+                    allowed_excerpt_projects=review_settings.excerpt_project_ids,
+                )
+            )
+            try:
+                final = await until(
+                    read_review, lambda row: row.status in ("finished", "failed"), "stored review"
+                )
+            finally:
+                stop.set()
+    finally:
+        check_private(caplog.text.encode())
+
+    assert final.status == "finished", final.error_code
+    assert (final.review_id, final.run_id, final.snapshot_id, final.workflow_version) == (
+        receipt.review_id,
+        report.run_id,
+        report.snapshot_id,
+        1,
+    )
+    assert final.result is not None
+    assert (final.result.review_id, final.result.workflow_version) == (receipt.review_id, 1)
+    check_review_result(final.result, report, supported_ref)
+
+    replay = await pipe.api.post(reviews_path, headers=headers)
+    assert replay.status_code == 202 and replay.headers["Location"] == location
+    assert ReviewAccepted.model_validate_json(replay.content).review_id == receipt.review_id
+    assert await read_review() == final
+
+    foreign = {"Authorization": f"Bearer {pipe.other}"}
+    assert (await pipe.api.post(reviews_path, headers=headers | foreign)).status_code == 404
+    assert (await pipe.api.get(location, headers=foreign)).status_code == 404
+    assert await pipe.report(report.run_id) == report
+
+
+@pytest.mark.skipif(
+    os.getenv("PROJECT_SCAN_TEST_SECRET_DOCKER") != "1",
+    reason="enable PROJECT_SCAN_TEST_SECRET_DOCKER for the pinned Betterleaks stack",
+)
+async def test_project_pilot_to_review(caplog: pytest.LogCaptureFixture) -> None:
+    from project_review import models as review
+
+    environment = {
+        "AGENTICSEC_PROJECT_PIPELINE__SECRET_CAPACITY": "8",
+        "PROJECT_SCAN_BETTERLEAKS_HMAC_KEY": uuid4().hex + uuid4().hex,
+        "AGENTICSEC_PROJECT_REVIEW": json.dumps(
+            {
+                "excerpt_grants": [
+                    {
+                        "project_id": PROJECT,
+                        "provider": "openrouter",
+                        "model_id": "vendor/synthetic",
+                        "allowed_endpoints": ["synthetic-route"],
+                    }
+                ]
+            }
+        ),
+    }
+    async with open_project_analysis(
+        profile_id="project-pilot",
+        additional_overlays=(
+            ROOT / "compose.project-scan-secret.yml",
+            LIVE / "project-pilot.yml",
+            *REVIEW_OVERLAYS,
+        ),
+        additional_services=REVIEW_SERVICES,
+        environment=environment,
+        api_package="project-review",
+    ) as pipe:
+        request, report = await scan_project_analysis(
+            pipe,
+            profile_id="project-pilot",
+            extra_files={"fixture-token.txt": b"TOKEN=" + PILOT_TOKEN + b"\n"},
+        )
+        check_project_analysis_report(
+            pipe, report.model_copy(update={"results": report.results[:-1]})
+        )
+        assert len({r.execution_id for r in report.results}) == 6
+        assert len({r.result_id for r in report.results}) == 6
+        pools = await pipe.db.fetch(
+            "SELECT id, worker_pool FROM analyzer_executions WHERE run_id=$1 ORDER BY plan_order",
+            report.run_id,
+        )
+        assert [tuple(row) for row in pools] == list(
+            zip(
+                (result.execution_id for result in report.results),
+                ("code", "config", "dependencies", "dependencies", "image", "secret"),
+                strict=True,
+            )
+        )
+        secret = report.results[-1]
+        assert secret.analyzer_key == BETTERLEAKS_STEP.analyzer_key
+        assert secret.target == SourceTreeTarget()
+        assert secret.outcome == "partial" and not secret.artifacts
+        # Betterleaks excludes package-lock.json by policy. Trivy covers that lockfile.
+        assert secret.coverage == Coverage(
+            unit="file",
+            expected=5,
+            checked=4,
+            skipped=1,
+            failed=0,
+            reason_codes=("unsupported_type",),
+        )
+        assert secret.provenance == (
+            ComponentVersion(kind="tool", name="betterleaks", version="1.9.0"),
+            ComponentVersion(kind="rules", name="betterleaks", version="native-1.9.0"),
+        )
+        (finding,) = [item for item in secret.findings if item.rule_id == "github-pat"]
+        assert (finding.rule_id, finding.severity, finding.location) == (
+            "github-pat",
+            "unknown",
+            FileLocation(path="fixture-token.txt", start_line=1, end_line=1),
+        )
+        coverage_path = f"/api/v1/runs/{report.run_id}/report/coverage"
+        coverage = RunCoverageResponse.model_validate_json(
+            (await pipe.api.get(coverage_path)).raise_for_status().content
+        )
+        assert (coverage.run_id, coverage.snapshot_id) == (report.run_id, report.snapshot_id)
+        assert [(r.execution_id, r.result_id, r.coverage_detail) for r in coverage.results] == [
+            (r.execution_id, r.result_id, r.coverage_detail) for r in report.results
+        ]
+
+        supported_ref = review.FindingRef(
+            execution_id=secret.execution_id,
+            result_id=secret.result_id,
+            finding_id=finding.finding_id,
+        )
+        await check_saved_review(pipe, report, supported_ref, caplog)
+
+        await republish(pipe, secret.execution_id, WorkerPool.secret)
+        # One secret consumer with prefetch=1 settles the redelivery before this next run.
+        barrier = await pipe.submit(request.model_copy(update={"ci_run_id": uuid4().hex}))
+        await until(
+            lambda: pipe.status(barrier),
+            lambda status: status.status == "finished",
+            "secret queue redelivery barrier",
+            deadline_seconds=320,
+        )
+        attempts = await pipe.db.fetch(
+            """SELECT a.id, a.result_id, e.final_attempt_id FROM analyzer_attempts a
+               JOIN analyzer_executions e ON e.id=a.execution_id WHERE e.id=$1""",
+            secret.execution_id,
+        )
+        assert [tuple(row) for row in attempts] == [
+            (secret.attempt_id, secret.result_id, secret.attempt_id)
+        ]
+        assert await pipe.report(report.run_id) == report
+        assert (
+            RunCoverageResponse.model_validate_json(
+                (await pipe.api.get(coverage_path)).raise_for_status().content
+            )
+            == coverage
+        )
