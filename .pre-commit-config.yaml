@@ -16,14 +16,14 @@ repos:
         args: ["--allow-multiple-documents"]
         exclude: >-
           (?x)^(
-            compose\.project-scan-(code|config)\.yml |
+            compose\.project-scan-(code|config|secret)\.yml |
             services/config-analyzer/tests/fixtures/trivy/inputs/broken-yaml/pod\.yaml
           )$
       # Docker Compose defines the !override tag used by these overlays.
       - id: check-yaml
         name: check Compose YAML syntax
         args: ["--unsafe"]
-        files: ^compose\.project-scan-(code|config)\.yml$
+        files: ^compose\.project-scan-(code|config|secret)\.yml$
       - id: detect-private-key
       # Vendored upstream files must stay byte-identical.
       - id: end-of-file-fixer

@@ -2,6 +2,7 @@ from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import (
     AfterValidator,
@@ -24,7 +25,11 @@ from agenticsec.project_runs.foundation_profile import FOUNDATION_SMOKE
 from agenticsec.project_runs.jobs import WorkerPool
 from agenticsec.project_runs.profiles import AnalyzerProfile, ProfileRef
 from agenticsec.project_runs.project_analysis_profile import PROJECT_ANALYSIS
-from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
+from agenticsec.project_runs.project_pilot_profile import (
+    BETTERLEAKS_RULES_VERSION,
+    BETTERLEAKS_VERSION,
+    PROJECT_PILOT,
+)
 from agenticsec.project_runs.semgrep_profile import CODE_PILOT
 from agenticsec.project_runs.supply_chain_profile import SUPPLY_CHAIN_PILOT
 from agenticsec.project_runs.trivy_profile import CONFIG_PILOT
@@ -164,6 +169,42 @@ class SemgrepSettings(BaseModel):
     @classmethod
     def empty_bundle_root_uses_default(cls, value: object) -> object:
         return None if value == "" else value
+
+
+class BetterleaksSettings(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", hide_input_in_errors=True, validation_error_cause=False
+    )
+
+    origin: HttpUrl = Field(repr=False)
+    client_timeout_seconds: IntervalSeconds = 125
+    expected_engine_version: Annotated[
+        str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
+    ] = BETTERLEAKS_VERSION
+    expected_rules_version: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")] = (
+        BETTERLEAKS_RULES_VERSION
+    )
+
+    @field_validator("origin", mode="before")
+    @classmethod
+    def require_http_origin(cls, value: str | HttpUrl) -> str:
+        raw = str(value)
+        if any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in raw) or any(
+            c in raw for c in "?#\\"
+        ):
+            raise ValueError("betterleaks_http_origin_required")
+        try:
+            url = urlsplit(raw)
+        except ValueError:
+            raise ValueError("betterleaks_http_origin_required") from None
+        if (
+            url.scheme not in {"http", "https"}
+            or not url.netloc
+            or "@" in url.netloc
+            or (url.path not in {"", "/"})
+        ):
+            raise ValueError("betterleaks_http_origin_required")
+        return raw
 
 
 class TrivyConfigSettings(BaseModel):
@@ -329,6 +370,7 @@ class Settings(BaseSettings):
     supply_chain_image: SupplyChainImageSettings | None = None
     project_pipeline: ProjectPipelineSettings = Field(default_factory=ProjectPipelineSettings)
     project_review: ProjectReviewSettings | None = None
+    betterleaks: BetterleaksSettings | None = None
     semgrep: SemgrepSettings | None = None
     trivy_config: TrivyConfigSettings | None = None
 

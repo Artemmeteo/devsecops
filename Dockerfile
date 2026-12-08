@@ -216,4 +216,15 @@ USER 10001:10001
 HEALTHCHECK NONE
 CMD ["python", "-m", "agenticsec.bootstrap.project_review", "worker"]
 
+FROM application AS secret-worker
+USER root
+COPY services/secret-scanner/pyproject.toml services/secret-scanner/README.md ./services/secret-scanner/
+COPY services/secret-scanner/src ./services/secret-scanner/src
+COPY services/secret-scanner/scanners/betterleaks-catalog.json ./services/secret-scanner/scanners/
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --extra secret-scan
+USER 10001:10001
+HEALTHCHECK NONE
+CMD ["python", "-m", "agenticsec.bootstrap.project_pipeline", "worker", "--pool", "secret"]
+
 FROM application AS app

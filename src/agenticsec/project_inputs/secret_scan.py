@@ -18,6 +18,16 @@ class SecretScanInputError(SnapshotError):
     """The requested selection cannot be represented by the Secret Scanner contract."""
 
 
+def source_file(path: str, content: bytes) -> SourceFile:
+    try:
+        text = content.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SecretScanInputError("invalid_utf8") from None
+    if is_binary(text):
+        raise SecretScanInputError("nul_in_source")
+    return SourceFile(path=path, content=SecretStr(text))
+
+
 def to_scan_request(store: SnapshotStore, snapshot_id: str, paths: Sequence[str]) -> ScanRequest:
     if isinstance(paths, str) or not 1 <= len(paths) <= MAX_FILES:
         raise SecretScanInputError("invalid_file_selection")
@@ -38,16 +48,7 @@ def to_scan_request(store: SnapshotStore, snapshot_id: str, paths: Sequence[str]
             raise SecretScanInputError("scan_size_limit")
         selected[path] = blob
 
-    files: list[SourceFile] = []
-    for path, blob in selected.items():
-        content = store.read_blob(blob)
-        try:
-            text = content.decode("utf-8")
-        except UnicodeDecodeError:
-            raise SecretScanInputError("invalid_utf8") from None
-        if is_binary(text):
-            raise SecretScanInputError("nul_in_source")
-        files.append(SourceFile(path=path, content=SecretStr(text)))
+    files = [source_file(path, store.read_blob(blob)) for path, blob in selected.items()]
     try:
         return ScanRequest(request_id=snapshot_id, revision=manifest.revision, files=tuple(files))
     except ValidationError:

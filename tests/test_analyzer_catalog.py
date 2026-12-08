@@ -1,29 +1,32 @@
-import re
+import asyncio
 import sys
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
+from functools import partial
 from hashlib import sha256
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
+import httpx
 import pytest
 from pydantic import ValidationError
 
 from agenticsec.app import create_app
+from agenticsec.bootstrap import project_pipeline
 from agenticsec.bootstrap.analyzer_catalog import (
     AnalyzerCatalog,
     AnalyzerCatalogError,
     AnalyzerRegistration,
     build_analyzer_catalog,
 )
-from agenticsec.config import Settings
+from agenticsec.config import BetterleaksSettings, RabbitSettings, Settings
 from agenticsec.infrastructure.rabbitmq.project_scan import ROUTES
 from agenticsec.project_inputs.models import BlobRef, Manifest, SourceFileRef
 from agenticsec.project_runs.foundation_profile import FOUNDATION_CODE
 from agenticsec.project_runs.jobs import CheckKind, WorkerPool
 from agenticsec.project_runs.planning import plan_run
 from agenticsec.project_runs.profiles import AnalyzerProfile
-from agenticsec.project_runs.project_pilot_profile import BETTERLEAKS_STEP, PROJECT_PILOT
+from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
 from agenticsec.project_runs.semgrep_profile import CODE_PILOT, SEMGREP_RULES
 from tests.conftest import serve_app
 from tests.fakes import DATABASE_DSN, create_healthy_pool
@@ -319,14 +322,195 @@ async def test_api_validates_pilot_metadata_without_opening_engines(
     factory.assert_not_called()
 
 
-async def test_api_rejects_unregistered_pilot_before_opening_database(pilot_settings):
+async def test_api_validates_registered_pilot_without_scanner(pilot_settings, monkeypatch):
+    monkeypatch.setitem(sys.modules, "secret_scanner", None)
+    monkeypatch.setitem(sys.modules, "secret_scanner.infrastructure.clients.http", None)
+    monkeypatch.setitem(sys.modules, "agenticsec.bootstrap.betterleaks_worker", None)
+    settings = pilot_settings.model_copy(
+        update={"betterleaks": BetterleaksSettings(origin="http://scanner.invalid:8001")}
+    )
+    async with serve_app(create_app(settings, create_healthy_pool)) as client:
+        assert (await client.get("/healthz")).status_code == 200
+
+
+async def test_api_rejects_pilot_without_secret_capacity(pilot_settings):
+    pipeline = pilot_settings.project_pipeline.model_copy(update={"secret_capacity": 0})
+    settings = pilot_settings.model_copy(update={"project_pipeline": pipeline})
     pool_factory = AsyncMock()
-    with pytest.raises(
-        AnalyzerCatalogError, match=f"Unknown analyzer '{re.escape(BETTERLEAKS_STEP.analyzer_key)}'"
-    ):
-        async with serve_app(create_app(pilot_settings, pool_factory)):
-            pytest.fail("served requests without pilot registrations")
+    with pytest.raises(AnalyzerCatalogError, match="No capacity for worker pool 'secret'"):
+        async with serve_app(create_app(settings, pool_factory)):
+            pytest.fail("served requests without secret capacity")
     pool_factory.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "http://synthetic:private@scanner.invalid",
+        "http://@scanner.invalid",
+        "http://scanner.invalid?probe=1",
+        "http://scanner.invalid/#",
+        "http://scanner.invalid?",
+        "http://scanner.invalid/unexpected",
+        "http://scanner.invalid/unexpected/..",
+        "ftp://scanner.invalid",
+    ],
+)
+def test_betterleaks_requires_bare_http_origin(origin):
+    with pytest.raises(ValidationError) as error:
+        BetterleaksSettings(origin=origin)
+    assert "private" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "mode", ["missing", "foreign", "wrong_rules", "unready", "timeout", "ready"]
+)
+async def test_secret_worker_validates_startup_and_closes_client(
+    pilot_settings, monkeypatch, tmp_path, mode
+):
+    from agenticsec.bootstrap import betterleaks_worker
+
+    calls = []
+
+    async def send(request):
+        calls.append(request.url.path)
+        if request.url.path == "/readyz":
+            if mode == "timeout":
+                await asyncio.Event().wait()
+            if mode == "unready":
+                return httpx.Response(503, json={"status": "not_ready"})
+            return httpx.Response(200, json={"status": "ready"})
+        assert request.url.path == "/model-info"
+        return httpx.Response(
+            200,
+            json={
+                "backend": {
+                    "name": "custom" if mode == "foreign" else "betterleaks",
+                    "version": "1.9.0",
+                    "rules_version": "other" if mode == "wrong_rules" else "native-1.9.0",
+                },
+                "variant": None,
+            },
+        )
+
+    transport = httpx.MockTransport(send)
+    close = AsyncMock(wraps=transport.aclose)
+    monkeypatch.setattr(transport, "aclose", close)
+    factory = Mock(wraps=partial(betterleaks_worker.HttpSecretScanClient, transport=transport))
+    consume = AsyncMock()
+    database = Mock(return_value=nullcontext(None))
+    monkeypatch.setattr(project_pipeline, "_database", database)
+    monkeypatch.setattr(project_pipeline, "_broker", Mock(return_value=nullcontext(None)))
+    monkeypatch.setattr(project_pipeline, "consume_worker", consume)
+    monkeypatch.setattr(betterleaks_worker, "HttpSecretScanClient", factory)
+    settings = pilot_settings.model_copy(
+        update={
+            "betterleaks": None
+            if mode == "missing"
+            else BetterleaksSettings(origin="http://scanner.invalid:8001"),
+            "snapshot_root": tmp_path,
+            "project_pipeline": pilot_settings.project_pipeline.model_copy(
+                update={"startup_timeout_seconds": 0.1 if mode == "timeout" else 30}
+            ),
+        }
+    )
+    rabbit = RabbitSettings(url="amqp://guest:guest@localhost/", _env_file=None)
+    if mode == "ready":
+        await project_pipeline.run_worker(
+            settings, rabbit, asyncio.Event(), worker_pool=WorkerPool.secret
+        )
+        consume.assert_awaited_once()
+        assert consume.await_args.args[2] == WorkerPool.secret
+    else:
+        expected = (
+            "Missing required adapters" if mode == "missing" else "betterleaks_startup_failed"
+        )
+        with pytest.raises(AnalyzerCatalogError, match=expected):
+            await project_pipeline.run_worker(
+                settings, rabbit, asyncio.Event(), worker_pool=WorkerPool.secret
+            )
+        database.assert_not_called()
+        consume.assert_not_awaited()
+    if mode == "missing":
+        factory.assert_not_called()
+        assert calls == []
+        close.assert_not_awaited()
+    else:
+        factory.assert_called_once()
+        assert calls == (
+            ["/readyz"] if mode in {"unready", "timeout"} else ["/readyz", "/model-info"]
+        )
+        close.assert_awaited_once()
+
+
+@pytest.mark.parametrize("result_status", [200, 503])
+@pytest.mark.parametrize("header", ["confirmed", "missing", "wrong"])
+async def test_pilot_http_client_requires_coverage_header(result_status, header):
+    from pydantic import SecretStr
+    from secret_scanner.application.errors import ScanContractError, ScanUnavailableError
+    from secret_scanner.application.results import scan_result
+    from secret_scanner.domain.models import BackendIdentity, FileCoverage, ScanRequest, SourceFile
+    from secret_scanner.infrastructure.clients.http import HttpSecretScanClient
+    from secret_scanner.presentation.http.dto import COVERAGE_HEADER, NATIVE_COVERAGE_V1
+
+    request = ScanRequest(
+        request_id="test", files=(SourceFile(path="clean.txt", content=SecretStr("clean")),)
+    )
+    failed = result_status == 503
+    result = scan_result(
+        request.request_id,
+        (
+            FileCoverage(
+                path="clean.txt",
+                status="failed" if failed else "scanned",
+                reason="backend_error" if failed else None,
+            ),
+        ),
+        (),
+        BackendIdentity(name="betterleaks", version="1.9.0", rules_version="native-1.9.0"),
+        0,
+    )
+    headers = (
+        {}
+        if header == "missing"
+        else {COVERAGE_HEADER: NATIVE_COVERAGE_V1 if header == "confirmed" else "other"}
+    )
+
+    def send(message):
+        assert message.url.path == "/process"
+        return httpx.Response(result_status, headers=headers, json=result.model_dump(mode="json"))
+
+    for semantics in (None, NATIVE_COVERAGE_V1):
+        client = HttpSecretScanClient(
+            "http://scanner.invalid",
+            coverage_semantics=semantics,
+            transport=httpx.MockTransport(send),
+        )
+        try:
+            if semantics is not None and header != "confirmed":
+                with pytest.raises(ScanContractError):
+                    await client.scan(request)
+            else:
+                assert await client.scan(request) == result
+        finally:
+            await client.aclose()
+
+    # Error-only responses remain transport failures and are eligible for retry.
+    client = HttpSecretScanClient(
+        "http://scanner.invalid",
+        coverage_semantics=NATIVE_COVERAGE_V1,
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                503, json={"code": "scan_unavailable", "message": "Scan unavailable"}
+            )
+        ),
+    )
+    try:
+        with pytest.raises(ScanUnavailableError) as error:
+            await client.scan(request)
+        assert not isinstance(error.value, ScanContractError)
+    finally:
+        await client.aclose()
 
 
 def test_catalog_rejects_mixed_factory_modes(registration):

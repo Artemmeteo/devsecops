@@ -22,3 +22,4 @@ tests
 !services/config-analyzer/README.md
 !services/supply-chain-analyzer/README.md
 !services/project-review/README.md
+!services/secret-scanner/README.md

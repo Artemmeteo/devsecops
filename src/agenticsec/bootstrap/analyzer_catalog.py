@@ -8,6 +8,7 @@ from pydantic import ValidationError
 
 from agenticsec.application.ports.project_scan import Analyzer
 from agenticsec.config import (
+    BetterleaksSettings,
     SemgrepSettings,
     Settings,
     SupplyChainDependenciesSettings,
@@ -18,6 +19,7 @@ from agenticsec.project_runs.foundation_profile import FOUNDATION_CODE, FOUNDATI
 from agenticsec.project_runs.jobs import CheckKind, RuleBundleRef, WorkerPool
 from agenticsec.project_runs.models import AnalyzerKey
 from agenticsec.project_runs.profiles import AnalyzerProfile, TargetKind
+from agenticsec.project_runs.project_pilot_profile import BETTERLEAKS_STEP
 from agenticsec.project_runs.semgrep_profile import SEMGREP_RULES, SEMGREP_STEP
 from agenticsec.project_runs.supply_chain_profile import (
     GRYPE_SBOM,
@@ -161,6 +163,30 @@ def _semgrep_factory(settings: SemgrepSettings) -> AbstractAsyncContextManager[A
 
 
 @asynccontextmanager
+async def _open_betterleaks(
+    config: BetterleaksSettings, startup_timeout: float
+) -> AsyncIterator[Analyzer]:
+    try:
+        from agenticsec.bootstrap.betterleaks_worker import (
+            BetterleaksStartupError,
+            open_betterleaks_analyzer,
+        )
+    except ModuleNotFoundError as exc:
+        if exc.name != "secret_scanner":
+            raise
+        raise AnalyzerCatalogError("The secret worker requires the secret-scan extra.") from None
+
+    async with AsyncExitStack() as stack:
+        try:
+            analyzer = await stack.enter_async_context(
+                open_betterleaks_analyzer(config, startup_timeout)
+            )
+        except BetterleaksStartupError as exc:
+            raise AnalyzerCatalogError(str(exc)) from exc
+        yield analyzer
+
+
+@asynccontextmanager
 async def _open_trivy(
     config: TrivyConfigSettings, startup_timeout: float
 ) -> AsyncIterator[Analyzer]:
@@ -278,6 +304,17 @@ def build_analyzer_catalog(settings: Settings) -> AnalyzerCatalog:
                         settings.project_pipeline.startup_timeout_seconds,
                     )
                     if settings.trivy_config is not None
+                    else None
+                ),
+            ),
+            AnalyzerRegistration(
+                worker_pool=BETTERLEAKS_STEP.worker_pool,
+                analyzer_key=BETTERLEAKS_STEP.analyzer_key,
+                check_kind=BETTERLEAKS_STEP.check_kind,
+                target_kinds=frozenset({BETTERLEAKS_STEP.target_kind}),
+                factory=(
+                    partial(_open_betterleaks, settings.betterleaks, timeout)
+                    if settings.betterleaks is not None
                     else None
                 ),
             ),

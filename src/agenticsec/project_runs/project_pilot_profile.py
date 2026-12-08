@@ -4,6 +4,9 @@ from .semgrep_profile import SEMGREP_STEP
 from .supply_chain_profile import GRYPE_SBOM, TRIVY_IMAGE, TRIVY_LOCKFILES
 from .trivy_profile import TRIVY_CONFIG
 
+BETTERLEAKS_VERSION = "1.9.0"
+BETTERLEAKS_RULES_VERSION = "native-1.9.0"
+
 BETTERLEAKS_STEP = ProfileStep(
     step_key="betterleaks",
     # The adapter key is stable across engine versions, which are recorded in provenance.
