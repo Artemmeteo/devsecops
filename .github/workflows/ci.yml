@@ -82,6 +82,28 @@ jobs:
       - run: uv run --no-sync ty check
       - run: uv run --no-sync pytest -q tests
 
+  project-review:
+    name: Project Review
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: services/project-review
+    env:
+      PROJECT_REVIEW_TEST_EDUCATION_GATEWAY: "0"
+      PROJECT_REVIEW_TEST_EDUCATION_MEDIUM: "0"
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.14"
+      - run: uv sync --locked --extra llm
+      - run: uv run --no-sync ruff check .
+      - run: uv run --no-sync ruff format --check .
+      - run: uv run --no-sync ty check
+      - run: uv run --no-sync pytest -q tests
+
   compose:
     name: Project Scan Compose configurations
     runs-on: ubuntu-26.04
