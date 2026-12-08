@@ -20,6 +20,7 @@ from agenticsec.application.ports.project_review import (
     ReviewRunner,
     ReviewStoreError,
 )
+from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
 
 type Disposition = Literal["ack", "reject", "requeue"]
 _LOG = logging.getLogger(__name__)
@@ -96,7 +97,10 @@ class ProjectReviewWorker:
         allowed = self._allowed_metadata_projects
         if allowed is not None and project not in allowed:
             return "review_metadata_denied"
-        if claim.data_mode == "approved_excerpts" and project not in self._allowed_excerpt_projects:
+        if claim.data_mode == "approved_excerpts" and (
+            claim.scan.profile_id == PROJECT_PILOT.profile_id
+            or project not in self._allowed_excerpt_projects
+        ):
             return "review_excerpts_denied"
         async with asyncio.timeout(self._timeout) as deadline:
             report = await self._reader.get_report(claim.scan.run_id, frozenset({project}))

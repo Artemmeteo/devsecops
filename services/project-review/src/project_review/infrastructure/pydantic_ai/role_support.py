@@ -51,6 +51,12 @@ def scoped_findings(findings: tuple[ReviewFinding, ...]) -> dict[str, ScopedFind
 
 
 def _finding_metadata(finding: ReviewFinding) -> dict[str, JsonValue]:
+    if finding.status == "rule_match_not_validated":
+        return {
+            "rule_id": finding.rule_id,
+            "status": finding.status,
+            "severity": "unknown",
+        }
     location = finding.location
     place: dict[str, JsonValue] = {"kind": location.kind}
     if isinstance(location, FileLocation):

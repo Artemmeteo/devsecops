@@ -573,3 +573,138 @@ async def test_unavailable_range_allows_insufficient_evidence_without_writer(
     ).run(approved_review)
     assert result.verdicts[0].verdict == "insufficient_evidence"
     assert result.verdicts[0].excerpt_refs == ()
+
+
+@pytest.mark.parametrize("outcome", ["completed", "partial", "failed"])
+async def test_pilot_roles_share_minimal_native_finding_projection(
+    review: m.ReviewInput, outcome: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    fingerprint = "hmac-sha256:synthetic:" + "a" * 64
+    location = m.FileLocation(path="src/main.py", start_line=3, end_line=3)
+    ordinary, native = review.report.executions
+    ordinary_finding = ordinary.findings[0].model_copy(
+        update={"rule_id": "github-pat", "location": location}
+    )
+    native_finding = ordinary_finding.model_copy(
+        update={
+            "ref": ordinary_finding.ref.model_copy(
+                update={"execution_id": native.execution_id, "result_id": native.result_id}
+            ),
+            "status": "rule_match_not_validated",
+        }
+    )
+    checked = {"completed": 2, "partial": 1, "failed": 0}[outcome]
+    reasons = () if outcome == "completed" else ("backend_error",)
+    native = m.ReviewExecution.model_validate(
+        native.model_dump()
+        | {
+            "analyzer_key": "secret.betterleaks.v1",
+            "outcome": outcome,
+            "reason_code": next(iter(reasons), None),
+            "coverage": m.Coverage(
+                unit="file",
+                expected=2,
+                checked=checked,
+                failed=2 - checked,
+                skipped=0,
+                reason_codes=reasons,
+            ),
+            "findings": (native_finding,) if checked else (),
+        }
+    )
+    ordinary = ordinary.model_copy(update={"findings": (ordinary_finding,)})
+    report = review.report.model_copy(
+        update={
+            "scan": review.report.scan.model_copy(update={"profile_id": "project-pilot"}),
+            "executions": (ordinary, native),
+        }
+    )
+
+    reads: list[m.ExcerptRef] = []
+    verifier_inputs: list[bool] = []
+    writer_inputs: list[bool] = []
+
+    class Reader:
+        async def read_excerpt(self, scan: m.ScanRef, ref: m.ExcerptRef) -> m.SourceExcerpt:
+            reads.append(ref)
+            return m.SourceExcerpt(ref=ref, text=f"{_MARKER} {fingerprint}")
+
+    def check_private(text: str, surface: str) -> None:
+        if _MARKER in text or fingerprint in text:
+            pytest.fail(f"Private content in {surface}.", pytrace=False)
+
+    def finding_metadata(is_native: bool) -> dict[str, object]:
+        if is_native:
+            return {
+                "rule_id": "github-pat",
+                "severity": "unknown",
+                "status": "rule_match_not_validated",
+            }
+        return {
+            "rule_id": "github-pat",
+            "severity": ordinary_finding.severity,
+            "location": location.model_dump(),
+        }
+
+    async def verify(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        check_private(repr(messages), "verifier request")
+        assert [tool.name for tool in info.function_tools] == ["get_finding"]
+        (prompt,) = request_parts(messages, UserPromptPart)
+        assert isinstance(prompt.content, str)
+        (summary,) = json.loads(prompt.content)["findings"]
+        expected = finding_metadata("status" in summary)
+        assert summary == {"ref": "f1"} | {
+            key: value for key, value in expected.items() if key != "location"
+        }
+        returns = request_parts(messages, ToolReturnPart)
+        if not returns:
+            return ModelResponse(parts=[ToolCallPart("get_finding", {"ref": "f1"})])
+        (tool_return,) = returns
+        assert tool_return.content == expected
+        verifier_inputs.append("status" in summary)
+        return evidence_output(info, ["f1"])
+
+    async def recommend(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        check_private(repr(messages), "writer request")
+        assert info.function_tools == []
+        (prompt,) = request_parts(messages, UserPromptPart)
+        assert isinstance(prompt.content, str)
+        data = json.loads(prompt.content)
+        (item,) = data["findings"]
+        writer_inputs.append("status" in item)
+        assert item == {"ref": "f1"} | finding_metadata("status" in item)
+        assert data["coverage"]["executions"][1]["coverage"]["checked"] == checked
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    info.output_tools[0].name,
+                    {
+                        "priority": "low",
+                        "action": "Check the reported rule match",
+                        "rationale": "Synthetic recommendation",
+                        "finding_refs": ["f1"],
+                    },
+                )
+            ]
+        )
+
+    verifier = PydanticAIEvidenceVerifier(
+        FunctionModel(verify), EVIDENCE, excerpt_model=FunctionModel(verify)
+    )
+    writer = PydanticAIRecommendationWriter(FunctionModel(recommend), WRITER)
+    result = await ReviewWorkflow(verifier, writer, 2, Reader()).run(
+        review.model_copy(update={"report": report, "data_mode": "metadata_only"})
+    )
+    expected_projections = [False, True] if checked else [False]
+    assert sorted(verifier_inputs) == sorted(writer_inputs) == expected_projections
+    assert not reads
+    expected_refs = {
+        finding.ref for execution in report.executions for finding in execution.findings
+    }
+    assert {ref for verdict in result.verdicts for ref in verdict.finding_refs} == expected_refs
+    assert {ref for item in result.recommendations for ref in item.finding_refs} == expected_refs
+    assert all(not verdict.excerpt_refs for verdict in result.verdicts)
+    assert result.coverage_summary == m.ReviewCoverageSummary.from_report(report)
+    check_private(result.model_dump_json(), "review result")
+    check_private(caplog.text, "logs")

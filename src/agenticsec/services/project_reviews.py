@@ -10,6 +10,7 @@ from agenticsec.application.ports.project_review import (
     ReviewSubmission,
     StoredReview,
 )
+from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
 
 
 class ReviewRunNotFoundError(LookupError):
@@ -69,7 +70,8 @@ class ProjectReviews:
                 workflow_version=self._workflow_version,
                 data_mode=(
                     "approved_excerpts"
-                    if report.scan.project_id in self._excerpt_projects
+                    if report.scan.profile_id != PROJECT_PILOT.profile_id
+                    and report.scan.project_id in self._excerpt_projects
                     else "metadata_only"
                 ),
             )

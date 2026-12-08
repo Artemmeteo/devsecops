@@ -350,7 +350,10 @@ async def test_opt_in_and_review_store_availability_leave_scan_report_independen
     os.getenv("PROJECT_RUNS_TEST_POSTGRES") != "1", reason="requires a temporary PostgreSQL cluster"
 )
 @pytest.mark.parametrize("approve_first", [False, True])
-async def test_http_admission_and_replay_with_postgres(pool, approve_first, monkeypatch):
+@pytest.mark.parametrize("profile_id", ["project-analysis", "project-pilot"])
+async def test_http_admission_and_replay_with_postgres(
+    pool, approve_first, profile_id, monkeypatch
+):
     async def pool_factory(settings):
         return pool
 
@@ -367,9 +370,10 @@ async def test_http_admission_and_replay_with_postgres(pool, approve_first, monk
     await pool.execute(
         """INSERT INTO project_runs (id, project_id, snapshot_id, profile_id, profile_version,
                    ci_run_id, idempotency_key, request_hash, accepted_at, omissions)
-           VALUES ($1,'demo',$2,'pilot',1,'ci','scan-key',$2,now(),'[]')""",
+           VALUES ($1,'demo',$2,$3,1,'ci','scan-key',$2,now(),'[]')""",
         SCAN.run_id,
         SCAN.snapshot_id,
+        profile_id,
     )
     async with serve_app(app(approve_first)) as client:
         denied = await client.post(CREATE, headers=OTHER | {"Idempotency-Key": "key"})
@@ -389,15 +393,16 @@ async def test_http_admission_and_replay_with_postgres(pool, approve_first, monk
         foreign = await client.get(detail, headers=OTHER)
         assert foreign.status_code == 404 and foreign.json() == {"code": "review_not_found"}
         assert await pool.fetchval("SELECT count(*) FROM project_reviews") == 1
+        approved = approve_first and profile_id == "project-analysis"
         assert await pool.fetchval("SELECT data_mode FROM project_reviews") == (
-            "approved_excerpts" if approve_first else "metadata_only"
+            "approved_excerpts" if approved else "metadata_only"
         )
         rows = await pool.fetch("SELECT review_id, dispatch_generation FROM project_review_outbox")
         assert [tuple(row) for row in rows] == [(UUID(first.json()["review_id"]), 1)]
         assert await pool.fetchval(
             "SELECT dispatch_deadline - available_at FROM project_review_outbox"
         ) == timedelta(seconds=17)
-        if approve_first:
+        if approved:
             reader, workflow = AsyncMock(), AsyncMock()
             worker = ProjectReviewWorker(
                 PostgresReviewExecutionStore(

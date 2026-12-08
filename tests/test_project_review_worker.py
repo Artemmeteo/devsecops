@@ -144,6 +144,29 @@ async def test_invalid_saved_request_fails_before_roles(claim, ports, change, re
     runner.run.assert_not_called()
 
 
+async def test_saved_pilot_excerpt_mode_is_denied_even_with_current_grant(claim, ports):
+    store, reader, runner = ports
+    saved = claim.model_copy(
+        update={
+            "scan": claim.scan.model_copy(update={"profile_id": "project-pilot"}),
+            "data_mode": "approved_excerpts",
+        }
+    )
+    store.claim.return_value = saved
+    allowed = frozenset({saved.scan.project_id})
+    assert (
+        await worker(
+            ports, allowed_metadata_projects=allowed, allowed_excerpt_projects=allowed
+        ).handle(saved.message)
+        == "ack"
+    )
+    store.fail.assert_awaited_once_with(saved.message, saved.lease_token, "review_excerpts_denied")
+    reader.get_report.assert_not_awaited()
+    runner.run.assert_not_awaited()
+    store.complete.assert_not_awaited()
+    store.schedule_retry.assert_not_awaited()
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -217,7 +240,14 @@ async def test_worker_bootstrap_applies_current_policy_to_saved_mode(
     )
     saved = claim.model_copy(
         update={
-            "scan": claim.scan.model_copy(update={"snapshot_id": snapshot_id}),
+            "scan": claim.scan.model_copy(
+                update={
+                    "snapshot_id": snapshot_id,
+                    "profile_id": "project-pilot"
+                    if scenario == "saved_metadata"
+                    else "project-analysis",
+                }
+            ),
             "data_mode": "metadata_only" if scenario == "saved_metadata" else "approved_excerpts",
         }
     )

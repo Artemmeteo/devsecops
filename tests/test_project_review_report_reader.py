@@ -1,10 +1,16 @@
 from collections.abc import Set
 from typing import Literal
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
 from project_review import models as review
-from project_review.application.ports import ReviewReportReader, ReviewReportUnavailableError
+from project_review.application.ports import (
+    EvidenceReader,
+    ReviewReportReader,
+    ReviewReportUnavailableError,
+)
+from project_review.application.workflow import ReviewWorkflow
 from pydantic import ValidationError
 
 from agenticsec.infrastructure.project_review.project_scan import ProjectScanReportReader
@@ -340,3 +346,123 @@ async def test_storage_and_invalid_metadata_errors_hide_input(
     with pytest.raises(ReviewReportUnavailableError, match=r"^review_report_unavailable$") as exc:
         await ProjectScanReportReader(queries).get_report(RUN, PROJECTS)
     assert exc.value.__suppress_context__
+
+
+@pytest.mark.parametrize("outcome", ["completed", "partial", "failed"])
+async def test_marks_native_findings_from_result_identity(projection, outcome, caplog):
+    ordinary = projection.results[0]
+    (ordinary_finding,) = ordinary.findings
+    # Deliberately use the same rule and location for the other analyzer.
+    ordinary_finding = ordinary_finding.model_copy(update={"rule_id": "github-pat"})
+    ordinary = ordinary.model_copy(update={"findings": (ordinary_finding,)})
+    native = _result(
+        5,
+        "secret.betterleaks.v1",
+        ordinary.target,
+        scan.Coverage(
+            unit="file",
+            expected=2,
+            checked={"completed": 2, "partial": 1, "failed": 0}[outcome],
+            skipped=0,
+            failed={"completed": 0, "partial": 1, "failed": 2}[outcome],
+            reason_codes=() if outcome == "completed" else ("backend_error",),
+        ),
+        outcome=outcome,
+        reason_code=None if outcome == "completed" else "backend_error",
+        findings=()
+        if outcome == "failed"
+        else (ordinary_finding.model_copy(update={"finding_id": UUID(int=60)}),),
+    )
+    fingerprint = "hmac-sha256:synthetic:" + "a" * 64
+    native = native.model_copy(update={"raw_output": f"{PRIVATE} {fingerprint}"})
+    mixed = projection.model_copy(
+        update={"results": (ordinary, native), "profile_id": "project-pilot"}
+    )
+    report = await ProjectScanReportReader(FakeQueries(mixed)).get_report(RUN, PROJECTS)
+
+    assert isinstance(report, review.ReviewReport)
+    ordinary_review, native_review = report.executions
+    (ordinary_mapped,) = ordinary_review.findings
+    assert ordinary_mapped.status is None and "status" not in ordinary_mapped.model_dump()
+    assert native_review.outcome == native.outcome
+    assert native_review.reason_code == native.reason_code
+    assert native_review.coverage.model_dump(exclude_defaults=True) == native.coverage.model_dump(
+        exclude_defaults=True
+    )
+    assert [finding.status for finding in native_review.findings] == (
+        [] if outcome == "failed" else ["rule_match_not_validated"]
+    )
+    for source, execution in ((ordinary, ordinary_review), (native, native_review)):
+        assert len(source.findings) == len(execution.findings)
+        for finding, mapped in zip(source.findings, execution.findings, strict=True):
+            assert (mapped.ref.execution_id, mapped.ref.result_id, mapped.ref.finding_id) == (
+                source.execution_id,
+                source.result_id,
+                finding.finding_id,
+            )
+            assert mapped.location.model_dump() == finding.location.model_dump()
+    assert review.ReviewReport.model_validate_json(report.model_dump_json()) == report
+
+    def verify(group, excerpts):
+        assert excerpts is None
+        return (
+            review.EvidenceVerdict(
+                group_id=group.group_id,
+                verdict="supported",
+                rationale="Synthetic evidence",
+                finding_refs=group.source_refs,
+            ),
+            review.RoleProvenance(
+                role="evidence_verifier",
+                provider="openrouter",
+                prompt_version=1,
+                requested_model_id="vendor/verifier",
+            ),
+        )
+
+    def recommend(verdict, findings, summary):
+        return (
+            review.Recommendation(
+                group_id=verdict.group_id,
+                priority="low",
+                action="Inspect the rule match",
+                rationale="Synthetic recommendation",
+                finding_refs=tuple(finding.ref for finding in findings),
+            ),
+            review.RoleProvenance(
+                role="recommendation_writer",
+                provider="openrouter",
+                prompt_version=1,
+                requested_model_id="vendor/writer",
+            ),
+        )
+
+    source_reader = AsyncMock(spec=EvidenceReader)
+    verifier = AsyncMock()
+    verifier.verify.side_effect = verify
+    writer = AsyncMock()
+    writer.recommend.side_effect = recommend
+    result = await ReviewWorkflow(verifier, writer, 2, source_reader).run(
+        review.ReviewInput(
+            review_id=UUID(int=99), report=report, workflow_version=1, data_mode="metadata_only"
+        )
+    )
+    ordinary_report_refs = {
+        review.FindingRef(
+            execution_id=source.execution_id,
+            result_id=source.result_id,
+            finding_id=finding.finding_id,
+        )
+        for source in mixed.results
+        for finding in source.findings
+    }
+    assert {
+        ref for item in result.recommendations for ref in item.finding_refs
+    } == ordinary_report_refs
+    source_reader.read_excerpt.assert_not_awaited()
+    if any(
+        value in surface
+        for value in (PRIVATE, fingerprint)
+        for surface in (report.model_dump_json(), result.model_dump_json(), caplog.text)
+    ):
+        pytest.fail("Private data crossed the Review report boundary.", pytrace=False)

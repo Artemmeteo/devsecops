@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from agenticsec.project_runs import results as scan
 from agenticsec.project_runs import targets
 from agenticsec.project_runs.port import RunStoreError
+from agenticsec.project_runs.project_pilot_profile import BETTERLEAKS_STEP
 from agenticsec.project_runs.queries import RunQueries, RunReportProjection
 from project_review import models as review
 from project_review.application.ports import ReviewReportUnavailableError
@@ -85,9 +86,7 @@ def _execution(result: scan.AnalyzerResult) -> review.ReviewExecution:
             limitations=coverage.limitations,
         ),
         coverage_detail=_coverage_detail(detail) if detail is not None else None,
-        findings=tuple(
-            _finding(finding, result.execution_id, result.result_id) for finding in result.findings
-        ),
+        findings=tuple(_finding(finding, result) for finding in result.findings),
         provenance=tuple(
             review.ComponentVersion(
                 kind=entry.kind, name=entry.name, version=entry.version, sha256=entry.sha256
@@ -124,14 +123,21 @@ def _target(target: targets.AnalyzerTarget) -> review.AnalyzerTarget:
     assert_never(target)
 
 
-def _finding(finding: scan.Finding, execution_id: UUID, result_id: UUID) -> review.ReviewFinding:
+def _finding(finding: scan.Finding, result: scan.AnalyzerResult) -> review.ReviewFinding:
     vulnerability = finding.vulnerability
     return review.ReviewFinding(
         ref=review.FindingRef(
-            execution_id=execution_id, result_id=result_id, finding_id=finding.finding_id
+            execution_id=result.execution_id,
+            result_id=result.result_id,
+            finding_id=finding.finding_id,
         ),
         rule_id=finding.rule_id,
         severity=finding.severity,
+        status=(
+            "rule_match_not_validated"
+            if result.analyzer_key == BETTERLEAKS_STEP.analyzer_key
+            else None
+        ),
         location=_location(finding.location),
         vulnerability=review.VulnerabilityDetails(
             ecosystem=vulnerability.ecosystem,

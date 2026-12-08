@@ -144,10 +144,11 @@ class PydanticAIEvidenceVerifier:
         message = metadata_message(
             {
                 "findings": [
-                    {
-                        "ref": ref,
-                        "rule_id": finding.metadata["rule_id"],
-                        "severity": finding.metadata["severity"],
+                    {"ref": ref}
+                    | {
+                        key: finding.metadata[key]
+                        for key in ("rule_id", "severity", "status")
+                        if key in finding.metadata
                     }
                     for ref, finding in findings.items()
                 ]

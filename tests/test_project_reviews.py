@@ -149,16 +149,22 @@ async def test_replay_returns_original_id_and_current_status_from_store(reader, 
 
 
 @pytest.mark.parametrize(
-    ("projects", "mode"),
-    [(frozenset({"other"}), "metadata_only"), (ALLOWED_PROJECTS, "approved_excerpts")],
+    ("profile_id", "projects", "mode"),
+    [
+        ("project-analysis", frozenset({"other"}), "metadata_only"),
+        ("project-analysis", ALLOWED_PROJECTS, "approved_excerpts"),
+        ("project-pilot", ALLOWED_PROJECTS, "metadata_only"),
+        ("pilot", ALLOWED_PROJECTS, "approved_excerpts"),
+    ],
 )
-async def test_ready_report_project_selects_saved_mode(reader, store, projects, mode):
-    reader.get_report.return_value = REPORT
+async def test_ready_report_project_selects_saved_mode(reader, store, profile_id, projects, mode):
+    scan = SCAN.model_copy(update={"profile_id": profile_id})
+    reader.get_report.return_value = REPORT.model_copy(update={"scan": scan})
     await ProjectReviews(reader, store, 1, excerpt_projects=projects).create(
         SCAN.run_id, ALLOWED_PROJECTS, KEY
     )
     (submission,) = store.submit.await_args.args
-    assert submission.scan == REPORT.scan and submission.data_mode == mode
+    assert submission.scan == scan and submission.data_mode == mode
 
 
 @pytest.mark.parametrize(

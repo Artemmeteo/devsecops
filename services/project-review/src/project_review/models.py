@@ -168,6 +168,9 @@ class ReviewFinding(ReviewModel):
     severity: Literal["unknown", "info", "low", "medium", "high", "critical"]
     location: Annotated[FileLocation | PackageLocation | ImageLocation, Field(discriminator="kind")]
     vulnerability: VulnerabilityDetails | None = None
+    status: Literal["rule_match_not_validated"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
 
 class Coverage(ReviewModel):
