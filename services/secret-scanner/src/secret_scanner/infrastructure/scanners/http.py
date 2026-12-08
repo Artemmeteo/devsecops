@@ -14,6 +14,7 @@ from secret_scanner.infrastructure.clients.http import (
     request_payload,
 )
 from secret_scanner.infrastructure.registry.mlflow import validate_tracking_uri
+from secret_scanner.presentation.http.dto import COVERAGE_HEADER, NATIVE_COVERAGE_V1
 
 
 class HttpScannerBackend:
@@ -83,6 +84,8 @@ class HttpScannerBackend:
                 if len(body) > MAX_RESPONSE_BYTES:
                     raise ScanContractError
             result = parse_response(response.status_code, bytes(body), request)
+            if response.headers.get(COVERAGE_HEADER) != NATIVE_COVERAGE_V1:
+                raise ScanContractError
         if (
             result.backend.name != self.backend
             or result.backend.version != self.version

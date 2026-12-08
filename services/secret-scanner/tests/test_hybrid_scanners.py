@@ -22,6 +22,7 @@ from secret_scanner.infrastructure.extraction.candidates import TextCandidateExt
 from secret_scanner.infrastructure.ml.bundles import CLASS_ORDER
 from secret_scanner.infrastructure.scanners.reports import report_findings
 from secret_scanner.infrastructure.scanners.service import ScannerProcess, ServiceConfig
+from secret_scanner.presentation.http.dto import COVERAGE_HEADER, NATIVE_COVERAGE_V1
 from secret_scanner.presentation.http.scanner_service import create_scanner_app
 
 
@@ -112,7 +113,8 @@ def test_native_exit_codes_and_raw_output_never_leaks(
     scanner = process(tmp_path)
     script = tmp_path / "fake.py"
     script.write_text(
-        'import pathlib,sys\nprint("SENSITIVE_SENTINEL")\n'
+        'import os,pathlib,sys\nprint("SENSITIVE_SENTINEL")\n'
+        'pathlib.Path(os.environ["BETTERLEAKS_STAGING_COVERAGE"]).write_bytes(b"0\\n")\n'
         'pathlib.Path(sys.argv[1]).write_text("[]")\nsys.exit(' + str(exit_code) + ")"
     )
     monkeypatch.setattr(
@@ -298,9 +300,11 @@ def test_http_adapter_validates_result_and_sends_original_files(monkeypatch):
     )
     captured = []
 
+    headers = {COVERAGE_HEADER: NATIVE_COVERAGE_V1}
+
     def open_request(outgoing):
         captured.append(json.loads(outgoing.content))
-        return httpx.Response(200, json=result.model_dump(mode="json"))
+        return httpx.Response(200, json=result.model_dump(mode="json"), headers=headers)
 
     adapter = http.HttpScannerBackend("http://127.0.0.1:8012", "betterleaks", "1.9.0")
     adapter.client.close()
@@ -309,6 +313,10 @@ def test_http_adapter_validates_result_and_sends_original_files(monkeypatch):
     )
     assert adapter.scan(req) == result
     assert captured[0]["files"][0]["content"] == req.files[0].content.get_secret_value()
+    headers.clear()
+    with pytest.raises(ScanUnavailableError):
+        adapter.scan(req)
+    headers[COVERAGE_HEADER] = NATIVE_COVERAGE_V1
     result = result.model_copy(update={"request_id": "wrong"})
     with pytest.raises(ScanUnavailableError):
         adapter.scan(req)
@@ -462,6 +470,7 @@ def test_native_temp_home_stays_short_for_macos_unix_sockets(tmp_path, monkeypat
     script = tmp_path / "report.py"
     script.write_text(
         "import os,pathlib,sys\npathlib.Path(sys.argv[1]).write_text('[]')\n"
+        'pathlib.Path(os.environ["BETTERLEAKS_STAGING_COVERAGE"]).write_bytes(b"0\\n")\n'
         + "pathlib.Path("
         + repr(str(metadata))
         + ").write_text(str(len(os.environ['TMPDIR'])))"
@@ -502,3 +511,39 @@ def test_betterleaks_rejects_ambiguous_secret_span(tmp_path):
             Fingerprinter(SecretStr("s" * 32), "t"),
             frozenset({"fixture"}),
         )
+
+
+@pytest.mark.parametrize(("indices", "status"), [(b"0\n", "completed"), (b"", "failed")])
+def test_process_forwards_only_verified_native_results(tmp_path, monkeypatch, indices, status):
+    from secret_scanner.bootstrap import runtime
+    from secret_scanner.bootstrap.settings import Settings
+    from secret_scanner.infrastructure.clients.http import parse_response, request_payload
+    from secret_scanner.infrastructure.scanners.http import HttpScannerBackend
+    from secret_scanner.presentation.http.app import create_app
+
+    native = process(tmp_path)
+    monkeypatch.setattr(native, "ready", lambda: True)
+
+    def run(source, report, home):
+        report.write_text("[]")
+        (home / "coverage").write_bytes(indices)
+
+    monkeypatch.setattr(native, "run", run)
+    backend = HttpScannerBackend("http://127.0.0.1:8012", "betterleaks", "1.9.0")
+    backend.close()
+    with TestClient(create_scanner_app(native)) as internal:
+        backend.client = internal
+        monkeypatch.setattr(runtime, "external_backend", lambda _: backend)
+        with TestClient(create_app(settings=Settings(backend="betterleaks"))) as gateway:
+            req = request()
+            response = gateway.post("/process", json=request_payload(req))
+            assert response.headers[COVERAGE_HEADER] == NATIVE_COVERAGE_V1
+            assert parse_response(response.status_code, response.content, req).status == status
+
+            def old_image(response):
+                response.headers.pop(COVERAGE_HEADER, None)
+
+            internal.event_hooks["response"].append(old_image)
+            rejected = gateway.post("/process", json=request_payload(req))
+            assert rejected.status_code == 503 and "coverage" not in rejected.json()
+            assert COVERAGE_HEADER not in rejected.headers

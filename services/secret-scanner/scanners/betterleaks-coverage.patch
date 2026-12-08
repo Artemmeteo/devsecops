@@ -1,0 +1,90 @@
+diff --git a/cmd/directory.go b/cmd/directory.go
+index 73ef739..0d31751 100644
+--- a/cmd/directory.go
++++ b/cmd/directory.go
+@@ -4,4 +4,7 @@ import (
+ 	"fmt"
++	"os"
+ 	"path/filepath"
++	"strconv"
+ 	"strings"
++	"sync/atomic"
+ 	"time"
+@@ -53,2 +56,5 @@ func runDirectory(cmd *cobra.Command, args []string) {
+
++	// ScannerProcess stages exactly one file under each decimal batch index.
++	coveragePath := os.Getenv("BETTERLEAKS_STAGING_COVERAGE")
++	var covered [100]atomic.Bool
+ 	totalBytes := uint64(0)
+@@ -71,2 +77,14 @@ func runDirectory(cmd *cobra.Command, args []string) {
+
++		if coveragePath != "" {
++			s.OnTextComplete = func(path string) {
++				rel, err := filepath.Rel(source, path)
++				index, _, ok := strings.Cut(rel, string(filepath.Separator))
++				i, parseErr := strconv.Atoi(index)
++				if err != nil || !ok || parseErr != nil || i < 0 || i >= len(covered) ||
++					strconv.Itoa(i) != index || covered[i].Swap(true) {
++					logging.Fatal().Msg("invalid staging index")
++				}
++			}
++		}
++
+ 		var findings []report.Finding
+@@ -103,2 +121,14 @@ func runDirectory(cmd *cobra.Command, args []string) {
+
++	if coveragePath != "" && scanErr == nil && cmd.Context().Err() == nil {
++		var lines strings.Builder
++		for i := range covered {
++			if covered[i].Load() {
++				fmt.Fprintln(&lines, i)
++			}
++		}
++		if err := os.WriteFile(coveragePath, []byte(lines.String()), 0600); err != nil {
++			logging.Fatal().Msg("cannot write staging coverage")
++		}
++	}
++
+ 	findingSummaryAndExit(lastDetector, allFindings, exitCode, start, scanErr)
+diff --git a/sources/file.go b/sources/file.go
+index 36d403f..9b0fc4e 100644
+--- a/sources/file.go
++++ b/sources/file.go
+@@ -65,2 +65,4 @@ type seekReaderAt interface {
+ type File struct {
++	// textComplete requires clean EOF and at least one successful nonempty text yield.
++	textComplete bool
+ 	// Content provides a reader to the file's content
+@@ -260,2 +262,3 @@ func (s *File) fileFragments(ctx context.Context, reader *bufio.Reader, isArchiv
+
++	readOK := true
+ 	prevFragmentEndLine := 0
+@@ -292,2 +295,3 @@ func (s *File) fileFragments(ctx context.Context, reader *bufio.Reader, isArchiv
+
++				s.textComplete = err == io.EOF && readOK && firstFragmentAttr == "false" && !isArchiveContent
+ 				return nil
+@@ -350,2 +354,3 @@ func (s *File) fileFragments(ctx context.Context, reader *bufio.Reader, isArchiv
+ 			if err != nil && err != io.EOF {
++				readOK = false
+ 				if isArchiveContent {
+@@ -364,3 +369,5 @@ func (s *File) fileFragments(ctx context.Context, reader *bufio.Reader, isArchiv
+ 			if err == io.EOF {
+-				return yield(fragment, nil)
++				err = yield(fragment, nil)
++				s.textComplete = err == nil && readOK && !isArchiveContent
++				return err
+ 			}
+diff --git a/sources/files.go b/sources/files.go
+index 9bbe271..d789f36 100644
+--- a/sources/files.go
++++ b/sources/files.go
+@@ -23,2 +23,3 @@ type ScanTarget struct {
+ type Files struct {
++	OnTextComplete  func(string)
+ 	ShouldSkip      SkipFunc
+@@ -188,2 +189,5 @@ func (s *Files) Fragments(ctx context.Context, yield FragmentsFunc) error {
+ 				_ = f.Close()
++				if s.OnTextComplete != nil && err == nil && file.textComplete && ctx.Err() == nil {
++					s.OnTextComplete(scanTarget.Path)
++				}
+ 				wg.Done()

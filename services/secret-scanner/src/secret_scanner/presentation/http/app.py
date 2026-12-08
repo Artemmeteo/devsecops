@@ -1,7 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator, Callable
 from contextlib import asynccontextmanager
-from typing import Literal
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -16,24 +15,16 @@ from secret_scanner.application.errors import (
 from secret_scanner.application.use_cases.scan import LocalSecretScanClient, ScanService
 from secret_scanner.bootstrap.runtime import Runtime, load_runtime
 from secret_scanner.bootstrap.settings import Settings, load_settings
-from secret_scanner.domain.base import ValueModel
-from secret_scanner.domain.models import BackendIdentity
 from secret_scanner.presentation.http.dto import (
+    COVERAGE_HEADER,
     ErrorDTO,
+    HealthDTO,
     InvalidRequestError,
+    ModelInfoDTO,
     ProcessRequestDTO,
     ProcessResponseDTO,
 )
 from secret_scanner.presentation.http.limits import RequestLimits
-
-
-class HealthDTO(ValueModel):
-    status: Literal["alive", "ready", "not_ready"]
-
-
-class ModelInfoDTO(ValueModel):
-    backend: BackendIdentity
-    variant: str | None
 
 
 async def invalid_request_handler(request: Request, exc: Exception) -> JSONResponse:
@@ -153,8 +144,10 @@ def create_app(
             return JSONResponse(
                 {"code": "scan_unavailable", "message": "Scan unavailable"}, status_code=503
             )
+        semantics = app.state.runtime.coverage_semantics
         return JSONResponse(
             ProcessResponseDTO.from_domain(result).model_dump(mode="json"),
+            headers={COVERAGE_HEADER: semantics} if semantics else None,
             status_code=503 if result.status == "failed" else 200,
         )
 

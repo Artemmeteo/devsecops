@@ -2,6 +2,8 @@ FROM golang:1.25.12-bookworm AS build
 ARG BETTERLEAKS_REV=81aff7a638638aae3a659845d089043e1d8fe9ac
 RUN git init /source && cd /source && git remote add origin https://github.com/betterleaks/betterleaks.git && git fetch --depth 1 origin ${BETTERLEAKS_REV} && git checkout FETCH_HEAD
 WORKDIR /source
+COPY scanners/betterleaks-coverage.patch /tmp/coverage.patch
+RUN git apply --check /tmp/coverage.patch && git apply /tmp/coverage.patch
 RUN go build -p 2 -ldflags '-X github.com/betterleaks/betterleaks/version.Version=1.9.0' -o /betterleaks .
 FROM ghcr.io/astral-sh/uv:0.11.23 AS uv
 FROM python:3.14-slim-bookworm

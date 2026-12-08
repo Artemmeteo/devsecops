@@ -5,12 +5,25 @@ from pydantic import Field, SecretStr, ValidationError
 from secret_scanner.domain.base import Identifier, Probability, RelativePath, ValueModel
 from secret_scanner.domain.models import (
     MAX_FILES,
+    BackendIdentity,
     ScanRequest,
     ScanResult,
     SourceFile,
 )
 
+COVERAGE_HEADER = "X-Secret-Scanner-Coverage"
+NATIVE_COVERAGE_V1 = "betterleaks-file-v1"
+
 MAX_BODY_BYTES = 13_000_000
+
+
+class HealthDTO(ValueModel):
+    status: Literal["alive", "ready", "not_ready"]
+
+
+class ModelInfoDTO(ValueModel):
+    backend: BackendIdentity
+    variant: str | None
 
 
 class SourceFileDTO(ValueModel):

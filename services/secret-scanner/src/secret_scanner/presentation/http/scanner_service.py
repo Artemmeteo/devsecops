@@ -7,6 +7,7 @@ from fastapi.responses import JSONResponse
 from pydantic import SecretStr
 
 from secret_scanner.infrastructure.scanners.service import ScannerProcess, ServiceConfig
+from secret_scanner.presentation.http.dto import NATIVE_COVERAGE_V1
 
 
 def create_scanner_app(scanner: ScannerProcess) -> FastAPI:
@@ -17,7 +18,7 @@ def create_scanner_app(scanner: ScannerProcess) -> FastAPI:
     def initialize(settings: Settings) -> Runtime:
         if not scanner.ready():
             raise RuntimeError("native_scanner_startup_failed")
-        return Runtime(scanner, scanner.identity)
+        return Runtime(scanner, scanner.identity, coverage_semantics=NATIVE_COVERAGE_V1)
 
     app = create_app(
         settings=Settings(backend=scanner.config.backend, request_timeout=125),

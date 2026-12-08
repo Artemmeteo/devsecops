@@ -1,5 +1,5 @@
 import re
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import Literal
 
 from pydantic import Field
@@ -43,3 +43,18 @@ class NativeCoverage:
         ):
             return "unsupported_type"
         return None
+
+
+def confirmed_paths(output: Path, files: tuple[SourceFile, ...]) -> frozenset[str]:
+    # The producer writes one canonical decimal index and LF per completed file.
+    limit = sum(len(str(i)) + 1 for i in range(len(files)))
+    if output.is_symlink() or not output.is_file() or output.stat().st_size > limit:
+        raise ValueError("invalid_native_coverage")
+    with output.open("rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit or not re.fullmatch(rb"(?:(?:0|[1-9][0-9]*)\n)*", data):
+        raise ValueError("invalid_native_coverage")
+    indices = [int(line) for line in data.splitlines()]
+    if len(set(indices)) != len(indices) or any(i >= len(files) for i in indices):
+        raise ValueError("invalid_native_coverage")
+    return frozenset(files[i].path for i in indices)

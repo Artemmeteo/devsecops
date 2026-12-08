@@ -11,6 +11,7 @@ from secret_scanner.application.ports.scanning import ScannerBackend
 from secret_scanner.application.use_cases.scan import ScanService
 from secret_scanner.bootstrap.settings import Settings, external_backend
 from secret_scanner.domain.models import BackendIdentity, ScanRequest, SourceFile
+from secret_scanner.presentation.http.dto import NATIVE_COVERAGE_V1
 
 if TYPE_CHECKING:
     from secret_scanner.application.ports.registry import DownloadedBundle
@@ -26,6 +27,7 @@ class Runtime:
     identity: BackendIdentity
     variant: str | None = None
     close: Callable[[], None] = lambda: None
+    coverage_semantics: str | None = None
 
 
 def load_runtime(settings: Settings) -> Runtime:
@@ -36,7 +38,9 @@ def load_runtime(settings: Settings) -> Runtime:
         except Exception:  # noqa: BLE001
             external.close()
             raise RuntimeError("scanner_backend_startup_failed") from None
-        return Runtime(external, identity, close=external.close)
+        return Runtime(
+            external, identity, close=external.close, coverage_semantics=NATIVE_COVERAGE_V1
+        )
 
     from secret_scanner.infrastructure.ml.b0 import build_backend
     from secret_scanner.infrastructure.ml.bundles import load

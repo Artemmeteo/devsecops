@@ -23,7 +23,11 @@ from secret_scanner.domain.models import (
     ScanResult,
     SourceFile,
 )
-from secret_scanner.infrastructure.scanners.coverage import NativeCoverage, NativeCoveragePolicy
+from secret_scanner.infrastructure.scanners.coverage import (
+    NativeCoverage,
+    NativeCoveragePolicy,
+    confirmed_paths,
+)
 from secret_scanner.infrastructure.scanners.reports import report_findings
 
 
@@ -131,7 +135,7 @@ class ScannerProcess:
         process = subprocess.Popen(  # noqa: S603
             command,
             cwd=home,
-            env=self.environment(home),
+            env={**self.environment(home), "BETTERLEAKS_STAGING_COVERAGE": str(home / "coverage")},
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -160,7 +164,7 @@ class ScannerProcess:
                 pass
             process.wait()
 
-    def _findings(self, request: ScanRequest) -> tuple[Finding, ...]:
+    def _scan_files(self, request: ScanRequest) -> tuple[tuple[Finding, ...], frozenset[str]]:
         with self.lock, tempfile.TemporaryDirectory(prefix="ss-", dir="/tmp") as directory:
             home = Path(directory).resolve()
             source = home / "input"
@@ -176,7 +180,8 @@ class ScannerProcess:
                 target.chmod(0o600)
             report = home / "report.json"
             self.run(source, report, home)
-            return report_findings(
+            confirmed = confirmed_paths(home / "coverage", request.files)
+            findings = report_findings(
                 report.read_bytes(),
                 self.config.backend,
                 request,
@@ -185,36 +190,42 @@ class ScannerProcess:
                 self.rules,
             )
 
+            return tuple(f for f in findings if f.path in confirmed), confirmed
+
     def scan(self, request: ScanRequest) -> ScanResult:
         started = time.perf_counter()
         reason: Literal["backend_error", "timeout", "resource_limit"] = "backend_error"
         findings: tuple[Finding, ...] = ()
         skipped = {source.path: self.coverage.skip_reason(source) for source in request.files}
         eligible = tuple(source for source in request.files if skipped[source.path] is None)
-        success = False
+        confirmed: frozenset[str] = frozenset()
         try:
             if eligible:
-                findings = self._findings(request.model_copy(update={"files": eligible}))
+                findings, confirmed = self._scan_files(
+                    request.model_copy(update={"files": eligible})
+                )
         except TimeoutError:
             reason = "timeout"
         except OverflowError:
             reason = "resource_limit"
         except Exception:  # noqa: BLE001
             reason = "backend_error"
-        else:
-            success = True
         coverage = tuple(
             FileCoverage(
                 path=f.path,
-                status="skipped" if skipped[f.path] else "scanned" if success else "failed",
-                reason=skipped[f.path] or (None if success else reason),
+                status="skipped"
+                if skipped[f.path]
+                else "scanned"
+                if f.path in confirmed
+                else "failed",
+                reason=skipped[f.path] or (None if f.path in confirmed else reason),
             )
             for f in request.files
         )
         return scan_result(
             request.request_id,
             coverage,
-            findings if success else (),
+            findings,
             self.identity,
             (time.perf_counter() - started) * 1000,
         )

@@ -195,9 +195,9 @@ def test_native_skipped_files_are_not_reported_as_scanned(tmp_path, monkeypatch)
 
     def findings(request):
         seen.extend(source.path for source in request.files)
-        return ()
+        return (), frozenset(seen)
 
-    monkeypatch.setattr(scanner, "_findings", findings)
+    monkeypatch.setattr(scanner, "_scan_files", findings)
     request = ScanRequest(
         request_id="coverage",
         files=tuple(
@@ -229,3 +229,84 @@ def test_mlflow_custom_host_port_controls_cors(monkeypatch):
     assert args[args.index("--cors-allowed-origins") + 1] == (
         "http://localhost:6501,http://127.0.0.1:6501"
     )
+
+
+@pytest.mark.parametrize(
+    "output", [None, b"0", b"00\n", b"2\n", b"0\n0\n", b"+0\n", b"0\r\n", b"1\n" * 100]
+)
+def test_invalid_or_missing_coverage_invalidates_entire_batch(tmp_path, monkeypatch, output):
+    from test_hybrid_scanners import process
+
+    scanner = process(tmp_path)
+
+    def run(source, report, home):
+        report.write_bytes(b"[]")
+        if output is not None:
+            (home / "coverage").write_bytes(output)
+
+    monkeypatch.setattr(scanner, "run", run)
+    req = ScanRequest(
+        request_id="coverage",
+        files=tuple(
+            SourceFile(path=name, content=SecretStr("clean text")) for name in ("a.txt", "b.txt")
+        ),
+    )
+    result = scanner.scan(req)
+    assert result.status == "failed"
+    assert all(f.status == "failed" and f.reason == "backend_error" for f in result.coverage.files)
+    assert not result.findings
+
+
+@pytest.mark.parametrize(
+    ("indices", "report_override", "status"),
+    [
+        (b"1\n", None, "partial"),
+        (b"", None, "failed"),
+        (b"1\n1\n", None, "failed"),
+        (b"1\n", b"invalid json", "failed"),
+    ],
+)
+def test_only_confirmed_files_contribute_findings(
+    tmp_path, monkeypatch, indices, report_override, status
+):
+    from test_hybrid_scanners import process
+
+    scanner = process(tmp_path)
+    value = "SyntheticTestValue123"
+    req = ScanRequest(
+        request_id="coverage",
+        files=tuple(
+            SourceFile(path=name, content=SecretStr(value)) for name in ("first.env", "second.env")
+        ),
+    )
+
+    def run(source, report, home):
+        (home / "coverage").write_bytes(indices)
+        rows = [
+            dict(
+                RuleID="fixture-rule",
+                File=str(source / str(i) / f.path),
+                StartLine=1,
+                EndLine=1,
+                StartColumn=1,
+                EndColumn=len(value),
+                Match=value,
+                Secret=value,
+            )
+            for i, f in enumerate(req.files)
+        ]
+        report.write_bytes(
+            report_override if report_override is not None else json.dumps(rows).encode()
+        )
+
+    monkeypatch.setattr(scanner, "run", run)
+    result = scanner.scan(req)
+    assert result.status == status
+    if status == "partial":
+        assert [(f.status, f.reason) for f in result.coverage.files] == [
+            ("failed", "backend_error"),
+            ("scanned", None),
+        ]
+        assert [f.path for f in result.findings] == ["second.env"]
+    else:
+        assert result.status == "failed" and not result.findings
