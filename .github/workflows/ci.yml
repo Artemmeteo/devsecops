@@ -82,6 +82,31 @@ jobs:
       - run: uv run --no-sync ty check
       - run: uv run --no-sync pytest -q tests
 
+  project-demo:
+    name: Project demo in Chromium
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.14"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: tests/ui/package-lock.json
+      - name: Install locked Python dependencies
+        run: uv sync --locked --extra project-review
+      - name: Install locked browser test dependencies
+        run: npm --prefix tests/ui ci
+      - name: Install Chromium and system dependencies
+        working-directory: tests/ui
+        run: npx playwright install --with-deps chromium
+      - name: Test the demo against the test ASGI app
+        run: npm --prefix tests/ui test
+
   project-review:
     name: Project Review
     runs-on: ubuntu-26.04
@@ -90,6 +115,7 @@ jobs:
       run:
         working-directory: services/project-review
     env:
+      PROJECT_REVIEW_TEST_OPENROUTER: "0"
       PROJECT_REVIEW_TEST_EDUCATION_GATEWAY: "0"
       PROJECT_REVIEW_TEST_EDUCATION_MEDIUM: "0"
     steps:

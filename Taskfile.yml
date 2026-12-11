@@ -72,6 +72,14 @@ tasks:
     cmds:
       - docker compose -f docker-compose.yml -f compose.project-scan.yml down
 
+  project-demo:check:
+    desc: Check the project demo in Chromium with the test ASGI app
+    dir: tests/ui
+    cmds:
+      - npm ci
+      - npx playwright install chromium
+      - npm test
+
   project-review:check:
     desc: Check the Project Review lock, lint, formatting, types and contracts
     cmds:
