@@ -57,6 +57,7 @@ def test_real_filesystem_report_preserves_lockfile_and_advisory_identity() -> No
     assert all(item.installed_version == "4.17.20" for item in findings)
     assert all(item.lockfile_path == "package-lock.json" for item in findings)
     assert all(item.purl == "pkg:npm/lodash@4.17.20" for item in findings)
+    assert all(item.title is None and item.description is None for item in findings)
     assert [(item.vulnerability_id, item.severity, item.fixed_versions) for item in findings] == [
         ("CVE-2020-28500", "medium", ("4.17.21",)),
         ("CVE-2021-23337", "high", ("4.17.21",)),
@@ -85,6 +86,7 @@ def test_real_image_report_preserves_os_and_cve_in_distinct_packages() -> None:
     assert all(item.installed_version == "3.0.11-1~deb12u2" for item in findings)
     assert all(item.fixed_versions == () for item in findings)
     assert all(item.lockfile_path is None and item.layer_digest is None for item in findings)
+    assert all(item.title is None and item.description is None for item in findings)
 
 
 def test_missing_results_empty_results_and_reported_empty_inventory_are_distinct() -> None:
@@ -158,6 +160,57 @@ def test_duplicate_uses_inventory_identity_and_advisory_source() -> None:
     ]
 
 
+@pytest.mark.parametrize("fixture_name", ["fs.json", "image.json"])
+@pytest.mark.parametrize(
+    ("duplicate_text", "expected_title", "expected_description"),
+    [
+        ({}, "Advisory title", "First line\nSecond line"),
+        (
+            {"Title": "Advisory title", "Description": "First line\nSecond line"},
+            "Advisory title",
+            "First line\nSecond line",
+        ),
+        ({"Title": "Other title", "Description": "   "}, None, "First line\nSecond line"),
+        ({"Title": False, "Description": "Other description"}, "Advisory title", None),
+        (
+            {"Title": "é" * 161, "Description": "é" * 1201},
+            "Advisory title",
+            "First line\nSecond line",
+        ),
+    ],
+)
+def test_duplicate_advisory_text_is_merged_independently_for_both_trivy_targets(
+    fixture_name: str,
+    duplicate_text: dict[str, object],
+    expected_title: str | None,
+    expected_description: str | None,
+) -> None:
+    document = json.loads((_FIXTURES / fixture_name).read_bytes())
+    target = document["Results"][-1]
+    original = target["Vulnerabilities"][0]
+    duplicate = original | {"Severity": "CRITICAL", "FixedVersion": "9.0.0"}
+    target["Vulnerabilities"].append(duplicate)
+    known = {"package-lock.json"}
+    expected = normalize_trivy_vulnerabilities(
+        _last_result(json.dumps(document).encode()), known_lockfiles=known
+    )
+    original.update(Title="  Advisory title  ", Description="  First line\r\nSecond line  ")
+    duplicate.update(duplicate_text)
+
+    findings = normalize_trivy_vulnerabilities(
+        _last_result(json.dumps(document).encode()), known_lockfiles=known
+    )
+    assert len(findings) == len(expected) == 2
+    assert [item.model_dump(exclude={"title", "description"}) for item in findings] == [
+        item.model_dump() for item in expected
+    ]
+    (finding,) = [item for item in findings if item.severity == "critical"]
+    assert "9.0.0" in finding.fixed_versions
+    assert (finding.title, finding.description) == (expected_title, expected_description)
+    assert ("title" in finding.model_dump()) == (expected_title is not None)
+    assert ("description" in finding.model_dump()) == (expected_description is not None)
+
+
 def test_ambiguous_inventory_does_not_supply_optional_fields() -> None:
     base = {"Name": "widget", "Version": "1.2.3"}
     raw = _report_with_result(
@@ -197,15 +250,15 @@ def test_target_requires_an_exact_verified_relative_lockfile(target: str) -> Non
     assert finding.lockfile_path is None
 
 
-def test_free_text_and_targets_are_absent_from_repr_and_serialization() -> None:
+def test_invalid_advisory_text_and_unlisted_fields_are_discarded() -> None:
     marker = "PRIVATE-TRIVY-OUTPUT"
     raw = _report_with_result(
         {
             "Target": f"/private/{marker}/package-lock.json",
             "Vulnerabilities": [
                 _vulnerability(
-                    Title=marker,
-                    Description=marker,
+                    Title=f"{marker}\x00",
+                    Description={"text": marker},
                     References=[marker],
                     PkgPath=marker,
                     DataSource={"ID": "ghsa", "URL": marker, "Name": marker},

@@ -1,4 +1,6 @@
+from collections.abc import Iterable
 from typing import Annotated, Literal, Self
+from unicodedata import category
 from urllib.parse import unquote
 
 from pydantic import (
@@ -7,7 +9,10 @@ from pydantic import (
     BeforeValidator,
     ConfigDict,
     Field,
+    ValidationError,
     ValidationInfo,
+    ValidatorFunctionWrapHandler,
+    WrapValidator,
     model_validator,
 )
 
@@ -119,6 +124,30 @@ _IMAGE_COVERAGE_REASONS = {
 }
 
 
+def _normalize_advisory_text(value: object, handler: ValidatorFunctionWrapHandler) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.replace("\r\n", "\n")
+    if any(char != "\n" and category(char) in {"Cc", "Cf", "Cs"} for char in text):
+        return None
+    text = text.strip()
+    try:
+        handler(text)
+    except ValidationError:
+        return None
+    return text
+
+
+type _AdvisoryText[T] = Annotated[T | None, WrapValidator(_normalize_advisory_text)]
+AdvisoryTitle = _AdvisoryText[Annotated[str, Field(min_length=1, max_length=160)]]
+AdvisoryDescription = _AdvisoryText[Annotated[str, Field(min_length=1, max_length=1200)]]
+
+
+def unique_advisory_text(values: Iterable[str | None]) -> str | None:
+    variants = {value for value in values if value}
+    return next(iter(variants)) if len(variants) == 1 else None
+
+
 class PackageVulnerability(_Model):
     vulnerability_id: VulnerabilityId
     severity: Severity
@@ -130,6 +159,8 @@ class PackageVulnerability(_Model):
     fixed_versions: _JsonTuple[PackageVersion] = ()
     lockfile_path: RelativePath | None = None
     layer_digest: LayerDigest | None = None
+    title: AdvisoryTitle = Field(default=None, exclude_if=lambda value: value is None)
+    description: AdvisoryDescription = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ScanCoverage(_Model):

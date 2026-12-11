@@ -7,6 +7,8 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, TypeAdapter,
 
 from supply_chain_analyzer.json_input import decode_json
 from supply_chain_analyzer.models import (
+    AdvisoryDescription,
+    AdvisoryTitle,
     Ecosystem,
     LayerDigest,
     PackageName,
@@ -16,6 +18,7 @@ from supply_chain_analyzer.models import (
     RelativePath,
     Severity,
     VulnerabilityId,
+    unique_advisory_text,
 )
 
 
@@ -120,6 +123,8 @@ class TrivyVulnerability(_DTO):
     layer: _Layer = Field(default_factory=_Layer, alias="Layer")
     data_source: _DataSource = Field(default_factory=_DataSource, alias="DataSource")
     severity_source: Ecosystem | Literal[""] = Field(default="", alias="SeveritySource")
+    title: AdvisoryTitle = Field(default=None, alias="Title")
+    description: AdvisoryDescription = Field(default=None, alias="Description")
 
 
 class TrivyResult(_DTO):
@@ -229,6 +234,8 @@ def _normalize(result: TrivyResult, lockfile_path: str | None) -> tuple[PackageV
                 purl=_safe_optional(_PACKAGE_URL, purl),
                 lockfile_path=lockfile_path,
                 layer_digest=_safe_optional(_LAYER_DIGEST, layer_digest),
+                title=item.title,
+                description=item.description,
             )
         )
 
@@ -236,7 +243,15 @@ def _normalize(result: TrivyResult, lockfile_path: str | None) -> tuple[PackageV
     for _, group in sorted(groups.items()):
         finding = max(group, key=lambda row: _SEVERITY_ORDER[row.severity])
         fixes = tuple(sorted({version for row in group for version in row.fixed_versions}))
-        findings.append(finding.model_copy(update={"fixed_versions": fixes}))
+        findings.append(
+            finding.model_copy(
+                update={
+                    "fixed_versions": fixes,
+                    "title": unique_advisory_text(row.title for row in group),
+                    "description": unique_advisory_text(row.description for row in group),
+                }
+            )
+        )
     return tuple(findings)
 
 
@@ -246,7 +261,8 @@ def normalize_trivy_vulnerabilities(
     """Normalize one target with an optional allowlist of verified filesystem lockfiles.
 
     Duplicate findings from the same advisory source keep the highest reported
-    severity and the union of reported fix versions.
+    severity and the union of reported fix versions. Each text field survives
+    only when all nonempty values agree.
     """
     path = None
     if result.category == "lang-pkgs" and result.target in known_lockfiles:

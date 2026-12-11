@@ -1,6 +1,6 @@
 import asyncio
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -22,7 +22,7 @@ _MATCH = {
         "namespace": "github:language:javascript",
         "severity": "High",
         "fix": {"versions": ["4.17.21"]},
-        "description": "private-source",
+        "urls": ["private-source"],
     },
 }
 
@@ -30,7 +30,7 @@ _MATCH = {
 class Runner:
     def __init__(self) -> None:
         self.observed: list[dict[str, str]] | None = _COMPONENTS
-        self.matches = [_MATCH]
+        self.matches: Sequence[Mapping[str, object]] = [_MATCH]
         self.error = b""
         self.other_source = False
 
@@ -98,7 +98,47 @@ def test_import_and_advisory_are_tied_to_input(
         finding.fixed_versions,
     ) == ("GHSA-35jh-r3h4-6jhm", "github:language:javascript", "high", ("4.17.21",))
     assert "private-source" not in repr(result)
+    assert finding.title is None and finding.description is None
     assert not list(settings.staging_root.iterdir())
+
+
+@pytest.mark.parametrize(
+    ("duplicate_description", "expected"),
+    [
+        (None, "Advisory\ntext"),
+        ("Advisory\ntext", "Advisory\ntext"),
+        ("Conflicting description", None),
+        ("invalid\ttext", "Advisory\ntext"),
+        ({"description": "invalid"}, "Advisory\ntext"),
+        ("é" * 1201, "Advisory\ntext"),
+    ],
+)
+def test_deduplicates_by_original_fields_in_first_seen_order(
+    settings: GrypeSettings, duplicate_description: object, expected: str | None
+) -> None:
+    runner = Runner()
+    advisory = _MATCH["vulnerability"]
+    first = _MATCH | {"vulnerability": advisory | {"description": "  Advisory\r\ntext  "}}
+    distinct = _MATCH | {
+        "vulnerability": advisory | {"fix": {"versions": ["4.18.0"]}, "description": "Other fix"}
+    }
+    duplicate = _MATCH | {"vulnerability": advisory | {"description": duplicate_description}}
+    runner.matches = [first, distinct, duplicate]
+
+    result = asyncio.run(GrypeSbomScanner(runner, settings).scan(_FIXTURES / "spdx.json"))
+
+    assert isinstance(result, ScanReport) and result.outcome == "completed"
+    assert (result.coverage.expected, result.coverage.checked, result.coverage.reason_codes) == (
+        2,
+        2,
+        (),
+    )
+    assert [(item.purl, item.fixed_versions, item.description) for item in result.findings] == [
+        ("pkg:npm/lodash@4.17.20", ("4.17.21",), expected),
+        ("pkg:npm/lodash@4.17.20", ("4.18.0",), "Other fix"),
+    ]
+    assert all(item.title is None for item in result.findings)
+    assert ("description" in result.findings[0].model_dump()) == (expected is not None)
 
 
 @pytest.mark.parametrize(

@@ -11,11 +11,13 @@ from supply_chain_analyzer.application.ports.scanning import CliLimits, CliRunne
 from supply_chain_analyzer.json_input import decode_json
 from supply_chain_analyzer.local_files import InputLimitError, read_bounded_file
 from supply_chain_analyzer.models import (
+    AdvisoryDescription,
     PackageVulnerability,
     ScanCoverage,
     ScannerFailure,
     ScanReport,
     _Model,
+    unique_advisory_text,
 )
 from supply_chain_analyzer.runtime_files import RUNTIME
 from supply_chain_analyzer.sbom import (
@@ -87,6 +89,7 @@ class _Advisory(_Wire):
     namespace: str
     severity: str
     fix: _Fix
+    description: AdvisoryDescription = None
 
 
 class _Match(_Wire):
@@ -137,26 +140,25 @@ def _reconcile(
         if origin is not None and _ecosystem(item) in _SUPPORTED:
             checked.add(origin)
 
-    findings: list[PackageVulnerability] = []
+    descriptions: defaultdict[PackageVulnerability, list[str | None]] = defaultdict(list)
     for match in report.matches:
         artifact, advisory = match.artifact, match.vulnerability
         item = component(artifact.name, artifact.version, artifact.purl or None)
         if locate(item) is None:
             raise ValueError("unmapped_match")
-        findings.append(
-            PackageVulnerability.model_validate(
-                {
-                    "vulnerability_id": advisory.id,
-                    "severity": advisory.severity.lower(),
-                    "namespace": advisory.namespace,
-                    "package_name": artifact.name,
-                    "installed_version": artifact.version,
-                    "purl": item.purl,
-                    "ecosystem": _ecosystem(item) or None,
-                    "fixed_versions": tuple(sorted(set(advisory.fix.versions or ()))),
-                }
-            )
+        finding = PackageVulnerability.model_validate(
+            {
+                "vulnerability_id": advisory.id,
+                "severity": advisory.severity.lower(),
+                "namespace": advisory.namespace,
+                "package_name": artifact.name,
+                "installed_version": artifact.version,
+                "purl": item.purl,
+                "ecosystem": _ecosystem(item) or None,
+                "fixed_versions": tuple(sorted(set(advisory.fix.versions or ()))),
+            }
         )
+        descriptions[finding].append(advisory.description)
     count = len(identities) + sum(not item.eligible for item in expected.components)
     gap = count - len(checked)
     coverage = ScanCoverage(
@@ -170,7 +172,10 @@ def _reconcile(
     return ScanReport(
         outcome="partial" if gap else ("completed" if count else "skipped"),
         coverage=coverage,
-        findings=tuple(dict.fromkeys(findings)),
+        findings=tuple(
+            finding.model_copy(update={"description": unique_advisory_text(values)})
+            for finding, values in descriptions.items()
+        ),
     )
 
 

@@ -29,6 +29,7 @@ from agenticsec.project_runs.results import (
     ComponentVersion,
     Coverage,
     Finding,
+    FindingContext,
     PackageLocation,
     ScannedImage,
     VulnerabilityDetails,
@@ -55,6 +56,11 @@ def _finding(item: PackageVulnerability, finding_id: UUID) -> Finding:
             name=item.package_name, version=item.installed_version, purl=item.purl
         ),
         vulnerability=details if any(details.model_dump().values()) else None,
+        context=FindingContext(
+            origin="scanner_advisory", title=item.title, description=item.description
+        )
+        if item.title or item.description
+        else None,
     )
 
 

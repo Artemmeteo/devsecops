@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from hashlib import sha256
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 import pytest
 from supply_chain_analyzer.models import (
@@ -35,7 +35,7 @@ from agenticsec.project_inputs.models import (
     SourceFileRef,
 )
 from agenticsec.project_runs.jobs import AnalyzerJob, CheckKind, WorkerPool
-from agenticsec.project_runs.results import ComponentVersion
+from agenticsec.project_runs.results import ComponentVersion, FindingContext, PackageLocation
 from agenticsec.project_runs.targets import OciImageTarget, SbomTarget, SourceTreeTarget, target_id
 
 
@@ -126,6 +126,9 @@ async def analyze(adapter, snapshot, job):
         result.snapshot_id,
         result.target_id,
     ) == (job.run_id, job.execution_id, attempt, result_id, job.snapshot_id, job.target_id)
+    assert [item.finding_id for item in result.findings] == [
+        uuid5(result_id, str(index)) for index in range(len(result.findings))
+    ]
     return result
 
 
@@ -144,7 +147,13 @@ async def test_lockfile_materialization_uses_root_limits_and_only_required_blobs
             "a/poetry.lock",
             "a/pyproject.toml",
         }
-        return report("lockfile", lockfile_path="a/poetry.lock", ecosystem="poetry")
+        return report(
+            "lockfile",
+            lockfile_path="a/poetry.lock",
+            ecosystem="poetry",
+            title="Lockfile advisory",
+            description="Review the installed dependency.",
+        )
 
     scanner = AsyncMock()
     scanner.scan.side_effect = scan
@@ -165,6 +174,11 @@ async def test_lockfile_materialization_uses_root_limits_and_only_required_blobs
     )
     assert item.vulnerability.lockfile_path == "a/poetry.lock"
     assert item.vulnerability.fixed_versions == ("2",) and item.location.purl == "pkg:pypi/demo@1"
+    assert item.context == FindingContext(
+        origin="scanner_advisory",
+        title="Lockfile advisory",
+        description="Review the installed dependency.",
+    )
     assert not seen[0].exists() and snap.read_blob.await_count == 2
     limited = LockfileAnalyzer(
         scanner, staging_root=tmp_path, limits=WorkspaceLimits(max_files=1), provenance=prov
@@ -182,7 +196,7 @@ async def test_submitted_sbom_matches_media_and_keeps_binding_out_of_coverage(tm
     async def scan(path, *, media_type):
         seen.append(path)
         assert path.read_bytes() == b"document" and media_type == ref.media_type
-        return report("package", namespace="debian:12")
+        return report("package", namespace="debian:12", description="SBOM package advisory.")
 
     scanner = AsyncMock()
     scanner.scan.side_effect = scan
@@ -196,7 +210,14 @@ async def test_submitted_sbom_matches_media_and_keeps_binding_out_of_coverage(tm
     result = await analyze(adapter, snap, job_for(snap, target))
     snap.read_blob.assert_awaited_once_with(ref.blob)
     assert result.scanned_image is None and result.coverage.unit == "component"
-    assert result.findings[0].vulnerability.namespace == "debian:12"
+    (item,) = result.findings
+    assert item.vulnerability.namespace == "debian:12"
+    assert item.vulnerability.fixed_versions == ("2",)
+    assert item.location == PackageLocation(name="demo", version="1", purl="pkg:pypi/demo@1")
+    assert item.context == FindingContext(
+        origin="scanner_advisory", description="SBOM package advisory."
+    )
+    assert result.coverage.expected == result.coverage.checked == 1
     assert not seen[0].exists() and not list(tmp_path.iterdir())
 
 
@@ -265,7 +286,9 @@ async def test_oci_validates_target_and_preserves_partial_coverage(tmp_path):
         coverage=ScanCoverage(
             unit="image", expected=1, checked=0, skipped=0, failed=1, reason_codes=("image_os_eol",)
         ),
-        findings=report("image", layer_digest="sha256:" + "f" * 64).findings,
+        findings=report(
+            "image", layer_digest="sha256:" + "f" * 64, title="Image advisory"
+        ).findings,
     )
     prov = components("skopeo", "trivy")
     adapter = OciImageAnalyzer(Fetcher(), scanner, provenance=prov)
@@ -286,6 +309,10 @@ async def test_oci_validates_target_and_preserves_partial_coverage(tmp_path):
         result.provenance == prov
         and result.findings[0].vulnerability.layer_digest == "sha256:" + "f" * 64
     )
+    (item,) = result.findings
+    assert item.vulnerability.fixed_versions == ("2",)
+    assert item.location == PackageLocation(name="demo", version="1", purl="pkg:pypi/demo@1")
+    assert item.context == FindingContext(origin="scanner_advisory", title="Image advisory")
     failed = AsyncMock()
 
     class Down:
@@ -340,3 +367,5 @@ async def test_retry_uses_the_new_attempt_and_result_ids(tmp_path):
     assert result.outcome == "completed" and result.findings[0].vulnerability.fixed_versions == (
         "2",
     )
+    assert result.findings[0].context is None
+    assert "context" not in result.findings[0].model_dump()
