@@ -1,10 +1,11 @@
 """Evidence role backed by group-scoped evidence tools."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import JsonValue
-from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
+from pydantic_ai import Agent, ModelRetry, RunContext, Tool, ToolOutput
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
@@ -12,6 +13,7 @@ from pydantic_ai.usage import UsageLimits
 from project_review.application.errors import PermanentRoleError
 from project_review.application.excerpts import EXCERPT_REASON, PUBLIC_RATIONALE, ReasonCode
 from project_review.application.ports import GroupExcerptAccess
+from project_review.application.ports.telemetry import NoOpReviewTelemetry, ReviewTelemetry
 from project_review.models import (
     EvidenceVerdict,
     ExcerptRef,
@@ -32,6 +34,7 @@ from .role_support import (
     validate_citations,
 )
 from .settings import RoleModelSettings
+from .tracing import ReviewTracingCapability
 
 _ROLE = "evidence_verifier"
 _LIMITS = UsageLimits(
@@ -103,8 +106,14 @@ def _check_excerpts(ctx: RunContext[_EvidenceDeps], output: _ExcerptVerdict) -> 
 
 
 def _agent[Output: ReviewModel](
-    model: Model, settings: RoleModelSettings, output: type[Output]
+    model: Model,
+    settings: RoleModelSettings,
+    output: type[Output],
+    telemetry: ReviewTelemetry,
+    *,
+    extra_tools: Sequence[Tool[_EvidenceDeps]] = (),
 ) -> Agent[_EvidenceDeps, Output]:
+    tools = (Tool(_get_finding, name="get_finding", sequential=True), *extra_tools)
     agent: Agent[_EvidenceDeps, Output] = Agent(
         model,
         instructions=role_instructions(_ROLE, settings.prompt_version),
@@ -112,26 +121,38 @@ def _agent[Output: ReviewModel](
         output_type=ToolOutput(output, name="submit_evidence_verdict"),
         retries={"output": 1, "tools": 0},
         end_strategy="early",
+        tools=tools,
+        capabilities=[ReviewTracingCapability(_ROLE, settings, telemetry, tools=tools)],
     )
     agent.instrument = False
-    agent.tool(name="get_finding", sequential=True)(_get_finding)
     return agent
 
 
 class PydanticAIEvidenceVerifier:
     def __init__(
-        self, model: Model, settings: RoleModelSettings, *, excerpt_model: Model | None = None
+        self,
+        model: Model,
+        settings: RoleModelSettings,
+        *,
+        excerpt_model: Model | None = None,
+        telemetry: ReviewTelemetry | None = None,
     ) -> None:
         if settings.prompt_version not in (1, 2):
             raise ValueError("unsupported_role_prompt_version")
+        self._telemetry = telemetry if telemetry is not None else NoOpReviewTelemetry()
         self._settings = settings.model_copy(update={"prompt_version": 1})
-        self._agent = _agent(model, self._settings, _Verdict)
+        self._agent = _agent(model, self._settings, _Verdict, self._telemetry)
         self._agent.output_validator(_check_verdict)
         self._excerpt_settings = settings.model_copy(update={"prompt_version": 2})
         self._excerpt_agent = None
         if excerpt_model is not None:
-            excerpt_agent = _agent(excerpt_model, self._excerpt_settings, _ExcerptVerdict)
-            excerpt_agent.tool(name="read_excerpt", sequential=True)(_read_excerpt)
+            excerpt_agent = _agent(
+                excerpt_model,
+                self._excerpt_settings,
+                _ExcerptVerdict,
+                self._telemetry,
+                extra_tools=(Tool(_read_excerpt, name="read_excerpt", sequential=True),),
+            )
             excerpt_agent.output_validator(_check_excerpts)
             self._excerpt_agent = excerpt_agent
 
@@ -157,7 +178,13 @@ class PydanticAIEvidenceVerifier:
         deps = _EvidenceDeps(findings, excerpts)
         if excerpts is None:
             result, provenance = await run_role(
-                self._agent, message, deps, self._settings, _ROLE, limits=_LIMITS
+                self._agent,
+                message,
+                deps,
+                self._settings,
+                _ROLE,
+                limits=_LIMITS,
+                telemetry=self._telemetry,
             )
             rationale = result.rationale
             refs = ()
@@ -165,7 +192,13 @@ class PydanticAIEvidenceVerifier:
             if self._excerpt_agent is None:
                 raise PermanentRoleError()
             approved, provenance = await run_role(
-                self._excerpt_agent, message, deps, self._excerpt_settings, _ROLE, limits=_LIMITS
+                self._excerpt_agent,
+                message,
+                deps,
+                self._excerpt_settings,
+                _ROLE,
+                limits=_LIMITS,
+                telemetry=self._telemetry,
             )
             rationale = PUBLIC_RATIONALE[approved.rationale_code]
             refs = tuple(deps.issued[key] for key in approved.excerpt_refs)

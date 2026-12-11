@@ -1,16 +1,27 @@
 import asyncio
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from typing import Literal
 from unittest.mock import AsyncMock, Mock, call
 from uuid import UUID
 
 import pytest
 
 from project_review import models as m
+from project_review.application.errors import TransientRoleError
 from project_review.application.grouping import group_findings
 from project_review.application.ports import (
     EvidenceReader,
     EvidenceVerifier,
     GroupExcerptAccess,
     RecommendationWriter,
+)
+from project_review.application.ports.telemetry import (
+    NoOpReviewTelemetry,
+    RoleObservation,
+    TelemetryProvider,
+    TelemetryScope,
+    WorkflowObservation,
 )
 from project_review.application.workflow import ReviewWorkflow, ReviewWorkflowError
 
@@ -24,6 +35,53 @@ WRITER = m.RoleProvenance(
     prompt_version=2,
 )
 LIMITATION = "inline_suppressions_unobservable"
+
+
+type TelemetryStep = Literal["open", "enter", "record", "close"]
+
+
+class RecordingTelemetry(NoOpReviewTelemetry):
+    def __init__(self, fail_at: TelemetryStep | None = None) -> None:
+        self.fail_at = fail_at
+        self.steps: list[TelemetryStep] = []
+        self.workflows: list[tuple[m.DataMode, int]] = []
+        self.roles: list[tuple[m.Role, TelemetryProvider, str, int]] = []
+        self.workflow_observations: list[WorkflowObservation] = []
+        self.role_observations: list[RoleObservation] = []
+
+    def _step(self, step: TelemetryStep) -> None:
+        self.steps.append(step)
+        if self.fail_at == step:
+            raise RuntimeError
+
+    @contextmanager
+    def _scope[T](self, observations: list[T]) -> Generator[Callable[[T], None]]:
+        def write(observation: T) -> None:
+            self._step("record")
+            observations.append(observation)
+
+        self._step("enter")
+        yield write
+        self._step("close")
+
+    def workflow(
+        self, *, data_mode: m.DataMode, workflow_version: m.Version
+    ) -> TelemetryScope[WorkflowObservation]:
+        self._step("open")
+        self.workflows.append((data_mode, workflow_version))
+        return self._scope(self.workflow_observations)
+
+    def role(
+        self,
+        *,
+        role: m.Role,
+        provider: TelemetryProvider,
+        model_id: m.ModelId,
+        prompt_version: m.Version,
+    ) -> TelemetryScope[RoleObservation]:
+        self._step("open")
+        self.roles.append((role, provider, model_id, prompt_version))
+        return self._scope(self.role_observations)
 
 
 @pytest.fixture
@@ -128,7 +186,19 @@ async def test_sequential_roles_receive_cited_original_findings_and_full_coverag
     ]
     recommendations = tuple(_recommendation(v) for v in verdicts if v.verdict == "supported")
     writer.recommend.side_effect = [(r, WRITER) for r in recommendations]
-    result = await ReviewWorkflow(verifier, writer, 4).run(review)
+    telemetry = RecordingTelemetry()
+    result = await ReviewWorkflow(verifier, writer, 4, telemetry=telemetry).run(review)
+
+    assert telemetry.workflows == [("metadata_only", 1)]
+    assert telemetry.steps == ["open", "enter", "record", "close"]
+    (observation,) = telemetry.workflow_observations
+    assert observation.duration_seconds >= 0
+    assert observation.model_dump(exclude={"duration_seconds"}) == {
+        "outcome": "completed",
+        "processed_groups": 4,
+        "deferred_groups": 0,
+        "error_code": None,
+    }
 
     assert result.verdicts == verdicts
     assert result.recommendations == recommendations
@@ -173,7 +243,8 @@ async def test_empty_selection_preserves_coverage_without_role_calls(
             }
         )
     verifier, writer = AsyncMock(), AsyncMock()
-    result = await ReviewWorkflow(verifier, writer, budget).run(review)
+    telemetry = RecordingTelemetry()
+    result = await ReviewWorkflow(verifier, writer, budget, telemetry=telemetry).run(review)
     assert (
         result.processed_groups
         == result.verdicts
@@ -183,17 +254,27 @@ async def test_empty_selection_preserves_coverage_without_role_calls(
     )
     assert result.over_budget_groups == tuple(g.group_id for g in group_findings(review.report))
     assert result.coverage_summary == m.ReviewCoverageSummary.from_report(review.report)
+    (observation,) = telemetry.workflow_observations
+    assert (observation.outcome, observation.processed_groups, observation.deferred_groups) == (
+        "completed",
+        0,
+        len(result.over_budget_groups),
+    )
     verifier.verify.assert_not_awaited()
     writer.recommend.assert_not_awaited()
 
 
 async def test_approved_excerpts_rejected_before_roles(review: m.ReviewInput) -> None:
     verifier, writer = AsyncMock(), AsyncMock()
+    telemetry = RecordingTelemetry()
     with pytest.raises(ReviewWorkflowError) as error:
-        await ReviewWorkflow(verifier, writer, 0).run(
+        await ReviewWorkflow(verifier, writer, 0, telemetry=telemetry).run(
             review.model_copy(update={"data_mode": "approved_excerpts"})
         )
     assert error.value.code == "approved_excerpts_unavailable"
+    assert telemetry.workflows == [("approved_excerpts", 1)]
+    (observation,) = telemetry.workflow_observations
+    assert observation.outcome == "failed" and observation.error_code == error.value.code
     verifier.verify.assert_not_awaited()
     writer.recommend.assert_not_awaited()
 
@@ -287,16 +368,58 @@ async def test_role_configuration_is_fixed_per_run(
     writer.recommend.assert_awaited_once()
 
 
-@pytest.mark.parametrize("error", [asyncio.CancelledError, TimeoutError])
+@pytest.mark.parametrize(
+    ("error", "outcome", "code"),
+    [(asyncio.CancelledError, "cancelled", None), (TimeoutError, "failed", "review_timeout")],
+)
 async def test_role_failure_propagates_without_retry(
-    review: m.ReviewInput, error: type[BaseException]
+    review: m.ReviewInput, error: type[BaseException], outcome: str, code: str | None
 ) -> None:
     verifier, writer = AsyncMock(), AsyncMock()
-    verifier.verify.side_effect = error
-    with pytest.raises(error):
-        await ReviewWorkflow(verifier, writer, 2).run(review)
+    failure = error("synthetic private data")
+    verifier.verify.side_effect = failure
+    telemetry = RecordingTelemetry(fail_at="close")
+    with pytest.raises(error) as caught:
+        await ReviewWorkflow(verifier, writer, 2, telemetry=telemetry).run(review)
+    assert caught.value is failure
+    assert telemetry.steps == ["open", "enter", "record", "close"]
+    (observation,) = telemetry.workflow_observations
+    assert (observation.outcome, observation.error_code) == (outcome, code)
+    assert (observation.processed_groups, observation.deferred_groups) == (0, 2)
     verifier.verify.assert_awaited_once()
     writer.recommend.assert_not_awaited()
+
+
+@pytest.mark.parametrize("fail_at", ["open", "enter", "record", "close"])
+async def test_workflow_observer_failure_preserves_result(
+    review: m.ReviewInput, fail_at: TelemetryStep
+) -> None:
+    verifier, writer = AsyncMock(), AsyncMock()
+    telemetry = RecordingTelemetry(fail_at)
+    result = await ReviewWorkflow(verifier, writer, 0, telemetry=telemetry).run(review)
+
+    assert fail_at in telemetry.steps
+    assert result == await ReviewWorkflow(verifier, writer, 0).run(review)
+
+
+async def test_transient_role_failure_records_completed_and_deferred_groups(
+    review: m.ReviewInput,
+) -> None:
+    verifier, writer = AsyncMock(), AsyncMock()
+    first, *_ = group_findings(review.report)
+    verdict = _verdict(first)
+    failure = TransientRoleError()
+    verifier.verify.side_effect = [(verdict, VERIFIER), failure]
+    writer.recommend.return_value = (_recommendation(verdict), WRITER)
+    telemetry = RecordingTelemetry()
+
+    with pytest.raises(TransientRoleError) as caught:
+        await ReviewWorkflow(verifier, writer, 2, telemetry=telemetry).run(review)
+
+    assert caught.value is failure
+    (observation,) = telemetry.workflow_observations
+    assert observation.outcome == "failed" and observation.error_code == "review_role_unavailable"
+    assert (observation.processed_groups, observation.deferred_groups) == (1, 2)
 
 
 @pytest.fixture

@@ -2,9 +2,11 @@ import asyncio
 import json
 import logging
 from datetime import timedelta
+from typing import Literal
 
 import httpx2
 import pytest
+from pydantic_ai import Tool, UsageLimitUnavailableWarning
 from pydantic_ai import models as ai_models
 from pydantic_ai.messages import (
     ModelMessage,
@@ -17,13 +19,25 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
+from test_workflow import RecordingTelemetry, TelemetryStep
 from test_workflow import approved_review as approved_review
 from test_workflow import review as review
 
 from project_review import models as m
 from project_review.application.errors import PermanentRoleError, TransientRoleError
 from project_review.application.grouping import group_findings
+from project_review.application.ports.telemetry import (
+    ModelRequestObservation,
+    OutputObservation,
+    OutputStage,
+    TelemetryProvider,
+    TelemetryScope,
+    ToolExecutionObservation,
+    ToolName,
+    ToolValidationOutcome,
+)
 from project_review.application.workflow import ReviewWorkflow
+from project_review.infrastructure.pydantic_ai import evidence
 from project_review.infrastructure.pydantic_ai.evidence import PydanticAIEvidenceVerifier
 from project_review.infrastructure.pydantic_ai.providers import open_review_models
 from project_review.infrastructure.pydantic_ai.recommendations import PydanticAIRecommendationWriter
@@ -41,6 +55,48 @@ EVIDENCE = RoleModelSettings(
 )
 WRITER = RoleModelSettings(provider="education_gateway", model_id="bonsai2-27b", prompt_version=1)
 _MARKER = "synthetic-private-marker"
+
+
+class TracingTelemetry(RecordingTelemetry):
+    def __init__(self, fail_at: TelemetryStep | None = None) -> None:
+        super().__init__(fail_at)
+        self.events: list[
+            OutputStage | Literal["model_request", "tool_execution", "tool_validation_error"]
+        ] = []
+        self.model_requests: list[tuple[m.Role, TelemetryProvider, str]] = []
+        self.model_observations: list[ModelRequestObservation] = []
+        self.output_observations: list[OutputObservation] = []
+        self.tool_executions: list[tuple[m.Role, ToolName]] = []
+        self.tool_observations: list[ToolExecutionObservation] = []
+        self.tool_validation_errors: list[tuple[m.Role, ToolName, ToolValidationOutcome]] = []
+
+    def model_request(
+        self, *, role: m.Role, provider: TelemetryProvider, model_id: m.ModelId
+    ) -> TelemetryScope[ModelRequestObservation]:
+        self._step("open")
+        self.events.append("model_request")
+        self.model_requests.append((role, provider, model_id))
+        return self._scope(self.model_observations)
+
+    def output(self, *, stage: OutputStage) -> TelemetryScope[OutputObservation]:
+        self._step("open")
+        self.events.append(stage)
+        return self._scope(self.output_observations)
+
+    def tool_execution(
+        self, *, role: m.Role, tool: ToolName
+    ) -> TelemetryScope[ToolExecutionObservation]:
+        self._step("open")
+        self.events.append("tool_execution")
+        self.tool_executions.append((role, tool))
+        return self._scope(self.tool_observations)
+
+    def tool_validation_error(
+        self, *, role: m.Role, tool: ToolName, outcome: ToolValidationOutcome
+    ) -> None:
+        self._step("record")
+        self.events.append("tool_validation_error")
+        self.tool_validation_errors.append((role, tool, outcome))
 
 
 @pytest.fixture(autouse=True)
@@ -89,6 +145,7 @@ async def test_evidence_tool_is_scoped_to_representatives_and_uses_local_ids(
         calls += 1
         assert info.instructions is not None and "insufficient_evidence" in info.instructions
         assert [tool.name for tool in info.function_tools] == ["get_finding"]
+        assert info.function_tools[0].sequential
         assert [tool.name for tool in info.output_tools] == ["submit_evidence_verdict"]
         assert info.model_settings is not None and info.model_settings["max_tokens"] == 2048
         (prompt,) = request_parts(messages, UserPromptPart)
@@ -98,20 +155,54 @@ async def test_evidence_tool_is_scoped_to_representatives_and_uses_local_ids(
         }
         assert group.group_id not in prompt.content
         if calls == 1:
-            return ModelResponse(parts=[ToolCallPart("get_finding", {"ref": "f1"})])
+            return ModelResponse(
+                parts=[ToolCallPart("get_finding", {"ref": "f1"})],
+                usage=RequestUsage(input_tokens=20, output_tokens=5),
+            )
         (tool_return,) = request_parts(messages, ToolReturnPart)
         assert tool_return.content == {
             "rule_id": finding.rule_id,
             "severity": finding.severity,
             "location": {"kind": "file", "path": "main.py", "start_line": None, "end_line": None},
         }
-        return evidence_output(info, ["f1"])
+        result = evidence_output(info, ["f1"])
+        result.usage = RequestUsage(input_tokens=30, output_tokens=10)
+        return result
 
+    telemetry = TracingTelemetry()
     verifier = PydanticAIEvidenceVerifier(
-        FunctionModel(model, model_name="vendor/actual"), EVIDENCE
+        FunctionModel(model, model_name="vendor/actual"),
+        EVIDENCE.model_copy(update={"prompt_version": 2}),
+        telemetry=telemetry,
     )
     verdict, provenance = await verifier.verify(group, None)
     assert calls == 2
+    assert telemetry.roles == [("evidence_verifier", "openrouter", EVIDENCE.model_id, 1)]
+    assert telemetry.model_requests == [("evidence_verifier", "openrouter", EVIDENCE.model_id)] * 2
+    assert telemetry.events == [
+        "model_request",
+        "tool_execution",
+        "model_request",
+        "validation",
+        "processing",
+    ]
+    assert telemetry.tool_executions == [("evidence_verifier", "get_finding")]
+    assert not telemetry.tool_validation_errors
+    (tool_observation,) = telemetry.tool_observations
+    assert tool_observation.duration_seconds >= 0
+    assert tool_observation.model_dump(exclude={"duration_seconds"}) == {"outcome": "ok"}
+    assert [
+        (obs.outcome, obs.input_tokens, obs.output_tokens) for obs in telemetry.model_observations
+    ] == [("completed", 20, 5), ("completed", 30, 10)]
+    assert all(obs.duration_seconds >= 0 for obs in telemetry.model_observations)
+    (observation,) = telemetry.role_observations
+    assert observation.duration_seconds >= 0
+    assert observation.model_dump(exclude={"duration_seconds"}) == {
+        "outcome": "completed",
+        "requests": 2,
+        "tool_calls": 1,
+        "error_code": None,
+    }
     assert (verdict.group_id, verdict.verdict, verdict.finding_refs, verdict.excerpt_refs) == (
         group.group_id,
         "supported",
@@ -128,12 +219,121 @@ async def test_evidence_tool_is_scoped_to_representatives_and_uses_local_ids(
 
 
 async def test_unknown_tool_ref_cannot_read_other_findings(group: m.ReviewGroup) -> None:
+    telemetry = TracingTelemetry()
+
     async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         assert not request_parts(messages, ToolReturnPart)
         return ModelResponse(parts=[ToolCallPart("get_finding", {"ref": "f2"})])
 
+    verifier = PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE, telemetry=telemetry)
     with pytest.raises(PermanentRoleError, match=r"^review_role_failed$"):
-        await PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE).verify(group, None)
+        await verifier.verify(group, None)
+
+    assert telemetry.events == ["model_request", "tool_execution"]
+    assert telemetry.tool_executions == [("evidence_verifier", "get_finding")]
+    assert [obs.outcome for obs in telemetry.tool_observations] == ["retry_requested"]
+    assert not telemetry.tool_validation_errors
+
+
+async def test_unregistered_tool_name_from_model_is_excluded_from_telemetry(
+    group: m.ReviewGroup,
+) -> None:
+    telemetry = TracingTelemetry()
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return ModelResponse(parts=[ToolCallPart(_MARKER, {"ref": "f1"})])
+
+    verifier = PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE, telemetry=telemetry)
+    with pytest.raises(PermanentRoleError, match=r"^review_role_failed$"):
+        await verifier.verify(group, None)
+
+    assert telemetry.events == ["model_request"]
+    assert telemetry.tool_executions == telemetry.tool_validation_errors == []
+
+
+@pytest.mark.parametrize("fault", ["invalid_arguments", "error", "cancelled"])
+async def test_excerpt_tool_records_validation_and_execution_faults_separately(
+    group: m.ReviewGroup, fault: Literal["invalid_arguments", "error", "cancelled"]
+) -> None:
+    telemetry = TracingTelemetry()
+    failure = asyncio.CancelledError(_MARKER) if fault == "cancelled" else RuntimeError(_MARKER)
+    reads = 0
+
+    class Access:
+        async def read_excerpt(self, ref: str, start_line: int, end_line: int) -> m.SourceExcerpt:
+            nonlocal reads
+            reads += 1
+            raise failure
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        assert all(tool.sequential for tool in info.function_tools)
+        assert {tool.name for tool in info.function_tools} == {"get_finding", "read_excerpt"}
+        start = _MARKER if fault == "invalid_arguments" else 3
+        return ModelResponse(
+            parts=[ToolCallPart("read_excerpt", {"ref": "f1", "start_line": start, "end_line": 3})]
+        )
+
+    function_model = FunctionModel(model)
+    verifier = PydanticAIEvidenceVerifier(
+        function_model, EVIDENCE, excerpt_model=function_model, telemetry=telemetry
+    )
+    if fault == "invalid_arguments":
+        with pytest.raises(PermanentRoleError, match=r"^review_role_failed$"):
+            await verifier.verify(group, Access())
+        assert reads == 0
+        assert telemetry.events == ["model_request", "tool_validation_error"]
+        assert telemetry.tool_validation_errors == [("evidence_verifier", "read_excerpt", fault)]
+        assert telemetry.tool_executions == telemetry.tool_observations == []
+    else:
+        with pytest.raises(type(failure)) as caught:
+            await verifier.verify(group, Access())
+        assert caught.value is failure
+        assert reads == 1
+        assert telemetry.events == ["model_request", "tool_execution"]
+        assert telemetry.tool_executions == [("evidence_verifier", "read_excerpt")]
+        (observation,) = telemetry.tool_observations
+        assert observation.model_dump(exclude={"duration_seconds"}) == {"outcome": fault}
+        assert not telemetry.tool_validation_errors
+
+
+async def test_additional_tool_uses_same_registration_and_execution_scope() -> None:
+    telemetry = TracingTelemetry()
+    received: list[str] = []
+
+    async def synthetic_tool(value: str) -> str:
+        received.append(value)
+        return f"{_MARKER}-result"
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        assert [tool.name for tool in info.function_tools] == ["get_finding", "synthetic_tool"]
+        returns = request_parts(messages, ToolReturnPart)
+        if not returns:
+            return ModelResponse(
+                parts=[
+                    ToolCallPart(
+                        "synthetic_tool", {"value": f"{_MARKER}-arg"}, f"{_MARKER}-call-id"
+                    )
+                ]
+            )
+        (tool_return,) = returns
+        assert tool_return.content == f"{_MARKER}-result"
+        return evidence_output(info, ["f1"])
+
+    agent = evidence._agent(
+        FunctionModel(model),
+        EVIDENCE,
+        evidence._Verdict,
+        telemetry,
+        extra_tools=(Tool(synthetic_tool, sequential=True),),
+    )
+    result = await agent.run("synthetic test", deps=evidence._EvidenceDeps({}, None))
+
+    assert result.output.verdict == "supported"
+    assert received == [f"{_MARKER}-arg"]
+    assert telemetry.tool_executions == [("evidence_verifier", "synthetic_tool")]
+    (observation,) = telemetry.tool_observations
+    assert observation.model_dump(exclude={"duration_seconds"}) == {"outcome": "ok"}
+    assert _MARKER not in observation.model_dump_json()
 
 
 @pytest.mark.parametrize(
@@ -151,6 +351,7 @@ async def test_invalid_output_exhausts_one_retry(
     group: m.ReviewGroup, invalid: dict[str, object]
 ) -> None:
     calls = 0
+    telemetry = TracingTelemetry()
 
     async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
         nonlocal calls
@@ -162,8 +363,60 @@ async def test_invalid_output_exhausts_one_retry(
         return evidence_output(info, ["f1"], **invalid)
 
     with pytest.raises(PermanentRoleError, match=r"^review_role_failed$"):
-        await PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE).verify(group, None)
+        await PydanticAIEvidenceVerifier(
+            FunctionModel(model), EVIDENCE, telemetry=telemetry
+        ).verify(group, None)
     assert calls == 2
+    assert len(telemetry.model_observations) == 2
+    assert telemetry.output_observations[-1].outcome == "retry_requested"
+    assert telemetry.events[-1] in ("validation", "processing")
+
+
+@pytest.mark.parametrize("rejected_stage", ["validation", "processing"])
+async def test_output_retry_is_followed_by_a_new_model_request_and_success(
+    group: m.ReviewGroup, rejected_stage: OutputStage
+) -> None:
+    telemetry = TracingTelemetry()
+    calls = 0
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            if rejected_stage == "validation":
+                return evidence_output(info, ["f1"], verdict=_MARKER)
+            return evidence_output(info, ["f2"], rationale=_MARKER)
+        assert any(part.outcome == "retried" for part in request_parts(messages, ToolReturnPart))
+        return evidence_output(info, ["f1"])
+
+    verifier = PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE, telemetry=telemetry)
+    verdict, _ = await verifier.verify(group, None)
+
+    assert verdict.finding_refs == (group.findings[0].ref,)
+    assert calls == len(telemetry.model_observations) == 2
+    first_stages = (
+        ["validation"] if rejected_stage == "validation" else ["validation", "processing"]
+    )
+    assert telemetry.events == [
+        "model_request",
+        *first_stages,
+        "model_request",
+        "validation",
+        "processing",
+    ]
+    first_outcomes = ["completed"] if rejected_stage == "processing" else []
+    assert [obs.outcome for obs in telemetry.output_observations] == [
+        *first_outcomes,
+        "retry_requested",
+        "completed",
+        "completed",
+    ]
+    for obs in telemetry.output_observations:
+        assert obs.duration_seconds >= 0
+        assert obs.model_dump() == {
+            "duration_seconds": obs.duration_seconds,
+            "outcome": obs.outcome,
+        }
 
 
 async def test_validated_retry_can_return_insufficient_and_skip_writer(
@@ -326,6 +579,7 @@ async def test_transport_failure_is_typed_and_does_not_log_raw_data(
     monkeypatch.setenv("EDUCATION_GATEWAY_API_KEY", _MARKER)
     caplog.set_level(logging.DEBUG)
     calls = 0
+    telemetry = TracingTelemetry()
 
     def send(request: httpx2.Request) -> httpx2.Response:
         nonlocal calls
@@ -341,22 +595,96 @@ async def test_transport_failure_is_typed_and_does_not_log_raw_data(
             ReviewModelSettings(evidence=WRITER, recommendations=WRITER),
             transports={"education_gateway": httpx2.MockTransport(send)},
         ) as models:
-            verifier = PydanticAIEvidenceVerifier(models.evidence, WRITER)
+            verifier = PydanticAIEvidenceVerifier(models.evidence, WRITER, telemetry=telemetry)
             with pytest.raises(expected) as caught:
                 await verifier.verify(group, None)
-    assert calls == 1
+    assert calls == len(telemetry.model_observations) == 1
+    assert telemetry.events == ["model_request"]
+    assert telemetry.model_requests == [("evidence_verifier", WRITER.provider, WRITER.model_id)]
+    (request,) = telemetry.model_observations
+    assert request.outcome == "failed"
+    assert request.input_tokens is request.output_tokens is None
+    assert _MARKER not in request.model_dump_json()
     assert _MARKER not in caplog.text and _MARKER not in str(caught.value)
     assert caught.value.__cause__ is caught.value.__context__ is None
+    (observation,) = telemetry.role_observations
+    assert observation.outcome == "failed"
+    assert observation.requests is observation.tool_calls is None
+    assert _MARKER not in observation.model_dump_json()
     if isinstance(caught.value, TransientRoleError):
         assert caught.value.retry_after == (timedelta(seconds=delay) if delay is not None else None)
+        assert observation.error_code == "review_role_unavailable"
+        assert request.error_code == "model_unavailable"
+    else:
+        assert observation.error_code == "review_role_failed"
+        assert request.error_code == "model_request_failed"
 
 
 async def test_cancellation_reaches_callers(group: m.ReviewGroup) -> None:
-    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
-        raise asyncio.CancelledError
+    failure = asyncio.CancelledError(_MARKER)
+    telemetry = TracingTelemetry(fail_at="close")
 
-    with pytest.raises(asyncio.CancelledError):
-        await PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE).verify(group, None)
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        raise failure
+
+    verifier = PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE, telemetry=telemetry)
+    with pytest.raises(asyncio.CancelledError) as caught:
+        await verifier.verify(group, None)
+    assert caught.value is failure
+    assert telemetry.steps == [
+        "open",
+        "enter",
+        "open",
+        "enter",
+        "record",
+        "close",
+        "record",
+        "close",
+    ]
+    assert telemetry.events == ["model_request"]
+    (request,) = telemetry.model_observations
+    assert request.outcome == "cancelled" and request.error_code is None
+    assert request.input_tokens is request.output_tokens is None
+    (observation,) = telemetry.role_observations
+    assert observation.outcome == "cancelled" and observation.error_code is None
+    assert observation.requests is observation.tool_calls is None
+    assert _MARKER not in observation.model_dump_json()
+
+
+async def test_successful_request_with_unmeasured_usage_leaves_tokens_empty(
+    group: m.ReviewGroup,
+) -> None:
+    telemetry = TracingTelemetry()
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        result = evidence_output(info, ["f1"])
+        result.usage = RequestUsage(unmeasured_requests=1)
+        return result
+
+    verifier = PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE, telemetry=telemetry)
+    with pytest.warns(UsageLimitUnavailableWarning):
+        await verifier.verify(group, None)
+    (request,) = telemetry.model_observations
+    assert request.outcome == "completed"
+    assert request.input_tokens is request.output_tokens is None
+
+
+@pytest.mark.parametrize("fail_at", ["open", "enter", "record", "close"])
+async def test_observer_failure_preserves_role_result(
+    group: m.ReviewGroup, fail_at: TelemetryStep
+) -> None:
+    telemetry = TracingTelemetry(fail_at)
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if not request_parts(messages, ToolReturnPart):
+            return ModelResponse(parts=[ToolCallPart("get_finding", {"ref": "f1"})])
+        return evidence_output(info, ["f1"])
+
+    verifier = PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE, telemetry=telemetry)
+    assert await verifier.verify(group, None) == await PydanticAIEvidenceVerifier(
+        FunctionModel(model), EVIDENCE
+    ).verify(group, None)
+    assert fail_at in telemetry.steps
 
 
 @pytest.mark.parametrize("citation", ["e1", "e2"])
@@ -375,6 +703,7 @@ async def test_only_verifier_receives_excerpt_and_only_issued_citations_are_acce
         update={"model_id": "vendor/writer", "allowed_endpoints": ("writer-host",)}
     )
     requests: list[tuple[str, bool]] = []
+    telemetry = TracingTelemetry()
 
     class Reader:
         async def read_excerpt(self, scan: m.ScanRef, ref: m.ExcerptRef) -> m.SourceExcerpt:
@@ -427,6 +756,7 @@ async def test_only_verifier_receives_excerpt_and_only_issued_citations_are_acce
             "type": "function",
             "function": {"name": name, "arguments": json.dumps(args)},
         }
+        input_tokens, output_tokens = 50 + len(requests), 30 + 2 * len(requests)
         return httpx2.Response(
             200,
             json={
@@ -442,7 +772,11 @@ async def test_only_verifier_receives_excerpt_and_only_issued_citations_are_acce
                         "message": {"role": "assistant", "tool_calls": [tool_call]},
                     }
                 ],
-                "usage": {"prompt_tokens": 50, "completion_tokens": 30, "total_tokens": 80},
+                "usage": {
+                    "prompt_tokens": input_tokens,
+                    "completion_tokens": output_tokens,
+                    "total_tokens": input_tokens + output_tokens,
+                },
             },
         )
 
@@ -453,9 +787,14 @@ async def test_only_verifier_receives_excerpt_and_only_issued_citations_are_acce
         ) as models:
             workflow = ReviewWorkflow(
                 PydanticAIEvidenceVerifier(
-                    models.evidence, verifier_settings, excerpt_model=models.excerpt_evidence
+                    models.evidence,
+                    verifier_settings,
+                    excerpt_model=models.excerpt_evidence,
+                    telemetry=telemetry,
                 ),
-                PydanticAIRecommendationWriter(models.recommendations, writer_settings),
+                PydanticAIRecommendationWriter(
+                    models.recommendations, writer_settings, telemetry=telemetry
+                ),
                 1,
                 Reader(),
             )
@@ -480,6 +819,45 @@ async def test_only_verifier_receives_excerpt_and_only_issued_citations_are_acce
                 assert verdict.excerpt_refs[0].finding_ref == verdict.finding_refs[0]
                 assert verdict.rationale == "The cited evidence supports the finding."
                 assert _MARKER not in result.model_dump_json()
+    assert telemetry.roles[0] == ("evidence_verifier", "openrouter", verifier_settings.model_id, 2)
+    assert len(requests) == len(telemetry.model_observations) == 3
+    assert [model_id for _, _, model_id in telemetry.model_requests] == [
+        model_id for model_id, _ in requests
+    ]
+    tokens = [(obs.input_tokens, obs.output_tokens) for obs in telemetry.model_observations]
+    assert tokens == [(51, 32), (52, 34), (53, 36)]
+    assert sum(obs.input_tokens or 0 for obs in telemetry.model_observations) == 156
+    assert sum(obs.output_tokens or 0 for obs in telemetry.model_observations) == 102
+    assert telemetry.events == [
+        "model_request",
+        "tool_execution",
+        "model_request",
+        "validation",
+        "processing",
+        "model_request",
+        "validation",
+        "processing",
+    ]
+    assert telemetry.tool_executions == [("evidence_verifier", "read_excerpt")]
+    assert [obs.outcome for obs in telemetry.tool_observations] == ["ok"]
+    assert not telemetry.tool_validation_errors
+    if citation == "e1":
+        assert telemetry.roles[1:] == [
+            ("recommendation_writer", "openrouter", writer_settings.model_id, 1)
+        ]
+        assert [(obs.requests, obs.tool_calls) for obs in telemetry.role_observations] == [
+            (2, 1),
+            (1, 0),
+        ]
+    assert all(
+        _MARKER not in obs.model_dump_json()
+        for obs in (
+            *telemetry.role_observations,
+            *telemetry.model_observations,
+            *telemetry.output_observations,
+            *telemetry.tool_observations,
+        )
+    )
     assert _MARKER not in caplog.text
 
 
@@ -536,6 +914,8 @@ async def test_approved_output_rejects_unlinked_citations_and_free_rationale(
 async def test_unavailable_range_allows_insufficient_evidence_without_writer(
     approved_review: m.ReviewInput,
 ) -> None:
+    telemetry = TracingTelemetry()
+
     class Reader:
         async def read_excerpt(self, scan: m.ScanRef, ref: m.ExcerptRef) -> m.SourceExcerpt | None:
             pytest.fail("out-of-range request reached the reader")
@@ -566,13 +946,16 @@ async def test_unavailable_range_allows_insufficient_evidence_without_writer(
 
     model = FunctionModel(verify)
     result = await ReviewWorkflow(
-        PydanticAIEvidenceVerifier(model, EVIDENCE, excerpt_model=model),
+        PydanticAIEvidenceVerifier(model, EVIDENCE, excerpt_model=model, telemetry=telemetry),
         PydanticAIRecommendationWriter(FunctionModel(write), WRITER),
         1,
         Reader(),
     ).run(approved_review)
     assert result.verdicts[0].verdict == "insufficient_evidence"
     assert result.verdicts[0].excerpt_refs == ()
+    assert telemetry.tool_executions == [("evidence_verifier", "read_excerpt")]
+    (observation,) = telemetry.tool_observations
+    assert observation.model_dump(exclude={"duration_seconds"}) == {"outcome": "unavailable"}
 
 
 @pytest.mark.parametrize("outcome", ["completed", "partial", "failed"])
@@ -689,16 +1072,21 @@ async def test_pilot_roles_share_minimal_native_finding_projection(
             ]
         )
 
+    telemetry = TracingTelemetry()
     verifier = PydanticAIEvidenceVerifier(
-        FunctionModel(verify), EVIDENCE, excerpt_model=FunctionModel(verify)
+        FunctionModel(verify), EVIDENCE, excerpt_model=FunctionModel(verify), telemetry=telemetry
     )
-    writer = PydanticAIRecommendationWriter(FunctionModel(recommend), WRITER)
+    writer = PydanticAIRecommendationWriter(FunctionModel(recommend), WRITER, telemetry=telemetry)
     result = await ReviewWorkflow(verifier, writer, 2, Reader()).run(
         review.model_copy(update={"report": report, "data_mode": "metadata_only"})
     )
     expected_projections = [False, True] if checked else [False]
     assert sorted(verifier_inputs) == sorted(writer_inputs) == expected_projections
     assert not reads
+    assert telemetry.tool_executions == [("evidence_verifier", "get_finding")] * len(
+        expected_projections
+    )
+    assert all(obs.outcome == "ok" for obs in telemetry.tool_observations)
     expected_refs = {
         finding.ref for execution in report.executions for finding in execution.findings
     }

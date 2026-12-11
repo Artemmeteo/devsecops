@@ -1,8 +1,15 @@
 """Sequential review of a Project Scan report."""
 
+from asyncio import CancelledError
+from time import monotonic
+
 from pydantic import TypeAdapter, ValidationError
 
-from project_review.application.errors import ReviewWorkflowError
+from project_review.application.errors import (
+    PermanentRoleError,
+    ReviewWorkflowError,
+    TransientRoleError,
+)
 from project_review.application.excerpts import (
     EXCERPT_REASON,
     PUBLIC_RATIONALE,
@@ -11,7 +18,16 @@ from project_review.application.excerpts import (
 )
 from project_review.application.grouping import group_findings, select_groups
 from project_review.application.ports import EvidenceReader, EvidenceVerifier, RecommendationWriter
+from project_review.application.ports.telemetry import (
+    NoOpReviewTelemetry,
+    ReviewTelemetry,
+    ScopeOutcome,
+    WorkflowObservation,
+    WorkflowObservationErrorCode,
+    observe,
+)
 from project_review.models import (
+    DataMode,
     EvidenceVerdict,
     Recommendation,
     ReviewCoverageSummary,
@@ -47,6 +63,8 @@ class ReviewWorkflow:
         writer: RecommendationWriter,
         max_groups: int,
         evidence_reader: EvidenceReader | None = None,
+        *,
+        telemetry: ReviewTelemetry | None = None,
     ) -> None:
         if max_groups < 0:
             raise ValueError("negative_max_groups")
@@ -54,48 +72,94 @@ class ReviewWorkflow:
         self._writer = writer
         self._reader = evidence_reader
         self._max_groups = max_groups
+        self._telemetry = telemetry if telemetry is not None else NoOpReviewTelemetry()
 
     async def run(self, review: ReviewInput) -> ReviewResult:
-        reader = self._reader if review.data_mode == "approved_excerpts" else None
-        if review.data_mode == "approved_excerpts" and reader is None:
-            raise ReviewWorkflowError("approved_excerpts_unavailable")
-        budget = ExcerptBudget()
-        groups, over_budget = select_groups(group_findings(review.report), self._max_groups)
-        coverage = ReviewCoverageSummary.from_report(review.report)
-        provenance = _RunProvenance()
-        verdicts: list[EvidenceVerdict] = []
-        recommendations: list[Recommendation] = []
-        if groups:
-            findings = {
-                finding.ref: finding
-                for execution in review.report.executions
-                for finding in execution.findings
-            }
-            for group in groups:
-                session = (
-                    GroupExcerptSession(reader, review.report.scan, group, budget)
-                    if reader is not None
-                    else None
+        with observe(
+            lambda: self._telemetry.workflow(
+                data_mode=review.data_mode, workflow_version=review.workflow_version
+            )
+        ) as record:
+            started = monotonic()
+            processed = deferred = 0
+            outcome: ScopeOutcome = "failed"
+            error_code: WorkflowObservationErrorCode | None = "unexpected_error"
+            try:
+                reader = self._reader_for(review.data_mode)
+                budget = ExcerptBudget()
+                groups, over_budget = select_groups(group_findings(review.report), self._max_groups)
+                deferred = len(over_budget)
+                coverage = ReviewCoverageSummary.from_report(review.report)
+                provenance = _RunProvenance()
+                verdicts: list[EvidenceVerdict] = []
+                recommendations: list[Recommendation] = []
+                if groups:
+                    findings = {
+                        finding.ref: finding
+                        for execution in review.report.executions
+                        for finding in execution.findings
+                    }
+                    for group in groups:
+                        session = (
+                            GroupExcerptSession(reader, review.report.scan, group, budget)
+                            if reader is not None
+                            else None
+                        )
+                        verdict, verifier = await self._verify(group, session)
+                        provenance.record("evidence_verifier", verifier)
+                        verdicts.append(verdict)
+                        if verdict.verdict == "supported":
+                            cited = tuple(findings[ref] for ref in verdict.finding_refs)
+                            recommendation, writer = await self._recommend(verdict, cited, coverage)
+                            provenance.record("recommendation_writer", writer)
+                            recommendations.append(recommendation)
+                        processed += 1
+                result = ReviewResult(
+                    review_id=review.review_id,
+                    scan=review.report.scan,
+                    workflow_version=review.workflow_version,
+                    coverage_summary=coverage,
+                    verdicts=tuple(verdicts),
+                    recommendations=tuple(recommendations),
+                    processed_groups=tuple(group.group_id for group in groups),
+                    over_budget_groups=over_budget,
+                    role_provenance=tuple(provenance.entries),
                 )
-                verdict, verifier = await self._verify(group, session)
-                provenance.record("evidence_verifier", verifier)
-                verdicts.append(verdict)
-                if verdict.verdict == "supported":
-                    cited = tuple(findings[ref] for ref in verdict.finding_refs)
-                    recommendation, writer = await self._recommend(verdict, cited, coverage)
-                    provenance.record("recommendation_writer", writer)
-                    recommendations.append(recommendation)
-        return ReviewResult(
-            review_id=review.review_id,
-            scan=review.report.scan,
-            workflow_version=review.workflow_version,
-            coverage_summary=coverage,
-            verdicts=tuple(verdicts),
-            recommendations=tuple(recommendations),
-            processed_groups=tuple(group.group_id for group in groups),
-            over_budget_groups=over_budget,
-            role_provenance=tuple(provenance.entries),
-        )
+            except CancelledError:
+                outcome, error_code = "cancelled", None
+                raise
+            except ReviewWorkflowError as exc:
+                error_code = exc.code
+                raise
+            except TransientRoleError:
+                error_code = "review_role_unavailable"
+                raise
+            except PermanentRoleError:
+                error_code = "review_role_failed"
+                raise
+            except TimeoutError:
+                error_code = "review_timeout"
+                raise
+            else:
+                outcome, error_code = "completed", None
+                return result
+            finally:
+                record(
+                    lambda: WorkflowObservation(
+                        duration_seconds=monotonic() - started,
+                        outcome=outcome,
+                        processed_groups=processed,
+                        deferred_groups=deferred,
+                        error_code=error_code,
+                    )
+                )
+
+    def _reader_for(self, data_mode: DataMode) -> EvidenceReader | None:
+        if data_mode != "approved_excerpts":
+            return None
+        if self._reader is None:
+            raise ReviewWorkflowError("approved_excerpts_unavailable")
+        return self._reader
 
     async def _verify(
         self, group: ReviewGroup, session: GroupExcerptSession | None

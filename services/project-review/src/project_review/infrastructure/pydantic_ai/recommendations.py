@@ -3,12 +3,13 @@
 from typing import Annotated, Literal
 
 from pydantic import JsonValue, StringConstraints
-from pydantic_ai import Agent, RunContext, ToolOutput
+from pydantic_ai import Agent, RunContext, Tool, ToolOutput
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
 from pydantic_ai.usage import UsageLimits
 
 from project_review.application.errors import PermanentRoleError
+from project_review.application.ports.telemetry import NoOpReviewTelemetry, ReviewTelemetry
 from project_review.models import (
     EvidenceVerdict,
     Recommendation,
@@ -29,6 +30,7 @@ from .role_support import (
     validate_citations,
 )
 from .settings import RoleModelSettings
+from .tracing import ReviewTracingCapability
 
 _ROLE = "recommendation_writer"
 _LIMITS = UsageLimits(
@@ -86,14 +88,20 @@ def _coverage_metadata(summary: ReviewCoverageSummary) -> dict[str, JsonValue]:
 
 
 class PydanticAIRecommendationWriter:
-    def __init__(self, model: Model, settings: RoleModelSettings) -> None:
+    def __init__(
+        self, model: Model, settings: RoleModelSettings, *, telemetry: ReviewTelemetry | None = None
+    ) -> None:
         self._settings = settings
+        self._telemetry = telemetry if telemetry is not None else NoOpReviewTelemetry()
+        tools: tuple[Tool[dict[str, ScopedFinding]], ...] = ()
         self._agent: Agent[dict[str, ScopedFinding], _Recommendation] = Agent(
             model,
             instructions=role_instructions(_ROLE, settings.prompt_version),
             model_settings=ModelSettings(max_tokens=settings.max_output_tokens),
             output_type=ToolOutput(_Recommendation, name="submit_recommendation"),
             retries={"output": 1, "tools": 0},
+            tools=tools,
+            capabilities=[ReviewTracingCapability(_ROLE, settings, self._telemetry, tools=tools)],
         )
         self._agent.instrument = False
         self._agent.output_validator(_check_recommendation)
@@ -115,7 +123,13 @@ class PydanticAIRecommendationWriter:
             }
         )
         result, provenance = await run_role(
-            self._agent, message, scoped, self._settings, _ROLE, limits=_LIMITS
+            self._agent,
+            message,
+            scoped,
+            self._settings,
+            _ROLE,
+            limits=_LIMITS,
+            telemetry=self._telemetry,
         )
         return Recommendation(
             group_id=verdict.group_id,
