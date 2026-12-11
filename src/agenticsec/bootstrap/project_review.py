@@ -5,7 +5,8 @@ import asyncio
 import logging
 import os
 import sys
-from collections.abc import Sequence
+from collections.abc import AsyncGenerator, Sequence
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from functools import partial
 from http.client import HTTPException
@@ -14,6 +15,10 @@ import asyncpg
 from aio_pika.exceptions import CONNECTION_EXCEPTIONS
 
 from agenticsec.application.ports.project_review import ReviewRunner
+from agenticsec.application.ports.project_review_telemetry import (
+    NO_TELEMETRY,
+    ProjectReviewTelemetry,
+)
 from agenticsec.bootstrap.project_pipeline import _broker, _database, _serve
 from agenticsec.config import ProjectReviewSettings, RabbitSettings, Settings
 from agenticsec.infrastructure.project_review.postgres_dispatch import (
@@ -21,6 +26,10 @@ from agenticsec.infrastructure.project_review.postgres_dispatch import (
     PostgresReviewOutboxStore,
 )
 from agenticsec.infrastructure.project_review.project_scan import ProjectScanReportReader
+from agenticsec.infrastructure.project_review.telemetry import (
+    NoOpProcessTelemetry,
+    ProcessReviewTelemetry,
+)
 from agenticsec.infrastructure.rabbitmq.project_review import (
     consume_dead_letters,
     consume_worker,
@@ -34,6 +43,41 @@ from agenticsec.services.project_review_sender import ReviewOutboxSender
 from agenticsec.services.project_review_worker import ProjectReviewWorker
 
 _LOG = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _telemetry(
+    models: frozenset[str] = frozenset(),
+) -> AsyncGenerator[ProcessReviewTelemetry]:
+    observer = None
+    enabled = os.environ.get("AGENTICSEC_REVIEW_TELEMETRY_ENABLED", "false").strip().lower()
+    if enabled == "true":
+        try:
+            from agenticsec.infrastructure.project_review.telemetry.exporter import (
+                LangfuseHTTPExporter,
+            )
+            from agenticsec.infrastructure.project_review.telemetry.otel import (
+                OpenTelemetryReviewTelemetry,
+            )
+
+            sink = LangfuseHTTPExporter(
+                os.environ.get("AGENTICSEC_REVIEW_OTLP_ENDPOINT", ""),
+                os.environ.get("LANGFUSE_PROJECT_ID", ""),
+                os.environ.get("LANGFUSE_SECRET_KEY", ""),
+            )
+            observer = OpenTelemetryReviewTelemetry(sink, models=models)
+        except Exception:  # noqa: BLE001 - optional SDK/config errors must not affect Review.
+            _LOG.warning("review_telemetry_init_failed")
+    elif enabled != "false":
+        _LOG.warning("review_telemetry_invalid_config")
+    try:
+        yield observer if observer is not None else NoOpProcessTelemetry()
+    finally:
+        if observer is not None:
+            try:
+                await observer.close()
+            except Exception:  # noqa: BLE001 - a teardown error must not mask process cancellation.
+                _LOG.warning("review_telemetry_shutdown_failed")
 
 
 def _config(settings: Settings) -> ProjectReviewSettings:
@@ -57,6 +101,7 @@ async def run_worker(
     stop: asyncio.Event,
     *,
     workflow: ReviewRunner,
+    telemetry: ProjectReviewTelemetry = NO_TELEMETRY,
     allowed_metadata_projects: frozenset[str] | None = None,
     allowed_excerpt_projects: frozenset[str] = frozenset(),
 ) -> None:
@@ -66,13 +111,14 @@ async def run_worker(
             _store(pool, config),
             ProjectScanReportReader(PostgresRunQueries(pool)),
             workflow,
+            telemetry=telemetry,
             renew_interval=timedelta(seconds=config.renew_interval_seconds),
             execution_timeout=timedelta(seconds=config.execution_timeout_seconds),
             retry_delay=timedelta(seconds=settings.project_pipeline.retry_delay_seconds),
             allowed_metadata_projects=allowed_metadata_projects,
             allowed_excerpt_projects=allowed_excerpt_projects,
         )
-        await consume_worker(connection, rabbit, worker, stop=stop)
+        await consume_worker(connection, rabbit, worker, stop=stop, telemetry=telemetry)
 
 
 async def run_llm_worker(settings: Settings, rabbit: RabbitSettings, stop: asyncio.Event) -> None:
@@ -94,7 +140,11 @@ async def run_llm_worker(settings: Settings, rabbit: RabbitSettings, stop: async
     evidence = config.models.evidence
     role_instructions("evidence_verifier", evidence.prompt_version)
     role_instructions("recommendation_writer", config.models.recommendations.prompt_version)
-    async with open_review_models(config.models) as models:
+    models_for_export = frozenset((evidence.model_id, config.models.recommendations.model_id))
+    async with (
+        _telemetry(models_for_export) as telemetry,
+        open_review_models(config.models) as models,
+    ):
         excerpt_projects: frozenset[str] = frozenset()
         evidence_reader = None
         if settings.snapshot_root is not None and models.excerpt_evidence is not None:
@@ -112,17 +162,22 @@ async def run_llm_worker(settings: Settings, rabbit: RabbitSettings, stop: async
             PydanticAIEvidenceVerifier(
                 models.evidence,
                 evidence,
+                telemetry=telemetry,
                 excerpt_model=models.excerpt_evidence if excerpt_projects else None,
             ),
-            PydanticAIRecommendationWriter(models.recommendations, config.models.recommendations),
+            PydanticAIRecommendationWriter(
+                models.recommendations, config.models.recommendations, telemetry=telemetry
+            ),
             config.max_groups,
             evidence_reader=evidence_reader,
+            telemetry=telemetry,
         )
         await run_worker(
             settings,
             rabbit,
             stop,
             workflow=workflow,
+            telemetry=telemetry,
             allowed_metadata_projects=config.allowed_projects,
             allowed_excerpt_projects=excerpt_projects,
         )
@@ -140,7 +195,10 @@ async def run_sender(settings: Settings, rabbit: RabbitSettings, stop: asyncio.E
         store = PostgresReviewOutboxStore(
             pool, lease_duration=timedelta(seconds=config.outbox_lease_seconds)
         )
-        async with open_review_publisher(connection, rabbit) as publisher:
+        async with (
+            _telemetry() as telemetry,
+            open_review_publisher(connection, rabbit) as publisher,
+        ):
             await ReviewOutboxSender(
                 store,
                 publisher,
@@ -148,13 +206,17 @@ async def run_sender(settings: Settings, rabbit: RabbitSettings, stop: asyncio.E
                 max_retry_interval=timedelta(seconds=max(30, retry)),
                 confirm_timeout=timedelta(seconds=rabbit.confirm_timeout),
                 stop=stop,
+                telemetry=telemetry,
             ).run()
 
 
 async def run_dlq(settings: Settings, rabbit: RabbitSettings, stop: asyncio.Event) -> None:
     config = _config(settings)
     async with _database(settings) as pool, _broker(settings, rabbit) as connection:
-        await consume_dead_letters(connection, rabbit, _store(pool, config), stop=stop)
+        async with _telemetry() as telemetry:
+            await consume_dead_letters(
+                connection, rabbit, _store(pool, config), stop=stop, telemetry=telemetry
+            )
 
 
 async def run_topology(settings: Settings, rabbit: RabbitSettings, stop: asyncio.Event) -> None:

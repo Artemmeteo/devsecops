@@ -22,6 +22,10 @@ code-scan = ["agenticsec-code-analyzer==0.1.0"]
 config-scan = ["agenticsec-config-analyzer==0.1.0"]
 project-review = ["agenticsec-project-review==0.1.0"]
 project-review-llm = ["agenticsec-project-review[llm]==0.1.0"]
+project-review-telemetry = [
+    "opentelemetry-sdk==1.46.0",
+    "opentelemetry-exporter-otlp-proto-http==1.46.0",
+]
 supply-chain-scan = ["agenticsec-supply-chain-analyzer==0.1.0"]
 secret-scan = ["agenticsec-secret-scanner[client]==0.4.0"]
 

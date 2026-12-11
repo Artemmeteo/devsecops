@@ -10,6 +10,13 @@ x-review-env: &review-env
   AGENTICSEC_PROJECT_REVIEW__MAX_ATTEMPTS:
   AGENTICSEC_PROJECT_REVIEW__EXCERPT_GRANTS:
 
+x-review-export-env: &review-export-env
+  <<: *review-env
+  AGENTICSEC_REVIEW_TELEMETRY_ENABLED: ${AGENTICSEC_REVIEW_TELEMETRY_ENABLED:-false}
+  AGENTICSEC_REVIEW_OTLP_ENDPOINT:
+  LANGFUSE_PROJECT_ID:
+  LANGFUSE_SECRET_KEY:
+
 services:
   app:
     image: &review-image ${COMPOSE_PROJECT_NAME:-agenticsec}-project-review:dev
@@ -29,16 +36,18 @@ services:
 
   review-sender:
     extends: {file: compose.project-scan.yml, service: project-sender}
-    image: *review-image
-    environment: *review-env
+    image: ${COMPOSE_PROJECT_NAME:-agenticsec}-project-review-exporter:dev
+    build: {context: ., target: project-review-exporter}
+    environment: *review-export-env
     depends_on:
       review-topology: {condition: service_completed_successfully}
     command: ["python", "-m", "agenticsec.bootstrap.project_review", "sender"]
 
   review-dlq:
     extends: {file: compose.project-scan.yml, service: project-dlq}
-    image: *review-image
-    environment: *review-env
+    image: ${COMPOSE_PROJECT_NAME:-agenticsec}-project-review-exporter:dev
+    build: {context: ., target: project-review-exporter}
+    environment: *review-export-env
     depends_on:
       review-topology: {condition: service_completed_successfully}
     command: ["python", "-m", "agenticsec.bootstrap.project_review", "dlq"]
@@ -51,7 +60,7 @@ services:
       context: .
       target: project-review-worker
     environment:
-      <<: *review-env
+      <<: *review-export-env
       AGENTICSEC_SNAPSHOT_ROOT: /var/lib/agenticsec/snapshots
       AGENTICSEC_PROJECT_REVIEW_WORKER:
       OPENROUTER_API_KEY:

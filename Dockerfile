@@ -208,10 +208,16 @@ RUN --mount=type=cache,target=/root/.cache/uv \
     uv sync --frozen --no-dev --extra project-review
 USER 10001:10001
 
+FROM project-review-runtime AS project-review-exporter
+USER root
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-dev --extra project-review --extra project-review-telemetry
+USER 10001:10001
+
 FROM project-review-runtime AS project-review-worker
 USER root
 RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --frozen --no-dev --extra project-review-llm
+    uv sync --frozen --no-dev --extra project-review-llm --extra project-review-telemetry
 USER 10001:10001
 HEALTHCHECK NONE
 CMD ["python", "-m", "agenticsec.bootstrap.project_review", "worker"]
