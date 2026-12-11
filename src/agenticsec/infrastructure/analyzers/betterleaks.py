@@ -2,11 +2,13 @@
 
 import asyncio
 import json
+import tomllib
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
 from typing import Literal
+from unicodedata import category
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel
@@ -29,7 +31,7 @@ from secret_scanner.domain.models import (
 from secret_scanner.presentation.http.dto import MAX_BODY_BYTES
 
 from agenticsec.application.ports.project_scan import TransientAnalysisError, VerifiedSnapshot
-from agenticsec.project_inputs.models import SourceFileRef
+from agenticsec.project_inputs.models import Digest, SourceFileRef
 from agenticsec.project_inputs.secret_scan import SecretScanInputError, source_file
 from agenticsec.project_inputs.store import SnapshotIntegrityError
 from agenticsec.project_runs.jobs import AnalyzerJob, CheckKind, WorkerPool
@@ -43,6 +45,7 @@ from agenticsec.project_runs.results import (
     Coverage,
     FileLocation,
     Finding,
+    FindingContext,
 )
 from agenticsec.project_runs.targets import SourceTreeTarget
 
@@ -52,10 +55,56 @@ _IDENTITY = BackendIdentity(
 )
 
 
+class _CatalogCoverage(BaseModel):
+    source_sha256: Digest
+
+
 class _Catalog(BaseModel):
     backend: Literal["betterleaks"]
     version: Literal["1.9.0"]
     rules: frozenset[str]
+    coverage: _CatalogCoverage
+
+
+class BetterleaksRulesError(ValueError):
+    """The rules file does not match the catalog or cannot be read unambiguously."""
+
+
+def _rule_description(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.replace("\r\n", "\n")
+    if any(char != "\n" and category(char) in {"Cc", "Cf", "Cs"} for char in text):
+        return None
+    text = text.strip()
+    return text if 0 < len(text) <= 1200 else None
+
+
+def _load_rule_descriptions(path: Path, catalog: _Catalog) -> dict[str, str]:
+    content = path.read_bytes()
+    if sha256(content).hexdigest() != catalog.coverage.source_sha256:
+        raise BetterleaksRulesError("betterleaks_rules_mismatch")
+    try:
+        document = tomllib.loads(content.decode("utf-8"))
+    except UnicodeDecodeError, tomllib.TOMLDecodeError:
+        raise BetterleaksRulesError("invalid_betterleaks_rules") from None
+    rules: object = document.get("rules")
+    if not isinstance(rules, list):
+        raise BetterleaksRulesError("invalid_betterleaks_rules")
+    seen: set[str] = set()
+    descriptions: dict[str, str] = {}
+    for rule in rules:
+        if not isinstance(rule, dict):
+            raise BetterleaksRulesError("invalid_betterleaks_rules")
+        rule_id: object = rule.get("id")
+        if not isinstance(rule_id, str) or not rule_id:
+            raise BetterleaksRulesError("invalid_betterleaks_rules")
+        if rule_id in seen:
+            raise BetterleaksRulesError("duplicate_betterleaks_rule")
+        seen.add(rule_id)
+        if rule_id in catalog.rules and (description := _rule_description(rule.get("description"))):
+            descriptions[rule_id] = description
+    return descriptions
 
 
 @dataclass
@@ -136,14 +185,21 @@ async def _batches(
 
 class BetterleaksAnalyzer:
     def __init__(
-        self, client: SecretScanClient, *, catalog_path: Path, expected: BackendIdentity = _IDENTITY
+        self,
+        client: SecretScanClient,
+        *,
+        catalog_path: Path,
+        rules_path: Path,
+        expected: BackendIdentity = _IDENTITY,
     ) -> None:
         if expected != _IDENTITY:
             raise ValueError("betterleaks_catalog_identity_mismatch")
         catalog = catalog_path.read_bytes()
         if sha256(catalog).hexdigest() != _CATALOG_SHA256:
             raise ValueError("betterleaks_catalog_mismatch")
-        self._rules = _Catalog.model_validate_json(catalog).rules
+        verified = _Catalog.model_validate_json(catalog)
+        self._rules = verified.rules
+        self._descriptions = _load_rule_descriptions(rules_path, verified)
         self._client = client
 
     def _validate_batch(
@@ -160,6 +216,7 @@ class BetterleaksAnalyzer:
         for finding in result.findings:
             if finding.native is None or finding.native.rule_id not in self._rules:
                 raise ScanContractError
+            description = self._descriptions.get(finding.native.rule_id)
             findings.append(
                 Finding(
                     finding_id=uuid4(),
@@ -170,6 +227,9 @@ class BetterleaksAnalyzer:
                         start_line=finding.span.start.line,
                         end_line=finding.span.end.line,
                     ),
+                    context=FindingContext(origin="rule_bundle", description=description)
+                    if description is not None
+                    else None,
                 )
             )
         return result, findings

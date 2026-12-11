@@ -39,7 +39,11 @@ async def open_betterleaks_analyzer(
         try:
             async with asyncio.timeout(startup_timeout):
                 analyzer = await asyncio.to_thread(
-                    BetterleaksAnalyzer, client, catalog_path=_CATALOG, expected=expected
+                    BetterleaksAnalyzer,
+                    client,
+                    catalog_path=_CATALOG,
+                    rules_path=_CATALOG.with_name("betterleaks.toml"),
+                    expected=expected,
                 )
                 await client.require_backend(expected)
         except ScanUnavailableError, OSError, ValueError:

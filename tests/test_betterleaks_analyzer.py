@@ -1,5 +1,7 @@
 import asyncio
+import json
 from datetime import timedelta
+from hashlib import sha256
 from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -20,7 +22,7 @@ from agenticsec.infrastructure.analyzers.betterleaks import BetterleaksAnalyzer
 from agenticsec.project_inputs.store import SnapshotIntegrityError
 from agenticsec.project_runs.jobs import AnalyzerJob, CheckKind, WorkerPool
 from agenticsec.project_runs.outbox import ProjectJobMessage
-from agenticsec.project_runs.results import Coverage, FileLocation, matches_job
+from agenticsec.project_runs.results import Coverage, FileLocation, FindingContext, matches_job
 from agenticsec.project_runs.targets import SourceTreeTarget, target_id
 from agenticsec.services.project_worker import ProjectWorker
 from tests.test_analyzer_workspace import FakeSnapshot
@@ -29,9 +31,11 @@ CATALOG = (
     Path(__file__).resolve().parents[1]
     / "services/secret-scanner/scanners/betterleaks-catalog.json"
 )
+RULES = CATALOG.with_name("betterleaks.toml")
 IDENTITY = BackendIdentity(name="betterleaks", version="1.9.0", rules_version="native-1.9.0")
 FINGERPRINT = "hmac-sha256:test:" + "b" * 64
 MARKER = "SYNTHETIC-SOURCE-MARKER"
+SYNTHETIC_VALUE = "synthetic-secret-value"
 
 
 def make_job(snapshot, *, root=None, timeout=10):
@@ -82,7 +86,7 @@ def client():
 
 async def analyze(snapshot, client, **job_options):
     job = make_job(snapshot, **job_options)
-    return await BetterleaksAnalyzer(client, catalog_path=CATALOG).analyze(
+    return await BetterleaksAnalyzer(client, catalog_path=CATALOG, rules_path=RULES).analyze(
         job, snapshot, attempt_id=uuid4(), result_id=uuid4()
     )
 
@@ -155,7 +159,7 @@ async def test_input_exclusions_are_counted_once(client, with_clean):
 
 
 async def test_partial_keeps_confirmed_finding_without_source_or_fingerprint(client, caplog):
-    snapshot = FakeSnapshot({p: MARKER.encode() for p in ("a", "b", "c")})
+    snapshot = FakeSnapshot({p: f"{MARKER}={SYNTHETIC_VALUE}".encode() for p in ("a", "b", "c")})
     rows = (
         FileCoverage(path="a", status="scanned"),
         FileCoverage(path="b", status="skipped", reason="unsupported_type"),
@@ -178,8 +182,15 @@ async def test_partial_keeps_confirmed_finding_without_source_or_fingerprint(cli
         "unknown",
         FileLocation(path="a", start_line=1, end_line=1),
     )
+    assert item.context == FindingContext(
+        origin="rule_bundle",
+        description=(
+            "Uncovered a GitHub Personal Access Token, potentially leading to unauthorized "
+            "repository access and sensitive content exposure."
+        ),
+    )
     assert item.finding_id.version == 4 and not result.artifacts
-    for private in (MARKER, FINGERPRINT, "redacted_value"):
+    for private in (MARKER, SYNTHETIC_VALUE, FINGERPRINT, "redacted_value"):
         assert private not in result.model_dump_json() and private not in caplog.text
 
 
@@ -261,7 +272,7 @@ async def test_snapshot_integrity_is_an_input_error(client, corruption):
 async def test_foreign_snapshot_fails_before_read_or_dispatch(client):
     snapshot = FakeSnapshot({"a": b"data"})
     job = make_job(FakeSnapshot({"a": b"different"}))
-    adapter = BetterleaksAnalyzer(client, catalog_path=CATALOG)
+    adapter = BetterleaksAnalyzer(client, catalog_path=CATALOG, rules_path=RULES)
     with pytest.raises(ValueError, match="betterleaks_snapshot_mismatch"):
         await adapter.analyze(job, snapshot, attempt_id=uuid4(), result_id=uuid4())
     assert not snapshot.reads
@@ -329,7 +340,92 @@ def test_rejects_unpinned_catalog(client, tmp_path):
     catalog = tmp_path / "catalog.json"
     catalog.write_text('{"backend":"betterleaks","version":"1.9.0","rules":["untrusted"]}')
     with pytest.raises(ValueError, match="betterleaks_catalog_mismatch"):
-        BetterleaksAnalyzer(client, catalog_path=catalog)
+        BetterleaksAnalyzer(client, catalog_path=catalog, rules_path=RULES)
+
+
+def test_rejects_rules_digest_mismatch_before_parsing(client, tmp_path) -> None:
+    rules = tmp_path / "betterleaks.toml"
+    rules.write_bytes(f"[{MARKER}".encode())
+    with pytest.raises(ValueError, match=r"^betterleaks_rules_mismatch$") as exc:
+        BetterleaksAnalyzer(client, catalog_path=CATALOG, rules_path=rules)
+    assert MARKER not in str(exc.value)
+    client.scan.assert_not_awaited()
+
+
+def _pin_test_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> tuple[Path, Path]:
+    content = text.encode()
+    rules = tmp_path / "betterleaks.toml"
+    rules.write_bytes(content)
+    catalog = tmp_path / "catalog.json"
+    document = json.loads(CATALOG.read_bytes())
+    document["coverage"]["source_sha256"] = sha256(content).hexdigest()
+    catalog_bytes = json.dumps(document).encode()
+    catalog.write_bytes(catalog_bytes)
+    monkeypatch.setattr(betterleaks, "_CATALOG_SHA256", sha256(catalog_bytes).hexdigest())
+    return catalog, rules
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f"[{MARKER}", f'rules = "{MARKER}"', f'rules = ["{MARKER}"]', "[[rules]]\nid = 42"],
+)
+def test_invalid_pinned_rules_have_a_safe_error(client, tmp_path, monkeypatch, text: str) -> None:
+    catalog, rules = _pin_test_rules(tmp_path, monkeypatch, text)
+    with pytest.raises(ValueError, match=r"^invalid_betterleaks_rules$") as exc:
+        BetterleaksAnalyzer(client, catalog_path=catalog, rules_path=rules)
+    assert MARKER not in str(exc.value)
+    client.scan.assert_not_awaited()
+
+
+def test_rejects_ambiguous_rule_id_even_when_one_description_is_missing(
+    client, tmp_path, monkeypatch
+):
+    text = f'[[rules]]\nid = "github-pat"\n[[rules]]\nid = "github-pat"\ndescription = "{MARKER}"\n'
+    catalog, rules = _pin_test_rules(tmp_path, monkeypatch, text)
+    with pytest.raises(ValueError, match=r"^duplicate_betterleaks_rule$") as exc:
+        BetterleaksAnalyzer(client, catalog_path=catalog, rules_path=rules)
+    assert MARKER not in str(exc.value)
+    client.scan.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("field", "expected"),
+    [
+        ("", None),
+        ('description = "  "\n', None),
+        ("description = 42\n", None),
+        ('description = "private\\ttext"\n', None),
+        (f'description = "{"é" * 1201}"\n', None),
+        ('description = "  First\\r\\nSecond  "\n', "First\nSecond"),
+    ],
+)
+async def test_optional_rule_description_does_not_change_finding(
+    client, tmp_path, monkeypatch, field: str, expected: str | None
+) -> None:
+    text = f'[[rules]]\nid = "github-pat"\n{field}'
+    catalog, rules = _pin_test_rules(tmp_path, monkeypatch, text)
+    adapter = BetterleaksAnalyzer(client, catalog_path=catalog, rules_path=rules)
+    # The adapter uses the verified in-memory description after startup.
+    rules.write_text(MARKER)
+    snapshot = FakeSnapshot({"a": b"demo"})
+    client.scan.side_effect = lambda request: response(request, findings=(finding("a"),))
+    finding_id = uuid4()
+    monkeypatch.setattr(betterleaks, "uuid4", lambda: finding_id)
+    result = await adapter.analyze(
+        make_job(snapshot), snapshot, attempt_id=uuid4(), result_id=uuid4()
+    )
+
+    assert result.outcome == "completed" and result.coverage.checked == 1
+    (item,) = result.findings
+    assert item.finding_id == finding_id
+    assert item.rule_id == "github-pat"
+    assert item.location == FileLocation(path="a", start_line=1, end_line=1)
+    if expected is None:
+        assert item.context is None and "context" not in item.model_dump()
+    else:
+        assert item.context == FindingContext(origin="rule_bundle", description=expected)
 
 
 async def test_worker_persists_result_matching_claim(client):
@@ -344,7 +440,7 @@ async def test_worker_persists_result_matching_claim(client):
     worker = ProjectWorker(
         store,
         reader,
-        {job.analyzer_key: BetterleaksAnalyzer(client, catalog_path=CATALOG)},
+        {job.analyzer_key: BetterleaksAnalyzer(client, catalog_path=CATALOG, rules_path=RULES)},
         WorkerPool.secret,
         renew_interval=timedelta(seconds=5),
         retry_delay=timedelta(seconds=1),
