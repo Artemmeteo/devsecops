@@ -1,7 +1,16 @@
-from typing import Annotated, Literal, Self
+from typing import Annotated, Literal, Self, cast
+from unicodedata import category
 from uuid import UUID
 
-from pydantic import AfterValidator, Field, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+    model_validator,
+)
+from pydantic_core import PydanticCustomError
 
 from agenticsec.project_inputs.models import Digest, OciPlatform, relative_path
 
@@ -62,6 +71,40 @@ class ScannedImage(RunModel):
     platform: OciPlatform
 
 
+class FindingContext(RunModel):
+    origin: Literal["scanner_rule", "rule_bundle", "scanner_advisory"]
+    title: str | None = Field(
+        default=None, min_length=1, max_length=160, exclude_if=lambda value: value is None
+    )
+    description: str | None = Field(
+        default=None, min_length=1, max_length=1200, exclude_if=lambda value: value is None
+    )
+    remediation: str | None = Field(
+        default=None, min_length=1, max_length=400, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("title", "description", "remediation", mode="wrap")
+    @classmethod
+    def normalize_text(cls, value: object, handler: ValidatorFunctionWrapHandler) -> str | None:
+        if not isinstance(value, str):
+            return None
+        text = value.replace("\r\n", "\n")
+        if any(char != "\n" and category(char) in {"Cc", "Cf", "Cs"} for char in text):
+            return None
+        text = text.strip()
+        try:
+            handler(text)
+        except ValidationError:
+            return None
+        return text
+
+    @model_validator(mode="after")
+    def require_text(self) -> Self:
+        if self.title is None and self.description is None and self.remediation is None:
+            raise PydanticCustomError("empty_finding_context", "Finding context requires text")
+        return self
+
+
 class Finding(RunModel):
     finding_id: UUID
     rule_id: str = Field(min_length=1, pattern=r"^\S+$")
@@ -70,6 +113,20 @@ class Finding(RunModel):
     vulnerability: VulnerabilityDetails | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    context: FindingContext | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @field_validator("context", mode="wrap")
+    @classmethod
+    def omit_empty_context(
+        cls, value: object, handler: ValidatorFunctionWrapHandler
+    ) -> FindingContext | None:
+        try:
+            return cast(FindingContext | None, handler(value))
+        except ValidationError as exc:
+            errors = exc.errors(include_input=False)
+            if len(errors) == 1 and errors[0]["type"] == "empty_finding_context":
+                return None
+            raise
 
 
 class Coverage(RunModel):

@@ -1,3 +1,4 @@
+import json
 from collections.abc import Set
 from typing import Literal
 from unittest.mock import AsyncMock
@@ -299,6 +300,95 @@ async def test_maps_only_review_metadata_in_plan_order(projection: RunReportProj
     assert all("step_key" not in entry for entry in report.model_dump()["executions"])
     with pytest.raises(ValidationError, match="extra_forbidden"):
         review.ReviewReport.model_validate(report.model_dump() | {"raw_output": PRIVATE})
+
+
+@pytest.mark.parametrize(
+    ("raw_context", "expected_context"),
+    [
+        (None, {}),
+        (
+            {
+                "origin": "scanner_advisory",
+                "title": "  Fixture advisory  ",
+                "description": "First line\r\nSecond line",
+                "remediation": "  Update the dependency  ",
+            },
+            {
+                "origin": "scanner_advisory",
+                "title": "Fixture advisory",
+                "description": "First line\nSecond line",
+                "remediation": "Update the dependency",
+            },
+        ),
+        (
+            {
+                "origin": "scanner_rule",
+                "title": "Fixture rule",
+                "description": "x" * 1201,
+                "remediation": 123,
+            },
+            {"origin": "scanner_rule", "title": "Fixture rule"},
+        ),
+        (
+            {"origin": "rule_bundle", "title": "   ", "description": "Fixture\x00description"},
+            {},
+        ),
+    ],
+)
+async def test_reads_optional_context_from_saved_scan_json(
+    projection: RunReportProjection,
+    raw_context: dict[str, object] | None,
+    expected_context: dict[str, str],
+) -> None:
+    payload = projection.model_dump(mode="json")
+    saved_finding = payload["results"][2]["findings"][0]
+    assert "context" not in saved_finding
+    if raw_context is not None:
+        saved_finding["context"] = raw_context
+    restored = RunReportProjection.model_validate_json(json.dumps(payload))
+    scan_result = restored.results[2]
+    (scan_finding,) = scan_result.findings
+
+    report = await ProjectScanReportReader(FakeQueries(restored)).get_report(RUN, PROJECTS)
+
+    assert isinstance(report, review.ReviewReport)
+    (mapped,) = report.executions[2].findings
+    assert (mapped.ref.execution_id, mapped.ref.result_id, mapped.ref.finding_id) == (
+        scan_result.execution_id,
+        scan_result.result_id,
+        scan_finding.finding_id,
+    )
+    assert mapped.location.model_dump() == scan_finding.location.model_dump()
+    assert mapped.vulnerability is not None and scan_finding.vulnerability is not None
+    assert mapped.vulnerability.model_dump() == scan_finding.vulnerability.model_dump()
+    scan_json = json.loads(scan_result.model_dump_json())["findings"][0]
+    review_json = json.loads(report.model_dump_json())["executions"][2]["findings"][0]
+    if expected_context:
+        assert scan_json["context"] == review_json["context"] == expected_context
+    else:
+        assert mapped.context is scan_finding.context is None
+        assert "context" not in scan_json and "context" not in review_json
+    assert review.ReviewReport.model_validate_json(report.model_dump_json()) == report
+
+
+def test_saved_scan_rejects_unknown_context_fields(projection: RunReportProjection) -> None:
+    payload = projection.results[0].model_dump(mode="json", exclude={"raw_output"})
+    payload["findings"][0]["context"] = {
+        "origin": "scanner_rule",
+        "description": "",
+        "raw_output": PRIVATE,
+    }
+
+    with pytest.raises(ValidationError, match="extra_forbidden") as exc:
+        scan.AnalyzerResult.model_validate_json(json.dumps(payload))
+
+    assert exc.value.errors(include_input=False)[0]["loc"] == (
+        "findings",
+        0,
+        "context",
+        "raw_output",
+    )
+    assert PRIVATE not in str(exc.value)
 
 
 @pytest.mark.parametrize("outcome", [None, "not_ready"])

@@ -72,6 +72,60 @@ def test_config_partial_and_metadata_only_input_round_trip(report: m.ReviewRepor
     assert approved.data_mode == "approved_excerpts"
 
 
+@pytest.mark.parametrize(
+    ("field", "limit"), [("title", 160), ("description", 1200), ("remediation", 400)]
+)
+def test_context_limits_use_normalized_character_count(
+    report: m.ReviewReport, field: str, limit: int
+) -> None:
+    finding = report.executions[0].findings[0].model_dump(mode="json")
+    assert "context" not in finding
+    text = "é" * (limit - 2) + "\n" + "é"
+    payload = finding | {
+        "context": {"origin": "rule_bundle", field: "  " + text.replace("\n", "\r\n") + "  "}
+    }
+    parsed = m.ReviewFinding.model_validate_json(json.dumps(payload))
+
+    assert parsed.ref == FINDING
+    assert parsed.model_dump(mode="json") == finding | {
+        "context": {"origin": "rule_bundle", field: text}
+    }
+    assert m.ReviewFinding.model_validate_json(parsed.model_dump_json()) == parsed
+
+    too_long = finding | {"context": {"origin": "rule_bundle", field: text + "é"}}
+    assert (
+        m.ReviewFinding.model_validate_json(json.dumps(too_long)).model_dump(mode="json") == finding
+    )
+
+
+@pytest.mark.parametrize(
+    "value", ["", "  ", 42, False, [], "text\t", "text\r", "x\x7f", "x\u0085", "x\u202e"]
+)
+def test_invalid_context_description_does_not_invalidate_finding(
+    report: m.ReviewReport, value: object
+) -> None:
+    finding = report.executions[0].findings[0].model_dump()
+    context = {"origin": "scanner_rule", "title": "Fixture rule", "description": value}
+    parsed = m.ReviewFinding.model_validate(finding | {"context": context})
+
+    assert parsed.model_dump() == finding | {
+        "context": {"origin": "scanner_rule", "title": "Fixture rule"}
+    }
+
+
+def test_context_requires_text_and_rejects_unknown_fields(report: m.ReviewReport) -> None:
+    with pytest.raises(ValidationError, match="empty_finding_context"):
+        m.FindingContext(origin="scanner_advisory")
+
+    finding = report.executions[0].findings[0].model_dump()
+    with pytest.raises(ValidationError, match="extra_forbidden") as exc:
+        m.ReviewFinding.model_validate(
+            finding | {"context": {"origin": "scanner_advisory", "raw_output": "private-fixture"}}
+        )
+    assert exc.value.errors(include_input=False)[0]["loc"] == ("context", "raw_output")
+    assert "private-fixture" not in str(exc.value)
+
+
 @pytest.mark.parametrize("outcome", ["completed", "skipped", "failed"])
 def test_other_scan_outcomes_survive_projection(report: m.ReviewReport, outcome: str) -> None:
     payload = report.executions[0].model_dump() | {

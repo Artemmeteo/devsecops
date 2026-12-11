@@ -125,6 +125,7 @@ def _target(target: targets.AnalyzerTarget) -> review.AnalyzerTarget:
 
 def _finding(finding: scan.Finding, result: scan.AnalyzerResult) -> review.ReviewFinding:
     vulnerability = finding.vulnerability
+    context = finding.context
     return review.ReviewFinding(
         ref=review.FindingRef(
             execution_id=result.execution_id,
@@ -147,6 +148,14 @@ def _finding(finding: scan.Finding, result: scan.AnalyzerResult) -> review.Revie
             layer_digest=vulnerability.layer_digest,
         )
         if vulnerability is not None
+        else None,
+        context=review.FindingContext(
+            origin=context.origin,
+            title=context.title,
+            description=context.description,
+            remediation=context.remediation,
+        )
+        if context is not None
         else None,
     )
 

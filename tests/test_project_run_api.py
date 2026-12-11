@@ -17,7 +17,13 @@ from agenticsec.project_runs.queries import (
     RunReportProjection,
     RunStatusProjection,
 )
-from agenticsec.project_runs.results import AnalyzerResult, Coverage
+from agenticsec.project_runs.results import (
+    AnalyzerResult,
+    Coverage,
+    FileLocation,
+    Finding,
+    FindingContext,
+)
 from agenticsec.project_runs.submission import (
     IdempotencyConflictError,
     RunAdmissionFullError,
@@ -200,6 +206,12 @@ async def test_status_and_partial_report_are_scoped_and_use_public_dtos(api):
         dispatch_generation=1,
     )
     progress = RunStatusProjection(**identity, executions=(execution,), status="running")
+    legacy_finding = Finding(
+        finding_id=uuid4(),
+        rule_id="fixture.rule",
+        severity="medium",
+        location=FileLocation(path="app.py", start_line=1),
+    )
     result = AnalyzerResult(
         run_id=run_id,
         execution_id=execution.execution_id,
@@ -211,12 +223,29 @@ async def test_status_and_partial_report_are_scoped_and_use_public_dtos(api):
         target=target,
         outcome="partial",
         reason_code="read_failed",
+        findings=(legacy_finding,),
         coverage=Coverage(unit="file", expected=2, checked=1, skipped=0, failed=1),
     )
 
     class AdapterResult(AnalyzerResult):
         raw_output: str
 
+    class AdapterContext(FindingContext):
+        raw_output: str
+
+    contextual_finding = Finding(
+        finding_id=uuid4(),
+        rule_id="fixture.rule",
+        severity="medium",
+        location=FileLocation(path="app.py", start_line=1),
+        context=AdapterContext(
+            origin="scanner_rule",
+            title="  Fixture rule  ",
+            description="First line\r\nSecond line",
+            remediation="Review the setting",
+            raw_output="private-context-data",
+        ),
+    )
     extended = AdapterResult.model_validate(
         result.model_dump()
         | {
@@ -225,6 +254,7 @@ async def test_status_and_partial_report_are_scoped_and_use_public_dtos(api):
             "attempt_id": uuid4(),
             "analyzer_key": "test.files",
             "raw_output": "private-adapter-data",
+            "findings": (contextual_finding,),
             "coverage": result.coverage.model_dump() | {"reason_codes": ["read_failed"]},
             "coverage_detail": {
                 "languages": {
@@ -258,7 +288,27 @@ async def test_status_and_partial_report_are_scoped_and_use_public_dtos(api):
     report = await client.get(path + "/report", headers=AUTH)
     assert report.status_code == 200 and report.json()["outcome"] == "partial"
     public = extended.model_dump(mode="json", exclude={"raw_output"})
-    assert report.json()["results"] == [public, result.model_dump(mode="json")]
+    results = report.json()["results"]
+    assert results == [public, result.model_dump(mode="json")]
+    legacy_json = {
+        "finding_id": str(legacy_finding.finding_id),
+        "rule_id": "fixture.rule",
+        "severity": "medium",
+        "location": {"kind": "file", "path": "app.py", "start_line": 1, "end_line": None},
+    }
+    assert results[1]["findings"] == [legacy_json]
+    assert results[0]["findings"] == [
+        legacy_json
+        | {
+            "finding_id": str(contextual_finding.finding_id),
+            "context": {
+                "origin": "scanner_rule",
+                "title": "Fixture rule",
+                "description": "First line\nSecond line",
+                "remediation": "Review the setting",
+            },
+        }
+    ]
     coverage = await client.get(path + "/report/coverage", headers=AUTH)
     assert coverage.status_code == 200
     assert coverage.json() == {
