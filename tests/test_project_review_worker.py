@@ -37,6 +37,7 @@ from agenticsec.infrastructure.rabbitmq import project_review as amqp
 from agenticsec.project_inputs.local_reader import LocalSnapshotReader, project_snapshot_store
 from agenticsec.services.project_review_worker import ProjectReviewWorker
 from tests.fakes import DATABASE_DSN
+from tests.project_review_telemetry import RecordingTelemetry
 from tests.test_project_review_api import EXCERPT_GRANT, REPORT
 
 TICK = timedelta(milliseconds=5)
@@ -399,7 +400,10 @@ async def test_transient_errors_schedule_bounded_retry(claim, ports, source, cod
         reader.get_report.return_value = "not_ready"
     else:
         reader.get_report.side_effect = stall
-    assert await worker(ports, timeout=TICK * 4).handle(claim.message) == "ack"
+    telemetry = RecordingTelemetry()
+    assert await worker(ports, timeout=TICK * 4, telemetry=telemetry).handle(claim.message) == "ack"
+    [(_, _, span)] = telemetry.observations
+    assert span.retry == "retry_scheduled" and span.failure is None
     store.schedule_retry.assert_awaited_once_with(claim.message, claim.lease_token, code, delay)
 
 
@@ -428,7 +432,8 @@ async def test_renewal_loss_or_shutdown_cancels_work_without_writes(claim, ports
 
     runner.run.side_effect = stall
     store.renew.side_effect = ["renewed", loss]
-    task = asyncio.create_task(worker(ports).handle(claim.message))
+    telemetry = RecordingTelemetry()
+    task = asyncio.create_task(worker(ports, telemetry=telemetry).handle(claim.message))
     await started.wait()
     if loss == "cancel":
         task.cancel()
@@ -437,6 +442,14 @@ async def test_renewal_loss_or_shutdown_cancels_work_without_writes(claim, ports
     else:
         assert await task == "requeue"
         assert store.renew.await_count == 2
+    [(name, fields, span)] = telemetry.observations
+    assert name == "attempt" and fields["attempt_count"] == claim.attempt_count
+    if loss == "cancel":
+        assert span.status == "cancelled"
+    elif loss == "lease_lost":
+        assert span.renewal == "lease_lost"
+    else:
+        assert span.status == "error"
     assert ended.is_set()
     store.complete.assert_not_called()
     store.fail.assert_not_called()
@@ -469,7 +482,14 @@ async def test_dlq_holds_delivery_through_outage_until_commit_or_stop(claim, por
         return "busy" if store.finalize_dead_letter.await_count == 2 else "failed"
 
     store.finalize_dead_letter.side_effect = finalize
-    await amqp.consume_dead_letters(connection, settings, store, stop=stop)
+    telemetry = RecordingTelemetry()
+    await amqp.consume_dead_letters(connection, settings, store, stop=stop, telemetry=telemetry)
+    results = [(s.status, s.finalization) for name, _, s in telemetry.observations if name == "dlq"]
+    assert results == (
+        [("error", None)]
+        if shutdown
+        else [("error", None), ("completed", "busy"), ("completed", "failed")]
+    )
     channel.get_queue.assert_awaited_once_with("project.review.dlq")
     queue.iterator.assert_called_once_with(no_ack=False)
     assert packet.ack.await_count == (0 if shutdown else 1)
@@ -486,3 +506,120 @@ async def test_sender_requires_time_for_confirmation_and_settlement():
     rabbit = RabbitSettings(url="amqp://localhost/", confirm_timeout=5, _env_file=None)
     with pytest.raises(ValueError, match="review_outbox_lease_too_short"):
         await run_sender(settings, rabbit, asyncio.Event())
+
+
+async def test_attempt_context_reaches_work_and_durable_write_before_ack(claim, ports):
+    store, _, runner = ports
+    telemetry = RecordingTelemetry()
+    packet = AsyncMock()
+    packet.body = claim.message.model_dump_json().encode()
+    packet.content_type = "application/json"
+    packet.message_id = amqp.message_id(claim.message)
+    packet.redelivered = False
+    packet.headers = {}
+    saved = claim.model_copy(update={"attempt_count": 5})
+    store.claim.side_effect = [saved, "finished"]
+    writes = []
+    workflow = runner.run.side_effect
+
+    async def run(review):
+        assert telemetry.active.get() == ("delivery", "attempt")
+        return await workflow(review)
+
+    async def complete(*args):
+        assert telemetry.active.get() == ("delivery", "attempt")
+        writes.append("complete")
+        return "finished"
+
+    async def ack():
+        assert telemetry.active.get() == ("delivery",)
+        writes.append("ack")
+
+    runner.run.side_effect = run
+    store.complete.side_effect = complete
+    packet.ack.side_effect = ack
+    instance = worker(ports, telemetry=telemetry)
+    settings = RabbitSettings(url="amqp://localhost/", _env_file=None)
+    for _ in range(2):
+        await amqp.consume_delivery(packet, instance.handle, settings, telemetry=telemetry)
+    assert writes == ["complete", "ack", "ack"]
+    assert [name for name, _, _ in telemetry.observations] == ["attempt", "delivery", "delivery"]
+    _, fields, result = telemetry.observations[0]
+    assert fields == dict(review_id=claim.message.review_id, dispatch_generation=2, attempt_count=5)
+    assert result.completion == "finished"
+    assert telemetry.active.get() == ()
+
+
+async def test_otlp_outage_preserves_durable_result_and_ack(claim, ports, caplog):
+    pytest.importorskip("opentelemetry.sdk.trace", reason="requires project-review-telemetry")
+    from opentelemetry.sdk.trace.export import SpanExporter
+
+    from agenticsec.application.ports.project_review_telemetry import DispatchObservation
+    from agenticsec.infrastructure.project_review.telemetry.otel import OpenTelemetryReviewTelemetry
+
+    loop = asyncio.get_running_loop()
+    export_attempted = asyncio.Event()
+    batches = []
+
+    class Unavailable(SpanExporter):
+        def export(self, spans):
+            batches.append({span.name for span in spans})
+            loop.call_soon_threadsafe(export_attempted.set)
+            raise OSError("private-export-failure")
+
+    telemetry = OpenTelemetryReviewTelemetry(Unavailable())
+    store, _, runner = ports
+    workflow = ReviewWorkflow(AsyncMock(), AsyncMock(), 1, telemetry=telemetry)
+    lease_renewed = asyncio.Event()
+
+    async def renew(message, lease_token):
+        lease_renewed.set()
+        return "renewed"
+
+    store.renew.side_effect = renew
+
+    async def run(review):
+        await asyncio.wait_for(asyncio.gather(export_attempted.wait(), lease_renewed.wait()), 4)
+        return await workflow.run(review)
+
+    runner.run.side_effect = run
+    packet = AsyncMock()
+    packet.content_type = "application/json"
+    packet.body = claim.message.model_dump_json().encode()
+    packet.message_id = amqp.message_id(claim.message)
+    packet.redelivered = False
+    packet.headers = {}
+
+    async def ack():
+        store.complete.assert_awaited_once()
+        result = store.complete.await_args.args[-1]
+        assert (
+            result.review_id == claim.message.review_id
+            and result.coverage_summary.outcome == "partial"
+        )
+
+    packet.ack.side_effect = ack
+    settings = RabbitSettings(url="amqp://localhost/", _env_file=None)
+    with telemetry.dispatch(
+        review_id=claim.message.review_id, dispatch_generation=2, outbox_wait_ms=0
+    ) as record:
+        record(DispatchObservation(status="completed", publish_outcome="confirmed"))
+    try:
+        await amqp.consume_delivery(
+            packet,
+            worker(ports, timeout=timedelta(seconds=5), telemetry=telemetry).handle,
+            settings,
+            telemetry=telemetry,
+        )
+    finally:
+        await telemetry.close()
+    packet.ack.assert_awaited_once()
+    assert store.renew.await_count > 0
+    assert set.union(*batches) == {
+        "review.dispatch",
+        "review.attempt",
+        "review.delivery",
+        "review.workflow",
+    }
+    assert "review_telemetry_export_failed" in caplog.text
+    assert "private-export-failure" not in caplog.text

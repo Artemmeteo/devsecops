@@ -1,6 +1,7 @@
 import asyncio
 import json
 import os
+from contextlib import AsyncExitStack
 from datetime import timedelta
 from uuid import UUID, uuid4
 
@@ -136,8 +137,8 @@ def observe_deliveries(monkeypatch: pytest.MonkeyPatch) -> asyncio.Queue[str]:
     observed: asyncio.Queue[str] = asyncio.Queue()
     consume = transport.consume_delivery
 
-    async def observe(delivery, handler, settings):
-        await consume(delivery, handler, settings)
+    async def observe(delivery, handler, settings, **kwargs):
+        await consume(delivery, handler, settings, **kwargs)
         observed.put_nowait(delivery.message_id)
 
     monkeypatch.setattr(transport, "consume_delivery", observe)
@@ -147,6 +148,13 @@ def observe_deliveries(monkeypatch: pytest.MonkeyPatch) -> asyncio.Queue[str]:
 async def test_review_retry_and_duplicate_keep_one_result(review_stack, monkeypatch):
     compose, owner, _ = review_stack
     settings, rabbit = worker_connections(compose)
+    pytest.importorskip("opentelemetry.sdk.trace", reason="requires project-review-telemetry")
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from agenticsec.infrastructure.project_review.telemetry.otel import OpenTelemetryReviewTelemetry
+
+    sink = InMemorySpanExporter()
+    telemetry = OpenTelemetryReviewTelemetry(sink)
     roles = Roles()
     stop = asyncio.Event()
     observed = observe_deliveries(monkeypatch)
@@ -167,9 +175,16 @@ async def test_review_retry_and_duplicate_keep_one_result(review_stack, monkeypa
         async def read():
             return (await api.get(location)).raise_for_status().json()
 
-        async with asyncio.timeout(50), asyncio.TaskGroup() as group:
+        async with AsyncExitStack() as cleanup, asyncio.timeout(50), asyncio.TaskGroup() as group:
+            cleanup.push_async_callback(telemetry.close)
             group.create_task(
-                run_worker(settings, rabbit, stop, workflow=ReviewWorkflow(roles, roles, 1))
+                run_worker(
+                    settings,
+                    rabbit,
+                    stop,
+                    workflow=ReviewWorkflow(roles, roles, 1, telemetry=telemetry),
+                    telemetry=telemetry,
+                )
             )
             final = await until(read, lambda row: row["status"] in ("finished", "failed"), "review")
             assert final["status"] == "finished"
@@ -187,6 +202,14 @@ async def test_review_retry_and_duplicate_keep_one_result(review_stack, monkeypa
                     assert await publisher.publish(message) == "confirmed"
             assert await observed.get() == f"{review_id}:2"
             stop.set()
+        spans = sink.get_finished_spans()
+        assert len({span.context.trace_id for span in spans}) == 1
+        deliveries = [s for s in spans if s.name == "review.delivery"]
+        attempts = [s for s in spans if s.name == "review.attempt"]
+        assert [s.attributes["review.dispatch_generation"] for s in deliveries] == [1, 2, 2]
+        assert [s.attributes["review.attempt_count"] for s in attempts] == [1, 2]
+        assert len({s.context.span_id for s in attempts}) == 2
+        assert [s.parent.span_id for s in attempts] == [s.context.span_id for s in deliveries[:2]]
         assert await read() == final and roles.verifications == 2
         rows = await pool.fetch(
             "SELECT review_id, attempt_count, dispatch_generation FROM project_reviews"

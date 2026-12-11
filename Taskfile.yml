@@ -77,6 +77,11 @@ tasks:
     cmds:
       - task: project-review:llm-check
 
+  project-review:telemetry-check:
+    desc: Check Review trace structure, OTLP privacy and exporter outages locally
+    cmds:
+      - uv run --frozen --extra project-review-llm --extra project-review-telemetry pytest --no-cov -q tests/test_project_review_telemetry.py tests/test_project_review_worker.py tests/test_project_review_rabbitmq.py
+
   project-review:llm-check:
     desc: Check Project Review contracts and model adapters with the llm extra
     dir: services/project-review
