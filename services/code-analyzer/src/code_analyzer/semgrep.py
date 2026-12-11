@@ -88,7 +88,11 @@ class SemgrepCliScanner:
 
         def normalize() -> NormalizedSemgrepOutput:
             return normalize_semgrep_output(
-                parse_semgrep_output(raw.stdout), raw.exit_code, inventory, self.bundle.rule_ids
+                parse_semgrep_output(raw.stdout),
+                raw.exit_code,
+                inventory,
+                self.bundle.rule_ids,
+                rule_texts=self.bundle.rule_texts,
             )
 
         return await asyncio.to_thread(normalize)

@@ -10,7 +10,7 @@ import pytest
 
 from code_analyzer.application.ports.scanning import CliLimits, CliResult, SourceScanner
 from code_analyzer.bundle import BundlePin, SemgrepRuleBundle
-from code_analyzer.models import SemgrepFileIssue
+from code_analyzer.models import SemgrepFileIssue, SemgrepRuleText
 from code_analyzer.scope import SemgrepSource, SemgrepSourceInventory
 from code_analyzer.semgrep import SemgrepCliScanner
 from code_analyzer.semgrep_output import SemgrepOutputError
@@ -213,6 +213,38 @@ def test_scan_normalizes_file_diagnostics_off_event_loop(
     offload.assert_awaited_once()
     assert result.outcome == "partial"
     assert result.file_issues == (SemgrepFileIssue("app.py", "failed", ("rule_timeout",)),)
+
+
+def test_scan_uses_bundle_text_by_exact_id(tmp_path: Path, bundle: SemgrepRuleBundle) -> None:
+    bundle = replace(
+        bundle,
+        rule_ids=bundle.rule_ids | {"no-text"},
+        rule_texts={
+            "sample-rule": SemgrepRuleText(description="Pinned description"),
+            "prefix.no-text": SemgrepRuleText(title="Unmatched title"),
+        },
+    )
+    match = {
+        "path": "app.py",
+        "check_id": "sample-rule",
+        "start": {"line": 1},
+        "end": {"line": 1},
+        "extra": {"severity": "INFO", "message": "private-message"},
+    }
+    runner = _FakeRunner(
+        CliResult(0, _report(results=[match, match | {"check_id": "no-text"}]), b"")
+    )
+    scanner = SemgrepCliScanner(runner, tmp_path / "semgrep", bundle, _LIMITS)
+
+    result = asyncio.run(
+        scanner.scan(tmp_path / "tree", tmp_path / "runtime", _INVENTORY, max_target_bytes=10)
+    )
+
+    assert [(hit.rule_id, hit.title, hit.description) for hit in result.findings] == [
+        ("no-text", None, None),
+        ("sample-rule", None, "Pinned description"),
+    ]
+    assert "private-message" not in repr(result)
 
 
 def test_scan_cancellation_reaches_runner(tmp_path: Path, bundle: SemgrepRuleBundle) -> None:

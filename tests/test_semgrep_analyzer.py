@@ -16,7 +16,7 @@ from agenticsec.config import Settings
 from agenticsec.infrastructure.analyzers.cli import CliLimits
 from agenticsec.infrastructure.analyzers.workspace import WorkspaceLimits
 from agenticsec.project_runs.jobs import AnalyzerJob, CheckKind, RuleBundleRef, WorkerPool
-from agenticsec.project_runs.results import AnalyzerResult
+from agenticsec.project_runs.results import AnalyzerResult, FindingContext
 from agenticsec.project_runs.semgrep_profile import SEMGREP_CE_VERSION, SEMGREP_RULES, SEMGREP_STEP
 from agenticsec.project_runs.targets import SbomTarget, SourceTreeTarget, target_id
 from tests.fakes import DATABASE_DSN
@@ -27,8 +27,20 @@ IDS = {"attempt_id": UUID(int=3), "result_id": UUID(int=4)}
 PRIVATE = "private-test-marker-7103"
 PATH = "src/tests/check.py"
 RULE_FILES = (
-    ("checks/rule-pickle.yml", RULE, b"rules: []\n"),
-    ("checks/other.yml", "another-rule", b"rules: [] # other\n"),
+    (
+        "checks/rule-pickle.yml",
+        RULE,
+        b"""rules:
+  - id: python_deserialization_rule-pickle
+    metadata:
+      shortDescription: Review deserialization
+    message: |
+      Check which data is deserialized.
+
+      private-test-marker-7103
+""",
+    ),
+    ("checks/other.yml", "another-rule", b"rules: [{id: mismatched, message: Wrong rule}]\n"),
 )
 BUNDLE_MANIFEST = json.dumps(
     {
@@ -85,11 +97,15 @@ if mode == "coverage-gaps":
     paths["scanned"] += [skipped, failed]
     paths["skipped"] = [{"path": skipped, "reason": "minified"}]
     errors = [{"path": failed, "type": "Syntax error", "level": "warn", "code": 3}]
+check_id = "another-rule" if mode == "without-description" else "python_deserialization_rule-pickle"
 print(json.dumps({
     "version":"1.187.0", "engine_requested":"OSS",
     "results":[{"path":path,"start":{"line":2},"end":{"line":2},
-                "check_id":"python_deserialization_rule-pickle",
-                "extra":{"severity":"WARNING","lines":"private-test-marker-7103"}}],
+                "check_id":check_id,
+                "extra":{"severity":"WARNING",
+                         "message":"private-test-marker-7103-message",
+                         "lines":"private-test-marker-7103-lines",
+                         "metavars":{"$VALUE":{"abstract_content":"private-test-marker-7103-var"}}}}],
     "paths":paths,"errors":errors,"skipped_rules":[]
 }))
 """
@@ -201,6 +217,11 @@ async def test_verified_local_rules_and_only_selected_sources_reach_cli(
         2,
         "medium",
     )
+    assert hit.context == FindingContext(
+        origin="rule_bundle",
+        title="Review deserialization",
+        description="Check which data is deserialized.",
+    )
     engine, bundle = result.provenance
     assert (engine.kind, engine.version) == ("tool", "1.187.0")
     assert (bundle.kind, bundle.name, bundle.version, bundle.sha256) == (
@@ -211,6 +232,20 @@ async def test_verified_local_rules_and_only_selected_sources_reach_cli(
     )
     assert PRIVATE not in result.model_dump_json()
     assert not list(config["staging_root"].iterdir())
+
+
+async def test_valid_hit_without_matching_rule_text_has_no_context(
+    config, snapshot, tmp_path
+) -> None:
+    (tmp_path / "mode").write_text("without-description")
+    async with open_semgrep_analyzer(**config) as analyzer:
+        result = await analyzer.analyze(job(snapshot), snapshot, **IDS)
+
+    assert result.outcome == "completed" and result.coverage.checked == 1
+    (hit,) = result.findings
+    assert hit.rule_id == "another-rule"
+    assert hit.context is None and "context" not in hit.model_dump()
+    assert PRIVATE not in result.model_dump_json()
 
 
 async def test_catalog_opens_semgrep_with_pinned_default_bundle(config, snapshot, monkeypatch):

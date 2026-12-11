@@ -7,6 +7,8 @@ from typing import Literal, TypedDict
 import pytest
 
 from code_analyzer.bundle import BundlePin, SemgrepRuleBundle
+from code_analyzer.models import SemgrepRuleText
+from code_analyzer.runtime_files import open_default_bundle_root
 
 _BUNDLE_ID = "agenticsec-code"
 _BUNDLE_VERSION = "0.1.0"
@@ -33,6 +35,11 @@ class _BundleFiles:
     root: Path
     private_dir: Path
     manifest: _Manifest
+
+    def write_first_rule(self, content: bytes) -> None:
+        entry = self.manifest["rules"][0]
+        (self.root / entry["path"]).write_bytes(content)
+        entry["sha256"] = sha256(content).hexdigest()
 
     def write_manifest(self) -> BundlePin:
         content = json.dumps(self.manifest).encode()
@@ -89,6 +96,85 @@ def test_load_copies_exact_pinned_bytes_in_manifest_order(bundle_files: _BundleF
     assert tuple(config.read_bytes() for config in bundle.configs) == _RULE_BYTES
     assert bundle.languages == frozenset({"go", "python"})
     assert bundle.rule_ids == frozenset({"first", "second"})
+    assert not bundle.rule_texts
+
+
+def test_loads_description_from_pinned_rules_with_or_without_a_title(tmp_path: Path) -> None:
+    with open_default_bundle_root() as root:
+        manifest = (root / "bundle.json").read_bytes()
+        pin = BundlePin(
+            bundle_id=_BUNDLE_ID,
+            version=_BUNDLE_VERSION,
+            sha256=sha256(manifest).hexdigest(),
+            semgrep_ce_version=_CE_VERSION,
+        )
+        bundle = SemgrepRuleBundle.load(root, pin, tmp_path)
+
+    tls = bundle.rule_texts["go_crypto_rule-tlsversion"]
+    assert (
+        tls.title == "Selection of less-secure algorithm during negotiation ('algorithm downgrade')"
+    )
+    assert tls.description is not None
+    assert tls.description.startswith("TLS versions 1.1 and 1.0 were deprecated")
+    assert tls.description.endswith("decrypted if the TLS certificate was compromised.")
+    assert "Example" not in tls.description
+    assert bundle.rule_texts["gcm-static-iv"] == SemgrepRuleText(
+        description="GCM IV and key are both same source $KEY_BYTES"
+    )
+
+
+@pytest.mark.parametrize(
+    ("title", "message", "expected"),
+    [
+        (
+            "  Rule title\r\nsecond line  ",
+            " \r\n\r\nFirst\r\nline\r\n \r\nLater",
+            SemgrepRuleText("Rule title\nsecond line", "First\nline"),
+        ),
+        ("é" * 160, "é" * 1200, SemgrepRuleText("é" * 160, "é" * 1200)),
+        ({"text": "invalid"}, "First paragraph", SemgrepRuleText(description="First paragraph")),
+        ("title", 42, SemgrepRuleText(title="title")),
+        ("x" * 161, "First paragraph", SemgrepRuleText(description="First paragraph")),
+        ("title", "x" * 1201 + "\n\nLater", SemgrepRuleText(title="title")),
+        ("title\t", "Description\x00", None),
+        ("  ", "\n\n  ", None),
+    ],
+)
+def test_rule_text_is_normalized_independently_for_exact_id(
+    bundle_files: _BundleFiles, title: object, message: object, expected: SemgrepRuleText | None
+) -> None:
+    bundle_files.write_first_rule(
+        json.dumps(
+            {
+                "rules": [
+                    {"id": "prefix.first", "message": "Wrong rule"},
+                    {"id": "first", "message": message, "metadata": {"shortDescription": title}},
+                ]
+            }
+        ).encode()
+    )
+    pin = bundle_files.write_manifest()
+    bundle = SemgrepRuleBundle.load(bundle_files.root, pin, bundle_files.private_dir)
+
+    assert bundle.rule_texts == ({"first": expected} if expected is not None else {})
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"rules: [{id: another, message: Other rule}]",
+        b"rules: !custom [{id: first, message: Tagged}]",
+    ],
+)
+def test_does_not_attach_text_from_unmatched_or_unreadable_yaml(
+    bundle_files: _BundleFiles, content: bytes
+) -> None:
+    bundle_files.write_first_rule(content)
+    pin = bundle_files.write_manifest()
+    bundle = SemgrepRuleBundle.load(bundle_files.root, pin, bundle_files.private_dir)
+
+    assert not bundle.rule_texts
+    assert bundle.configs[0].read_bytes() == content
 
 
 def test_rejects_manifest_digest_mismatch_even_when_json_is_unchanged(
@@ -104,7 +190,9 @@ def test_rejects_manifest_digest_mismatch_even_when_json_is_unchanged(
 
 def test_rejects_yaml_digest_mismatch(bundle_files: _BundleFiles) -> None:
     pin = bundle_files.write_manifest()
-    (bundle_files.root / "checks/z.yml").write_bytes(b"rules: [] # first\n")
+    (bundle_files.root / "checks/z.yml").write_bytes(
+        b"rules: [{id: first, message: Unverified description}]\n"
+    )
 
     with pytest.raises(ValueError, match=r"^semgrep_rule_digest_mismatch$"):
         SemgrepRuleBundle.load(bundle_files.root, pin, bundle_files.private_dir)

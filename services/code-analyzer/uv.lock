@@ -8,6 +8,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "pydantic" },
+    { name = "ruamel-yaml" },
 ]
 
 [package.optional-dependencies]
@@ -25,6 +26,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "pydantic", specifier = ">=2.11,<3" },
+    { name = "ruamel-yaml", specifier = "==0.19.1" },
     { name = "semgrep", marker = "extra == 'semgrep'", specifier = "==1.187.0" },
 ]
 provides-extras = ["semgrep"]

@@ -1,5 +1,5 @@
 from collections import Counter, defaultdict
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, ValidationError
@@ -12,6 +12,7 @@ from code_analyzer.models import (
     ScanCoverage,
     SemgrepFileIssue,
     SemgrepFinding,
+    SemgrepRuleText,
     Severity,
 )
 from code_analyzer.scope import SemgrepSourceInventory
@@ -245,6 +246,8 @@ def normalize_semgrep_output(
     exit_code: int,
     inventory: SemgrepSourceInventory,
     allowed_rule_ids: Collection[str],
+    *,
+    rule_texts: Mapping[str, SemgrepRuleText] | None = None,
 ) -> NormalizedSemgrepOutput:
     selected = set(inventory.selected_paths)
     scanned = set(output.paths.scanned)
@@ -277,8 +280,17 @@ def normalize_semgrep_output(
         severity = _SEVERITIES.get(match.extra.severity)
         if severity is None:
             raise SemgrepOutputError("unknown_severity")
+        text = rule_texts.get(match.check_id) if rule_texts else None
         findings.append(
-            SemgrepFinding(match.path, match.start.line, match.end.line, match.check_id, severity)
+            SemgrepFinding(
+                match.path,
+                match.start.line,
+                match.end.line,
+                match.check_id,
+                severity,
+                title=text.title if text is not None else None,
+                description=text.description if text is not None else None,
+            )
         )
 
     for issue in inventory_skips(inventory):

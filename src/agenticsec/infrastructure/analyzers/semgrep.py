@@ -36,6 +36,7 @@ from agenticsec.project_runs.results import (
     FileCoverageDetail,
     FileLocation,
     Finding,
+    FindingContext,
     LanguageFileCoverage,
 )
 from agenticsec.project_runs.targets import SourceTreeTarget
@@ -220,6 +221,11 @@ class SemgrepAnalyzer:
                     location=FileLocation(
                         path=f.path, start_line=f.start_line, end_line=f.end_line
                     ),
+                    context=FindingContext(
+                        origin="rule_bundle", title=f.title, description=f.description
+                    )
+                    if f.title or f.description
+                    else None,
                 )
                 for f in normalized.findings
             )

@@ -12,6 +12,7 @@ from code_analyzer.models import (
     ScanCoverage,
     SemgrepFileIssue,
     SemgrepFinding,
+    SemgrepRuleText,
     Severity,
 )
 from code_analyzer.scope import SemgrepSource, SemgrepSourceInventory
@@ -114,8 +115,15 @@ def test_orders_findings_by_path_and_line() -> None:
     ],
 )
 def test_invalid_finding_rejects_the_whole_response(fields: dict[str, object], code: str) -> None:
+    raw = report() | {"results": [finding(), finding() | fields]}
     with pytest.raises(SemgrepOutputError, match=f"^{code}$"):
-        normalize(report() | {"results": [finding(), finding() | fields]})
+        normalize_semgrep_output(
+            parse_semgrep_output(json.dumps(raw).encode()),
+            0,
+            INVENTORY,
+            {"tls"},
+            rule_texts={"tls": SemgrepRuleText("TLS title"), "foreign": SemgrepRuleText("Other")},
+        )
 
 
 @pytest.mark.parametrize("exit_code", [0, 3])
@@ -342,7 +350,15 @@ def test_diagnostics_and_match_content_stay_out_of_results_and_logs(
         "skipped": [{"path": "a.go", "reason": "binary", "details": marker}],
     }
     parsed = parse_semgrep_output(json.dumps(raw).encode())
-    result = normalize_semgrep_output(parsed, 0, INVENTORY, {"tls"})
+    result = normalize_semgrep_output(
+        parsed,
+        0,
+        INVENTORY,
+        {"tls"},
+        rule_texts={"tls": SemgrepRuleText(title="TLS title", description="Pinned description")},
+    )
+    (match,) = result.findings
+    assert (match.title, match.description) == ("TLS title", "Pinned description")
     assert marker not in parsed.model_dump_json()
     assert marker not in repr(result)
     assert marker not in caplog.text

@@ -1,6 +1,6 @@
 import unicodedata
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Literal
 
@@ -19,6 +19,12 @@ def relative_path(path: str) -> str:
     return path
 
 
+@dataclass(frozen=True)
+class SemgrepRuleText:
+    title: str | None = None
+    description: str | None = None
+
+
 @dataclass(frozen=True, order=True)
 class SemgrepFinding:
     path: str
@@ -26,6 +32,8 @@ class SemgrepFinding:
     end_line: int
     rule_id: str
     severity: Severity
+    title: str | None = field(default=None, compare=False)
+    description: str | None = field(default=None, compare=False)
 
 
 @dataclass(frozen=True)
