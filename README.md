@@ -95,7 +95,11 @@ AGENTICSEC_ENABLED_PROJECT_PROFILES='[{"profile_id":"project-analysis","profile_
 | Grype | Один или несколько переданных SBOM в формате SPDX 2.3 JSON или CycloneDX 1.5/1.6 JSON. Для каждого различного SBOM планируется отдельное исполнение. |
 | Trivy Image | Ссылка на доступный OCI-образ по digest и выбранная платформа, например `linux/amd64`. В манифесте v2 платформа указывается в `origin.image_platform`. |
 
-Приём запусков для `project-pilot` v1 закрыт до регистрации Betterleaks.
+`project-pilot` v1 добавляет к `project-analysis` v1 поиск секретов Betterleaks
+по исходникам снимка. API проверяет метаданные профиля при старте. Secret-воркер
+проверяет готовность Scanner API, версии движка и правил, а в каждом ответе
+с результатом требует `X-Secret-Scanner-Coverage: betterleaks-file-v1`.
+Review для этого профиля работает в режиме `metadata_only` даже при excerpt grant.
 
 ### Проверочный запуск в Compose
 
@@ -109,6 +113,7 @@ AGENTICSEC_ENABLED_PROJECT_PROFILES='[{"profile_id":"project-analysis","profile_
 | `config-pilot` | `compose.project-scan-config.yml` | `project-worker-config` |
 | `supply-chain-pilot` | `compose.project-scan-supply-chain.yml` | `project-worker-dependencies`, `project-worker-image` |
 | `project-analysis` | `compose.project-scan-code.yml`, `compose.project-scan-config.yml`, `compose.project-scan-supply-chain.yml` | `project-worker-code`, `project-worker-config`, `project-worker-dependencies`, `project-worker-image` |
+| `project-pilot` | оверлеи `project-analysis` и `compose.project-scan-secret.yml` | потребители `project-analysis` и `project-worker-secret` |
 
 Пример для Code из корня checkout:
 
@@ -159,6 +164,112 @@ Supply Chain, как описано выше. Для пулов `dependencies` �
 PROJECT_SCAN_TEST_SUPPLY_CHAIN_DOCKER=1 \
   uv run --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan \
   pytest --no-cov -q tests/test_project_pipeline_supply_chain_live.py -k project_analysis
+```
+
+Чтобы проверить сохранённый Review для того же `project-analysis` v1, подготовьте
+те же образы воркеров и фикстуры. Для `SUPPLY_TEST_API` используйте локальный
+образ цели `project-review-runtime`, закреплённый по digest и собранный из этой
+рабочей копии. Из него запускаются API, `review-topology`, `review-sender` и
+`review-dlq`. Тест сверяет исходники пакета Review в контейнере API. Review-воркер
+работает внутри теста с локальными fake-ролями.
+
+```sh
+PROJECT_SCAN_TEST_SUPPLY_CHAIN_DOCKER=1 PROJECT_REVIEW_TEST_DOCKER=1 \
+  uv run --frozen --extra secret-scan --extra code-scan --extra config-scan \
+  --extra supply-chain-scan --extra project-review \
+  pytest --no-cov -q tests/test_project_pipeline_supply_chain_live.py \
+  -k test_project_analysis_to_review
+```
+
+#### Технические трассы Project Review в Langfuse
+
+Экспорт выключен по умолчанию. Для отправки трасс задайте в окружении
+`review-sender`, `review-worker` и `review-dlq` следующие переменные.
+
+| Переменная | Значение |
+| --- | --- |
+| `AGENTICSEC_REVIEW_TELEMETRY_ENABLED` | `true` включает экспорт в процессе |
+| `AGENTICSEC_REVIEW_OTLP_ENDPOINT` | Полный HTTPS URL, например `https://cloud.langfuse.com/api/public/otel/v1/traces`. Для локального приёмника доступен HTTP на loopback |
+| `LANGFUSE_PROJECT_ID` | Идентификатор проекта Langfuse |
+| `LANGFUSE_SECRET_KEY` | Секретный ключ проекта, передаваемый через окружение процесса |
+
+Экспортёр отправляет protobuf по OTLP/HTTP с Bearer-аутентификацией и
+заголовками `langfuse-project-id` и `x-langfuse-ingestion-version: 4`.
+При запуске вне Compose установите extra `project-review-telemetry` в дополнение
+к `project-review` для sender/DLQ или `project-review-llm` для воркера.
+[Интеграция OpenTelemetry с Langfuse](https://langfuse.com/integrations/native/opentelemetry).
+
+Для локальной приёмки выполните `task project-review:telemetry-check`.
+Тесты декодируют protobuf, принятый на loopback HTTP-порту, и проверяют
+поведение воркера при HTTP 503 и зависшем экспортёре. Ключи моделей для
+этой команды не требуются.
+
+Один UUID Review связывает публикации, доставки и попытки в одну трассу.
+Запрос модели отображается как generation с доступными счётчиками токенов,
+исполнение зарегистрированного инструмента — как tool. Экспортёр проверяет поля
+каждого span и отправляет их из ограниченной очереди в фоне. При ошибке настройки
+процесс продолжает обработку с пустым наблюдателем. При недоступности приёмника
+часть трасс может быть потеряна.
+
+#### Проверочный запуск project-pilot v1
+
+В отдельном Compose-проекте к четырём пулам `project-analysis` добавьте
+`compose.project-scan-secret.yml`. Явно задайте профиль и ёмкости трёх
+пулов, у которых по умолчанию нулевая ёмкость.
+
+```sh
+export COMPOSE_PROJECT_NAME=agenticsec-pilot-test
+export COMPOSE_FILE=docker-compose.yml:compose.project-scan.yml:compose.project-scan-code.yml:compose.project-scan-config.yml:compose.project-scan-supply-chain.yml:compose.project-scan-secret.yml
+export AGENTICSEC_ENABLED_PROJECT_PROFILES='[{"profile_id":"project-pilot","profile_version":1}]'
+export AGENTICSEC_PROJECT_PIPELINE__SECRET_CAPACITY=8
+export AGENTICSEC_PROJECT_PIPELINE__DEPENDENCIES_CAPACITY=8
+export AGENTICSEC_PROJECT_PIPELINE__IMAGE_CAPACITY=1
+```
+
+Для стенда настройте отдельные временные учётные данные, Bearer grant тестового
+проекта и Supply Chain фикстуры, как описано выше. Передайте отдельный HMAC-ключ
+в `PROJECT_SCAN_BETTERLEAKS_HMAC_KEY`. Его получает только `project-betterleaks`.
+Scanner API и Betterleaks слушают только во внутренних сетях. Secret-воркер
+читает снимки из тома с доступом read-only. Параметры `AGENTICSEC_BETTERLEAKS__*`
+в [.env.example](.env.example) описывают origin, клиентский тайм-аут и ожидаемые
+версии. Origin допускает HTTP(S), хост и необязательный порт.
+
+```sh
+docker compose --env-file /dev/null config --quiet
+docker compose --env-file /dev/null build app project-worker-code project-worker-config \
+  project-worker-dependencies project-worker-image project-worker-secret \
+  project-secret-scanner project-betterleaks
+docker compose --env-file /dev/null up -d project-worker-code project-worker-config \
+  project-worker-dependencies project-worker-image project-worker-secret project-sender project-dlq
+docker compose --env-file /dev/null exec -T rabbitmq rabbitmqctl list_queues -p project-scan name consumers
+docker compose --env-file /dev/null up -d --no-deps app
+```
+
+Для сквозной приёмки Scan → Review подготовьте локальные образы
+`SUPPLY_TEST_API` (target `project-review-runtime`), `SUPPLY_TEST_CODE`,
+`SUPPLY_TEST_CONFIG`, `SUPPLY_TEST_DEPENDENCIES`, `SUPPLY_TEST_IMAGE` и
+`SUPPLY_TEST_SECRET` (target `secret-worker`). Для `SUPPLY_TEST_SCANNER`
+используйте `services/secret-scanner/Dockerfile` с
+`BACKEND_EXTRAS="--extra client"`, для `SUPPLY_TEST_BETTERLEAKS` —
+`services/secret-scanner/scanners/Dockerfile.betterleaks` с контекстом
+`services/secret-scanner`. Все восемь переменных принимают локальные ссылки
+`repository@sha256:…` на образы из проверяемого checkout. Образы PostgreSQL,
+RabbitMQ и OCI registry закреплены в `tests/fixtures/supply_chain_live/compose.yml`.
+
+Также нужны `SUPPLY_TEST_RELEASE` с `bundle.json` и актуальными DB Trivy,
+Trivy Java и Grype, `PROJECT_SUPPLY_CHAIN_TLS_DIR` с `ca.crt`, `server.crt`
+и `server.key` для `registry.supply-chain.test`, и
+`SUPPLY_TEST_LAUNCHER_SHA256` от launcher из образов воркеров. При другом
+проверенном выпуске БД укажите его digest в `SUPPLY_TEST_DB_SHA256`. Архив
+исходников, SBOM, OCI и временные credentials создаёт тестовый стенд из
+фикстур. Review-воркер запускается в тесте с fake-ролями.
+
+```sh
+PROJECT_SCAN_TEST_SUPPLY_CHAIN_DOCKER=1 PROJECT_SCAN_TEST_SECRET_DOCKER=1 \
+  uv run --frozen --extra secret-scan --extra code-scan --extra config-scan \
+  --extra supply-chain-scan --extra project-review \
+  pytest --no-cov -q tests/test_project_pipeline_supply_chain_live.py \
+  -k test_project_pilot_to_review
 ```
 
 Для совместного запуска трёх отдельных пилотов добавьте все три оверлея в
@@ -351,10 +462,20 @@ PROJECT_REVIEW_TEST_EDUCATION_GATEWAY=1 uv run --project services/project-review
 PROJECT_REVIEW_TEST_EDUCATION_MEDIUM=1 uv run --project services/project-review --locked --extra llm pytest -q services/project-review/tests/test_education_gateway_live.py
 ```
 
+Для отдельной проверки OpenRouter на синтетическом отчёте задайте
+`OPENROUTER_API_KEY` и включите smoke-тест командой ниже. Тест использует
+`deepseek/deepseek-v4.1-flash` в режиме метаданных. Переменная
+`PROJECT_REVIEW_TEST_OPENROUTER_ENDPOINT` задаёт разрешённый маршрут
+(по умолчанию `deepinfra`).
+
+```bash
+PROJECT_REVIEW_TEST_OPENROUTER=1 uv run --env-file .env --project services/project-review --locked --extra llm pytest -q services/project-review/tests/test_education_gateway_live.py -k real_openrouter
+```
+
 Сквозной тест создаёт отдельный Compose-проект и запускает воркер с тестовыми ролями.
 
 ```bash
-PROJECT_REVIEW_TEST_DOCKER=1 uv run --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan --extra project-review-llm pytest --no-cov tests/test_project_review_pipeline_live.py
+PROJECT_REVIEW_TEST_DOCKER=1 uv run --frozen --extra secret-scan --extra code-scan --extra config-scan --extra supply-chain-scan --extra project-review-llm --extra project-review-telemetry pytest --no-cov tests/test_project_review_pipeline_live.py
 ```
 
 ## API

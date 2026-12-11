@@ -8,12 +8,12 @@ import pytest
 def block_real_model_http(monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
     if (
         request.module.__name__ == "test_education_gateway_live"
-        and os.environ.get("EDUCATION_GATEWAY_API_KEY", "").strip()
         and (
             "1"
             in (
                 os.getenv("PROJECT_REVIEW_TEST_EDUCATION_GATEWAY"),
                 os.getenv("PROJECT_REVIEW_TEST_EDUCATION_MEDIUM"),
+                os.getenv("PROJECT_REVIEW_TEST_OPENROUTER"),
             )
         )
     ) or find_spec("httpx2") is None:

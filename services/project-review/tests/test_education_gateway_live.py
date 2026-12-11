@@ -1,4 +1,4 @@
-"""Opt-in gateway check using only the embedded synthetic report."""
+"""Opt-in model provider checks using only the embedded synthetic report."""
 
 import asyncio
 import json
@@ -22,11 +22,6 @@ from project_review.infrastructure.pydantic_ai.recommendations import PydanticAI
 from project_review.infrastructure.pydantic_ai.settings import (
     ReviewModelSettings,
     RoleModelSettings,
-)
-
-pytestmark = pytest.mark.skipif(
-    not os.environ.get("EDUCATION_GATEWAY_API_KEY", "").strip(),
-    reason="requires EDUCATION_GATEWAY_API_KEY from the environment",
 )
 
 
@@ -72,6 +67,8 @@ class GatewayProbe(httpx2.AsyncHTTPTransport):
         super().__init__(retries=0, trust_env=False, limits=httpx2.Limits(max_connections=2))
         self._reasoning = reasoning
         self.observed_tool_result = False
+        self.last_status: int | None = None
+        self.transport_error: str | None = None
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         if str(request.url) != "https://ftii.llm.actcognitive.org/v1/chat/completions":
@@ -96,7 +93,13 @@ class GatewayProbe(httpx2.AsyncHTTPTransport):
             message["role"] == "tool" and message["tool_call_id"] in call_ids
             for message in body["messages"]
         )
-        return await super().handle_async_request(request)
+        try:
+            response = await super().handle_async_request(request)
+        except httpx2.TransportError as exc:
+            self.transport_error = type(exc).__name__
+            raise
+        self.last_status = response.status_code
+        return response
 
 
 @pytest.mark.parametrize(
@@ -109,7 +112,7 @@ class GatewayProbe(httpx2.AsyncHTTPTransport):
 async def test_real_gateway_tools_and_typed_review(
     reasoning: Literal["medium"] | None, flag: str
 ) -> None:
-    if os.getenv(flag) != "1":
+    if os.getenv(flag) != "1" or not os.environ.get("EDUCATION_GATEWAY_API_KEY"):
         pytest.skip(f"enable {flag} for this synthetic gateway check")
     evidence = RoleModelSettings(
         provider="education_gateway",
@@ -130,7 +133,40 @@ async def test_real_gateway_tools_and_typed_review(
                 max_groups=1,
             ).run(_synthetic_review())
     except (TimeoutError, PermanentRoleError, TransientRoleError, ReviewWorkflowError) as exc:
-        pytest.fail(f"Gateway smoke failed ({type(exc).__name__})", pytrace=False)
+        pytest.fail(
+            f"Gateway smoke failed ({type(exc).__name__}, HTTP={probe.last_status}, "
+            f"transport={probe.transport_error})",
+            pytrace=False,
+        )
     assert probe.observed_tool_result
     assert len(result.verdicts) == 1
     assert result.role_provenance[0].requested_model_id == "bonsai2-27b"
+
+
+@pytest.mark.skipif(
+    os.getenv("PROJECT_REVIEW_TEST_OPENROUTER") != "1" or not os.getenv("OPENROUTER_API_KEY"),
+    reason="requires an explicit OpenRouter synthetic smoke run",
+)
+async def test_real_openrouter_deepseek_flash_typed_review() -> None:
+    model = RoleModelSettings(
+        provider="openrouter",
+        model_id="deepseek/deepseek-v4.1-flash",
+        allowed_endpoints=(os.getenv("PROJECT_REVIEW_TEST_OPENROUTER_ENDPOINT", "deepinfra"),),
+        prompt_version=1,
+    )
+    try:
+        async with (
+            asyncio.timeout(90),
+            open_review_models(
+                ReviewModelSettings(evidence=model, recommendations=model)
+            ) as models,
+        ):
+            result = await ReviewWorkflow(
+                PydanticAIEvidenceVerifier(models.evidence, model),
+                PydanticAIRecommendationWriter(models.recommendations, model),
+                max_groups=1,
+            ).run(_synthetic_review())
+    except (TimeoutError, PermanentRoleError, TransientRoleError, ReviewWorkflowError) as exc:
+        pytest.fail(f"OpenRouter smoke failed ({type(exc).__name__})", pytrace=False)
+    assert len(result.verdicts) == 1
+    assert result.role_provenance[0].requested_model_id == model.model_id
