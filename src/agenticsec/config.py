@@ -369,6 +369,7 @@ class Settings(BaseSettings):
     supply_chain_dependencies: SupplyChainDependenciesSettings | None = None
     supply_chain_image: SupplyChainImageSettings | None = None
     project_pipeline: ProjectPipelineSettings = Field(default_factory=ProjectPipelineSettings)
+    project_demo_enabled: bool = False
     project_review: ProjectReviewSettings | None = None
     betterleaks: BetterleaksSettings | None = None
     semgrep: SemgrepSettings | None = None

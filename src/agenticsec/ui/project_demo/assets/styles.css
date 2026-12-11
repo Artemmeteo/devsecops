@@ -1,0 +1,237 @@
+:root {
+  color-scheme: light;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: #172936;
+  background: #edf2f3;
+  --surface: #fff;
+  --line: #c6d3d9;
+  --muted: #455965;
+  --accent: #00655d;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+main {
+  max-width: 70rem;
+  margin-inline: auto;
+  padding: clamp(1rem, 3vw, 2.5rem);
+}
+
+.page-header {
+  margin-bottom: 1.5rem;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+h1 {
+  font-size: clamp(1.75rem, 4vw, 2.5rem);
+  line-height: 1.2;
+}
+
+h2 {
+  margin-bottom: 0.5rem;
+  font-size: 1.125rem;
+}
+
+p {
+  color: var(--muted);
+}
+
+.page-header p {
+  margin-top: 0.35rem;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.results,
+form {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.panel {
+  padding: clamp(1rem, 2vw, 1.5rem);
+  border: 1px solid var(--line);
+  border-radius: 0.875rem;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+
+.snapshot h2 {
+  margin-bottom: 1rem;
+}
+
+.current-stage {
+  border-inline-start: 0.3rem solid var(--accent);
+  background: #f4fbf9;
+}
+
+.stage-name {
+  margin-bottom: 0.15rem;
+  color: var(--accent);
+  font-weight: 650;
+}
+
+.stage-actions button {
+  margin-top: 0.75rem;
+}
+
+.folder-drop {
+  padding: 0.75rem;
+  border: 1px dashed #81949e;
+  border-radius: 0.4rem;
+}
+
+.folder-drop button,
+#source-cancel {
+  margin-top: 0.5rem;
+}
+
+#source-summary {
+  font-weight: 600;
+}
+
+#excluded-files {
+  margin-top: 0.5rem;
+}
+
+#excluded-files summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+#excluded-files ul {
+  max-height: 8rem;
+  overflow: auto;
+}
+
+.execution,
+.review-entry {
+  margin-top: 0.9rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--line);
+}
+
+h3,
+h4 {
+  margin: 0.55rem 0 0.25rem;
+}
+
+.execution details {
+  margin-top: 0.55rem;
+}
+
+.execution summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.findings-table {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  min-width: 22rem;
+  border-collapse: collapse;
+}
+
+th,
+td {
+  padding: 0.45rem;
+  border-bottom: 1px solid var(--line);
+  text-align: start;
+  vertical-align: top;
+}
+
+.findings-table tr:target {
+  background: #e4f4f0;
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  scroll-margin-block: 1rem;
+}
+
+.review-entry a {
+  color: var(--accent);
+}
+
+label {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-weight: 600;
+}
+
+input,
+button {
+  padding: 0.55rem 0.75rem;
+  border: 1px solid #81949e;
+  border-radius: 0.4rem;
+  background: var(--surface);
+  color: inherit;
+  font: inherit;
+}
+
+input {
+  width: 100%;
+  min-width: 0;
+}
+
+.form-field {
+  min-width: 0;
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
+input[aria-invalid="true"] {
+  border-color: #9c2922;
+}
+
+.hint,
+.field-error {
+  font-size: 0.875rem;
+}
+
+.hint:not(:empty),
+.field-error:not(:empty) {
+  margin-top: 0.25rem;
+}
+
+.field-error {
+  color: #9c2922;
+}
+
+button {
+  justify-self: start;
+  font-weight: 650;
+}
+
+button:disabled {
+  border-color: var(--line);
+  background: #e8edef;
+  color: var(--muted);
+  cursor: not-allowed;
+}
+
+@media (max-width: 44rem) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

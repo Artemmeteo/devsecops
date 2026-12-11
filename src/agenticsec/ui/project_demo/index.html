@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Демонстрация анализа проекта · AgenticSec</title>
+  <link rel="stylesheet" href="/demo/assets/styles.css">
+  <script src="/demo/assets/app.js" type="module"></script>
+</head>
+<body>
+  <main>
+    <header class="page-header">
+      <h1>Анализ проекта</h1>
+      <p>Профиль <code>project-analysis</code> v1</p>
+    </header>
+
+    <div class="workspace">
+      <section class="panel snapshot" aria-labelledby="snapshot-heading">
+        <h2 id="snapshot-heading">Снимок проекта</h2>
+        <form id="snapshot-form" method="post" autocomplete="off">
+          <div class="form-field">
+            <label for="project-id">Идентификатор проекта</label>
+            <input id="project-id" name="project_id" type="text" required spellcheck="false">
+          </div>
+          <div class="form-field">
+            <label for="repository-id">Идентификатор репозитория</label>
+            <input id="repository-id" name="repository_id" type="text" required spellcheck="false">
+          </div>
+          <div class="form-field">
+            <label for="revision">Ревизия Git</label>
+            <input id="revision" name="revision" type="text" maxlength="64"
+                   pattern="[0-9a-f]{40}([0-9a-f]{24})?" aria-describedby="revision-hint"
+                   required spellcheck="false">
+            <p class="hint" id="revision-hint">Полный хеш коммита, 40 или 64 символа.</p>
+          </div>
+          <div class="form-field">
+            <label for="token">Bearer-токен</label>
+            <input id="token" name="token" type="password" maxlength="1024" required>
+          </div>
+          <div class="form-field">
+            <label for="archive">Архив исходников (.tar.gz)</label>
+            <input id="archive" name="archive" type="file" accept=".tar.gz,application/gzip"
+                   aria-describedby="archive-hint archive-error" disabled>
+            <p class="hint" id="archive-hint" aria-live="polite"></p>
+          </div>
+          <div class="folder-drop" id="folder-drop">
+            <p id="folder-hint">Перетащите папку проекта сюда или выберите её.</p>
+            <input id="folder" type="file" webkitdirectory hidden disabled>
+            <button type="button" id="folder-choose" aria-describedby="folder-hint archive-error" disabled>
+              Выбрать папку
+            </button>
+          </div>
+          <div>
+            <div role="status" aria-live="polite">
+              <p id="source-summary"></p>
+              <p class="hint" id="source-status"></p>
+            </div>
+            <details id="excluded-files" hidden>
+              <summary>Исключённые файлы</summary>
+              <ul tabindex="0" aria-label="Список исключённых файлов"></ul>
+            </details>
+            <p class="field-error" id="archive-error" aria-live="polite"></p>
+            <button type="button" id="source-cancel" hidden>Отменить подготовку</button>
+          </div>
+          <button id="scan-submit" type="submit" disabled aria-describedby="stage-status">Запустить анализ</button>
+        </form>
+      </section>
+
+      <div class="results">
+        <section class="panel current-stage" aria-labelledby="stage-heading">
+          <h2 id="stage-heading">Текущий этап</h2>
+          <div id="stage-status" role="status" aria-live="polite">
+            <p class="stage-name" id="stage-name">Подготовка снимка</p>
+            <p id="stage-detail">Заполните данные проекта и выберите архив или папку.</p>
+          </div>
+          <div class="stage-actions">
+            <button type="button" id="poll-stop" hidden>Остановить опрос</button>
+            <button type="button" id="poll-resume" hidden>Возобновить опрос</button>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="coverage-heading">
+          <h2 id="coverage-heading">Покрытие</h2>
+          <div id="coverage-content"><p>Ожидает отчёта анализа.</p></div>
+          <p id="coverage-message" class="hint" aria-live="polite"></p>
+        </section>
+
+        <section class="panel" aria-labelledby="findings-heading">
+          <h2 id="findings-heading">Находки</h2>
+          <div id="findings-content"><p>Ожидают отчёта анализа.</p></div>
+        </section>
+
+        <section class="panel" aria-labelledby="review-heading">
+          <h2 id="review-heading">Рекомендации Review</h2>
+          <p id="review-status" aria-live="polite">Проверяем настройки Review…</p>
+          <div class="stage-actions">
+            <button type="button" id="review-submit" hidden>Получить рекомендации</button>
+            <button type="button" id="review-resume" hidden>Возобновить опрос Review</button>
+          </div>
+          <div id="review-content"></div>
+        </section>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

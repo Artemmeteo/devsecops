@@ -9,6 +9,7 @@ from tempfile import TemporaryFile
 
 import asyncpg
 from fastapi import FastAPI
+from fastapi.staticfiles import StaticFiles
 
 from agenticsec import __version__
 from agenticsec.api.health import router as health_router
@@ -18,7 +19,7 @@ from agenticsec.api.snapshots import SnapshotUploads
 from agenticsec.api.snapshots import router as snapshots_router
 from agenticsec.api.version import router as version_router
 from agenticsec.bootstrap.analyzer_catalog import build_analyzer_catalog
-from agenticsec.config import Settings
+from agenticsec.config import Environment, Settings
 from agenticsec.db import (
     DatabasePoolFactory,
     close_database_pool,
@@ -151,6 +152,17 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
         from agenticsec.api.project_reviews import router as reviews_router
 
         application.include_router(reviews_router)
+    if settings.project_demo_enabled and settings.environment in (
+        Environment.development,
+        Environment.test,
+    ):
+        from agenticsec.api.project_demo import DEMO_DIRECTORY
+        from agenticsec.api.project_demo import router as demo_router
+
+        application.include_router(demo_router)
+        application.mount(
+            "/demo/assets", StaticFiles(directory=DEMO_DIRECTORY / "assets"), name="demo-assets"
+        )
     return application
 
 
