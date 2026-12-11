@@ -37,12 +37,12 @@ from project_review.application.ports.telemetry import (
     ToolValidationOutcome,
 )
 from project_review.application.workflow import ReviewWorkflow
-from project_review.infrastructure.pydantic_ai import evidence
-from project_review.infrastructure.pydantic_ai.evidence import PydanticAIEvidenceVerifier
-from project_review.infrastructure.pydantic_ai.providers import open_review_models
-from project_review.infrastructure.pydantic_ai.recommendations import PydanticAIRecommendationWriter
-from project_review.infrastructure.pydantic_ai.role_support import MAX_INPUT_BYTES
-from project_review.infrastructure.pydantic_ai.settings import (
+from project_review.infrastructure.agents import evidence, role_support
+from project_review.infrastructure.agents.evidence import PydanticAIEvidenceVerifier
+from project_review.infrastructure.agents.providers import open_review_models
+from project_review.infrastructure.agents.recommendations import PydanticAIRecommendationWriter
+from project_review.infrastructure.agents.role_support import MAX_INPUT_BYTES
+from project_review.infrastructure.agents.settings import (
     ReviewModelSettings,
     RoleModelSettings,
 )
@@ -467,6 +467,7 @@ async def test_writer_gets_all_citations_and_partial_config_without_read_tools(
         data = json.loads(prompt.content)
         assert data["verdict"] == {"verdict": "supported", "rationale": "Verified"}
         assert [item["ref"] for item in data["findings"]] == ["f1", "f2"]
+        assert all("context" not in item for item in data["findings"])
         coverage = data["coverage"]
         assert coverage["outcome"] == "partial"
         assert coverage["omissions"][0]["reason_code"] == "image_missing"
@@ -507,6 +508,84 @@ async def test_writer_gets_all_citations_and_partial_config_without_read_tools(
     )
 
 
+async def test_roles_fit_whole_context_blocks_in_ref_order(
+    review: m.ReviewInput, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    contexts = (
+        m.FindingContext(
+            origin="rule_bundle",
+            title="Title",
+            description="Rule\n" + "界" * 600,
+            remediation="Fix",
+        ),
+        m.FindingContext(origin="scanner_rule", description="界" * 1000),
+        m.FindingContext(origin="scanner_advisory", description="界" * 500),
+        m.FindingContext(origin="scanner_rule", title="Final rule"),
+    )
+    findings = tuple(
+        finding.model_copy(update={"context": context})
+        for finding, context in zip(review.report.executions[0].findings[:4], contexts, strict=True)
+    )
+    group = m.ReviewGroup(
+        group_id="g1", findings=findings, source_refs=tuple(finding.ref for finding in findings)
+    )
+    base = [
+        {
+            "rule_id": finding.rule_id,
+            "severity": finding.severity,
+            "location": finding.location.model_dump(),
+        }
+        for finding in findings
+    ]
+    refs = ["f1", "f2", "f3", "f4"]
+    expected_tools = [
+        item if ref == "f2" else item | {"context": context.model_dump()}
+        for ref, item, context in zip(refs, base, contexts, strict=True)
+    ]
+    # f2 fits alone but not after f1. Together f1, f3 and f4 use the exact verifier budget.
+    budget = len(json.dumps({"findings": expected_tools}, ensure_ascii=True, separators=(",", ":")))
+    monkeypatch.setattr(role_support, "MAX_INPUT_BYTES", budget)
+
+    async def verify(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        returns = request_parts(messages, ToolReturnPart)
+        if not returns:
+            return ModelResponse(parts=[ToolCallPart("get_finding", {"ref": ref}) for ref in refs])
+        assert [part.content for part in returns] == expected_tools
+        return evidence_output(info, refs)
+
+    async def write(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        (prompt,) = request_parts(messages, UserPromptPart)
+        assert isinstance(prompt.content, str) and len(prompt.content.encode()) <= budget
+        data = json.loads(prompt.content)
+        assert data["verdict"]["rationale"] == "Static evidence"
+        assert data["coverage"]["executions"]
+        assert data["findings"] == [
+            {"ref": ref} | (base[index] if ref == "f3" else expected_tools[index])
+            for index, ref in enumerate(refs)
+        ]
+        return ModelResponse(
+            parts=[
+                ToolCallPart(
+                    info.output_tools[0].name,
+                    {
+                        "priority": "low",
+                        "action": "Check the setting",
+                        "rationale": "Supported",
+                        "finding_refs": refs,
+                    },
+                )
+            ]
+        )
+
+    verdict, _ = await PydanticAIEvidenceVerifier(FunctionModel(verify), EVIDENCE).verify(
+        group, None
+    )
+    result, _ = await PydanticAIRecommendationWriter(FunctionModel(write), WRITER).recommend(
+        verdict, findings, m.ReviewCoverageSummary.from_report(review.report)
+    )
+    assert result.finding_refs == group.source_refs
+
+
 @pytest.mark.parametrize("scenario", ["input", "tokens", "tools"])
 async def test_evidence_budget_rejects_without_truncating(
     group: m.ReviewGroup,
@@ -526,8 +605,10 @@ async def test_evidence_budget_rejects_without_truncating(
             return result
         return ModelResponse(parts=[ToolCallPart("get_finding", {"ref": "f1"}) for _ in range(5)])
 
-    with pytest.raises(PermanentRoleError):
+    with pytest.raises(PermanentRoleError) as exc:
         await PydanticAIEvidenceVerifier(FunctionModel(model), EVIDENCE).verify(group, None)
+    if scenario == "input":
+        assert str(exc.value) == "review_role_input_too_large"
     assert calls == {"input": 0, "tokens": 1, "tools": 1}[scenario]
 
 
@@ -549,9 +630,10 @@ async def test_writer_rejects_oversize_or_incomplete_citations(
     writer = PydanticAIRecommendationWriter(FunctionModel(model), WRITER)
     summary = m.ReviewCoverageSummary.from_report(review.report)
     oversized = finding.model_copy(update={"rule_id": "x" * MAX_INPUT_BYTES})
-    for findings in ((), (oversized,)):
-        with pytest.raises(PermanentRoleError):
-            await writer.recommend(verdict, findings, summary)
+    with pytest.raises(PermanentRoleError, match=r"^review_role_failed$"):
+        await writer.recommend(verdict, (), summary)
+    with pytest.raises(PermanentRoleError, match=r"^review_role_input_too_large$"):
+        await writer.recommend(verdict, (oversized,), summary)
 
 
 @pytest.mark.parametrize(
@@ -958,12 +1040,32 @@ async def test_unavailable_range_allows_insufficient_evidence_without_writer(
     assert observation.model_dump(exclude={"duration_seconds"}) == {"outcome": "unavailable"}
 
 
-@pytest.mark.parametrize("outcome", ["completed", "partial", "failed"])
+@pytest.mark.parametrize(
+    ("outcome", "origin", "description"),
+    [
+        (
+            "completed",
+            "rule_bundle",
+            "Uncovered a GitHub Personal Access Token, potentially leading to unauthorized "
+            "repository access and sensitive content exposure.",
+        ),
+        ("completed", "rule_bundle", None),
+        ("partial", "scanner_rule", _MARKER),
+        ("partial", "scanner_advisory", _MARKER),
+        ("failed", "rule_bundle", None),
+    ],
+)
 async def test_pilot_roles_share_minimal_native_finding_projection(
-    review: m.ReviewInput, outcome: str, caplog: pytest.LogCaptureFixture
+    review: m.ReviewInput,
+    outcome: str,
+    origin: Literal["rule_bundle", "scanner_rule", "scanner_advisory"],
+    description: str | None,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.DEBUG)
     fingerprint = "hmac-sha256:synthetic:" + "a" * 64
+    fixture_value = "synthetic-secret-value"
+    source_line = f"synthetic_fixture_token = {fixture_value!r}"
     location = m.FileLocation(path="src/main.py", start_line=3, end_line=3)
     ordinary, native = review.report.executions
     ordinary_finding = ordinary.findings[0].model_copy(
@@ -975,6 +1077,9 @@ async def test_pilot_roles_share_minimal_native_finding_projection(
                 update={"execution_id": native.execution_id, "result_id": native.result_id}
             ),
             "status": "rule_match_not_validated",
+            "context": m.FindingContext(
+                origin=origin, title=_MARKER, description=description, remediation=_MARKER
+            ),
         }
     )
     checked = {"completed": 2, "partial": 1, "failed": 0}[outcome]
@@ -1011,19 +1116,22 @@ async def test_pilot_roles_share_minimal_native_finding_projection(
     class Reader:
         async def read_excerpt(self, scan: m.ScanRef, ref: m.ExcerptRef) -> m.SourceExcerpt:
             reads.append(ref)
-            return m.SourceExcerpt(ref=ref, text=f"{_MARKER} {fingerprint}")
+            return m.SourceExcerpt(ref=ref, text=f"{source_line}\n# {fingerprint}")
 
     def check_private(text: str, surface: str) -> None:
-        if _MARKER in text or fingerprint in text:
+        if any(value in text for value in (source_line, fixture_value, fingerprint, _MARKER)):
             pytest.fail(f"Private content in {surface}.", pytrace=False)
 
     def finding_metadata(is_native: bool) -> dict[str, object]:
         if is_native:
-            return {
+            metadata: dict[str, object] = {
                 "rule_id": "github-pat",
                 "severity": "unknown",
                 "status": "rule_match_not_validated",
             }
+            if origin == "rule_bundle" and description is not None:
+                metadata["context"] = {"origin": origin, "description": description}
+            return metadata
         return {
             "rule_id": "github-pat",
             "severity": ordinary_finding.severity,
@@ -1038,7 +1146,7 @@ async def test_pilot_roles_share_minimal_native_finding_projection(
         (summary,) = json.loads(prompt.content)["findings"]
         expected = finding_metadata("status" in summary)
         assert summary == {"ref": "f1"} | {
-            key: value for key, value in expected.items() if key != "location"
+            key: value for key, value in expected.items() if key not in {"location", "context"}
         }
         returns = request_parts(messages, ToolReturnPart)
         if not returns:

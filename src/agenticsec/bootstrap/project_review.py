@@ -1,5 +1,3 @@
-"""Launch the Project Review topology, sender, worker or dead-letter consumer."""
-
 import argparse
 import asyncio
 import logging
@@ -123,13 +121,13 @@ async def run_worker(
 
 async def run_llm_worker(settings: Settings, rabbit: RabbitSettings, stop: asyncio.Event) -> None:
     from project_review.application.workflow import ReviewWorkflow
-    from project_review.infrastructure.pydantic_ai.evidence import PydanticAIEvidenceVerifier
-    from project_review.infrastructure.pydantic_ai.prompts import role_instructions
-    from project_review.infrastructure.pydantic_ai.providers import open_review_models
-    from project_review.infrastructure.pydantic_ai.recommendations import (
+    from project_review.infrastructure.agents.evidence import PydanticAIEvidenceVerifier
+    from project_review.infrastructure.agents.prompts import role_instructions
+    from project_review.infrastructure.agents.providers import open_review_models
+    from project_review.infrastructure.agents.recommendations import (
         PydanticAIRecommendationWriter,
     )
-    from project_review.infrastructure.pydantic_ai.settings import ReviewWorkerSettings
+    from project_review.infrastructure.agents.settings import ReviewWorkerSettings
 
     from agenticsec.infrastructure.project_review.snapshot_evidence import SnapshotEvidenceReader
 

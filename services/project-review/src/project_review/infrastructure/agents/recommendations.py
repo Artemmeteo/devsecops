@@ -1,5 +1,3 @@
-"""Recommendation role with typed output and no report-reading tools."""
-
 from typing import Annotated, Literal
 
 from pydantic import JsonValue, StringConstraints
@@ -24,9 +22,8 @@ from .role_support import (
     LocalRefs,
     Rationale,
     ScopedFinding,
-    metadata_message,
+    project_findings,
     run_role,
-    scoped_findings,
     validate_citations,
 )
 from .settings import RoleModelSettings
@@ -114,13 +111,14 @@ class PydanticAIRecommendationWriter:
     ) -> tuple[Recommendation, RoleProvenance]:
         if verdict.verdict != "supported" or tuple(f.ref for f in findings) != verdict.finding_refs:
             raise PermanentRoleError()
-        scoped = scoped_findings(findings)
-        message = metadata_message(
-            {
+        coverage_data = _coverage_metadata(coverage)
+        scoped, message = project_findings(
+            findings,
+            lambda scoped: {
                 "verdict": {"verdict": verdict.verdict, "rationale": verdict.rationale},
                 "findings": [{"ref": ref, **finding.metadata} for ref, finding in scoped.items()],
-                "coverage": _coverage_metadata(coverage),
-            }
+                "coverage": coverage_data,
+            },
         )
         result, provenance = await run_role(
             self._agent,

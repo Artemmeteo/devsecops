@@ -253,7 +253,7 @@ def tool_reply(number, model, endpoint, tool, output):
 
 def install_mock_router(monkeypatch, respond):
     import httpx2
-    from project_review.infrastructure.pydantic_ai import providers
+    from project_review.infrastructure.agents import providers
 
     original = providers.open_review_models
 

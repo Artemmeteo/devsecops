@@ -1,5 +1,3 @@
-"""Project Pydantic AI hooks onto the Review telemetry contract."""
-
 from asyncio import CancelledError
 from collections.abc import Awaitable, Callable, Sequence
 from contextlib import suppress
@@ -157,7 +155,6 @@ class ReviewTracingCapability[DepsT](AbstractCapability[DepsT]):
                 outcome = "retry_requested"
                 raise
             except UnexpectedModelBehavior as exc:
-                # With tools: 0, the SDK rejects ModelRetry before building a retry message.
                 if isinstance(exc.__cause__, ModelRetry):
                     outcome = "retry_requested"
                 raise
@@ -220,7 +217,6 @@ class ReviewTracingCapability[DepsT](AbstractCapability[DepsT]):
                 outcome = "cancelled"
                 raise
             except ValidationError, ModelRetry, ToolRetryError:
-                # The SDK decides whether its retry signal can spend another request.
                 outcome = "retry_requested"
                 raise
             else:

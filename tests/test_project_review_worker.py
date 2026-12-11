@@ -232,7 +232,7 @@ async def test_worker_bootstrap_applies_current_policy_to_saved_mode(
         "pydantic_ai.models.function", reason="requires project-review-llm"
     )
     messages = pytest.importorskip("pydantic_ai.messages", reason="requires project-review-llm")
-    from project_review.infrastructure.pydantic_ai import providers
+    from project_review.infrastructure.agents import providers
 
     text = "synthetic-project-excerpt"
     project = claim.scan.project_id

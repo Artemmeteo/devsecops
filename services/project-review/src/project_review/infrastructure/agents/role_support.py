@@ -1,7 +1,6 @@
-"""Shared metadata projection and SDK boundary for review roles."""
-
 import json
 from asyncio import CancelledError
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import timedelta
 from math import isfinite
@@ -49,15 +48,30 @@ class ScopedFinding:
     metadata: dict[str, JsonValue]
 
 
-def scoped_findings(findings: tuple[ReviewFinding, ...]) -> dict[str, ScopedFinding]:
+def project_findings(
+    findings: tuple[ReviewFinding, ...],
+    payload: Callable[[dict[str, ScopedFinding]], dict[str, JsonValue]],
+) -> tuple[dict[str, ScopedFinding], str]:
     if len(findings) > MAX_FINDINGS:
         raise PermanentRoleError("review_role_input_too_large")
     if len({finding.ref for finding in findings}) != len(findings):
         raise PermanentRoleError()
-    return {
+    scoped = {
         f"f{index}": ScopedFinding(finding.ref, _finding_metadata(finding))
         for index, finding in enumerate(findings, start=1)
     }
+    message = metadata_message(payload(scoped))
+    for finding, item in zip(findings, scoped.values(), strict=True):
+        context = _finding_context(finding)
+        if context is None:
+            continue
+        item.metadata["context"] = context
+        candidate = _serialize_metadata(payload(scoped))
+        if len(candidate) <= MAX_INPUT_BYTES:
+            message = candidate
+        else:
+            del item.metadata["context"]
+    return scoped, message
 
 
 def _finding_metadata(finding: ReviewFinding) -> dict[str, JsonValue]:
@@ -87,8 +101,30 @@ def _finding_metadata(finding: ReviewFinding) -> dict[str, JsonValue]:
     return metadata
 
 
+def _finding_context(finding: ReviewFinding) -> dict[str, JsonValue] | None:
+    context = finding.context
+    if context is None:
+        return None
+    if finding.status == "rule_match_not_validated":
+        if context.origin == "rule_bundle" and context.description is not None:
+            return {"origin": context.origin, "description": context.description}
+        return None
+    block: dict[str, JsonValue] = {"origin": context.origin}
+    if context.title is not None:
+        block["title"] = context.title
+    if context.description is not None:
+        block["description"] = context.description
+    if context.remediation is not None:
+        block["remediation"] = context.remediation
+    return block
+
+
+def _serialize_metadata(data: dict[str, JsonValue]) -> str:
+    return json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+
+
 def metadata_message(data: dict[str, JsonValue]) -> str:
-    message = json.dumps(data, ensure_ascii=True, separators=(",", ":"))
+    message = _serialize_metadata(data)
     if len(message) > MAX_INPUT_BYTES:
         raise PermanentRoleError("review_role_input_too_large")
     return message

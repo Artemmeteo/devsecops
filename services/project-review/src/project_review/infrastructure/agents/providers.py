@@ -1,5 +1,3 @@
-"""Build both role models and own their shared provider connections."""
-
 import asyncio
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping

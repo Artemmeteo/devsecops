@@ -9,8 +9,8 @@ from pydantic_ai.models import ModelRequestParameters
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.openrouter import OpenRouterModel
 
-from project_review.infrastructure.pydantic_ai.providers import open_review_models
-from project_review.infrastructure.pydantic_ai.settings import (
+from project_review.infrastructure.agents.providers import open_review_models
+from project_review.infrastructure.agents.settings import (
     ReviewModelSettings,
     ReviewWorkerSettings,
     RoleModelSettings,

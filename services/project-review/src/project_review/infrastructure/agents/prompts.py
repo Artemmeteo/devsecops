@@ -1,5 +1,3 @@
-"""Versioned instructions kept separate from report data."""
-
 from project_review.models import Role
 
 _DATA = """

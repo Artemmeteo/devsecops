@@ -185,6 +185,7 @@ async def test_export_filter_rejects_unexpected_fields_and_metadata_in_a_mixed_b
 
 _PRIVATE = {
     "arguments": "probe-private-arguments",
+    "finding_context": "probe-private-rule-description",
     "excerpt": "probe-private-excerpt",
     "path": "probe-private-path.py",
     "response": "probe-private-model-response",
@@ -548,6 +549,8 @@ async def deliver_report(workflow, report, mode, telemetry):
             saved.append(store.complete.await_args.args[-1])
         else:
             store.fail.assert_awaited_once()
+            reason_code = store.fail.await_args.args[-1]
+            check_private(reason_code.encode())
 
     delivery.ack.side_effect = ack
     instance = worker(
@@ -574,12 +577,12 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
     httpx2 = pytest.importorskip("httpx2", reason="requires project-review-llm")
     from project_review import models as m
     from project_review.application.workflow import ReviewWorkflow
-    from project_review.infrastructure.pydantic_ai import evidence
-    from project_review.infrastructure.pydantic_ai.providers import open_review_models
-    from project_review.infrastructure.pydantic_ai.recommendations import (
+    from project_review.infrastructure.agents import evidence
+    from project_review.infrastructure.agents.providers import open_review_models
+    from project_review.infrastructure.agents.recommendations import (
         PydanticAIRecommendationWriter,
     )
-    from project_review.infrastructure.pydantic_ai.settings import (
+    from project_review.infrastructure.agents.settings import (
         ReviewModelSettings,
         RoleModelSettings,
     )
@@ -603,6 +606,7 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
     finding = m.ReviewFinding(
         ref=m.FindingRef(execution_id=execution_id, result_id=result_id, finding_id=uuid4()),
         rule_id="synthetic",
+        context=m.FindingContext(origin="scanner_rule", description=_PRIVATE["finding_context"]),
         severity="low",
         location=m.FileLocation(path=_PRIVATE["path"], start_line=3),
     )
@@ -633,7 +637,7 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
         async def read_excerpt(self, scan, ref):
             executions.append("read_excerpt")
             if scenario == "exception":
-                raise RuntimeError(_PRIVATE["exception"])
+                raise RuntimeError(f"{_PRIVATE['exception']} {_PRIVATE['finding_context']}")
             return m.SourceExcerpt(
                 ref=ref, text=_PRIVATE["excerpt"] + " " + _PRIVATE["fingerprint"]
             )
@@ -643,6 +647,7 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
         model = body["model"]
         requests.append(model)
         if model == writer.model_id:
+            assert _PRIVATE["finding_context"].encode() in request.content
             name = "submit_recommendation"
             args = {
                 "priority": "low",
@@ -668,6 +673,7 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
             name = "submit_evidence_verdict"
             args = {"verdict": "supported", "finding_refs": ["f1"]}
             if mode == "metadata_only":
+                assert _PRIVATE["finding_context"].encode() in request.content
                 args["rationale"] = _PRIVATE["response"]
             else:
                 if _PRIVATE["excerpt"].encode() not in request.content:

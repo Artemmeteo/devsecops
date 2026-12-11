@@ -1,5 +1,3 @@
-"""Immutable model selection for a review worker."""
-
 import os
 from typing import Annotated, Literal, Self
 

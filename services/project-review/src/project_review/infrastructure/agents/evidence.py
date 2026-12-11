@@ -1,5 +1,3 @@
-"""Evidence role backed by group-scoped evidence tools."""
-
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Literal
@@ -29,8 +27,8 @@ from .role_support import (
     Rationale,
     ScopedFinding,
     metadata_message,
+    project_findings,
     run_role,
-    scoped_findings,
     validate_citations,
 )
 from .settings import RoleModelSettings
@@ -159,9 +157,9 @@ class PydanticAIEvidenceVerifier:
     async def verify(
         self, group: ReviewGroup, excerpts: GroupExcerptAccess | None
     ) -> tuple[EvidenceVerdict, RoleProvenance]:
-        findings = scoped_findings(group.findings)
-        # Bound the entire addressable projection before exposing any tool results.
-        metadata_message({"findings": [item.metadata for item in findings.values()]})
+        findings, _ = project_findings(
+            group.findings, lambda scoped: {"findings": [item.metadata for item in scoped.values()]}
+        )
         message = metadata_message(
             {
                 "findings": [

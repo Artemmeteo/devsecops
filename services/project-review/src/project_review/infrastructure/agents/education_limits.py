@@ -1,5 +1,3 @@
-"""Process-local rolling budget for non-streaming chat completions."""
-
 import asyncio
 import time
 from collections import deque

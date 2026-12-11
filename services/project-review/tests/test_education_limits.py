@@ -6,9 +6,9 @@ import pytest
 from pydantic_ai import Agent
 from test_model_providers import GATEWAY, ask, response
 
-from project_review.infrastructure.pydantic_ai.education_limits import EducationTransport
-from project_review.infrastructure.pydantic_ai.providers import open_review_models
-from project_review.infrastructure.pydantic_ai.settings import ReviewModelSettings
+from project_review.infrastructure.agents.education_limits import EducationTransport
+from project_review.infrastructure.agents.providers import open_review_models
+from project_review.infrastructure.agents.settings import ReviewModelSettings
 
 
 class Clock:
