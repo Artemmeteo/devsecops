@@ -83,6 +83,29 @@ def test_multi_document_locations_and_module_declaration_are_preserved() -> None
     assert {f.path for f in local.findings} == {"modules/store/main.tf"}
 
 
+@pytest.mark.parametrize(
+    ("case", "rule_id", "count"),
+    [
+        ("bad", "DS-0002", 1),
+        ("multi", "KSV-0014", 2),
+        ("multi", "KSV-0017", 2),
+        ("local", "AWS-0086", 1),
+    ],
+)
+def test_release_failures_include_builtin_rule_text(case: str, rule_id: str, count: int) -> None:
+    result = normalize_trivy_report(0, report(case), fixture_plan(case))
+    expected = [
+        (check["Title"].strip(), check["Description"].strip(), check["Resolution"].strip())
+        for row in json.loads(fixture(case))["Results"]
+        for check in row.get("Misconfigurations", [])
+        if check["ID"] == rule_id and check["Status"] == "FAIL"
+    ]
+    assert len(expected) == count
+    assert [
+        (f.title, f.description, f.remediation) for f in result.findings if f.rule_id == rule_id
+    ] == expected
+
+
 def test_empty_results_and_zero_summary_are_not_evidence() -> None:
     document = json.loads(fixture("clean"))
     document["Results"][0]["MisconfSummary"]["Successes"] = 0
@@ -145,12 +168,15 @@ def test_invalid_lines_are_discarded_but_confirmed_file_is_retained(
     assert finding.path == "Dockerfile"
 
 
-def test_missing_coordinates_are_valid_and_free_text_is_discarded() -> None:
+def test_missing_coordinates_are_valid_and_unlisted_text_is_discarded() -> None:
     document = json.loads(fixture("bad"))
     check = document["Results"][0]["Misconfigurations"][0]
-    check.update(Message="private", Description="private", Title="private")
-    check["CauseMetadata"] = {"Code": {"Lines": [{"Content": "private"}]}, "Resource": "private"}
-    document["stderr"] = "private"
+    check["Message"] = "private-message"
+    check["CauseMetadata"] = {
+        "Code": {"Lines": [{"Content": "private-code"}]},
+        "Resource": "private-resource",
+    }
+    document["stderr"] = "private-diagnostic"
     parsed = parse_trivy_report(json.dumps(document))
     result = normalize_trivy_report(0, parsed, fixture_plan("bad"))
     assert result.outcome == "completed"
@@ -158,8 +184,43 @@ def test_missing_coordinates_are_valid_and_free_text_is_discarded() -> None:
         "rule_id": "DS-0002",
         "severity": "high",
         "path": "Dockerfile",
+        "title": check["Title"],
+        "description": check["Description"],
+        "remediation": check["Resolution"],
     }
     assert "private" not in parsed.model_dump_json() + result.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    ("alias", "field", "limit"),
+    [
+        ("Title", "title", 160),
+        ("Description", "description", 1200),
+        ("Resolution", "remediation", 400),
+    ],
+)
+def test_rule_text_is_validated_independently(alias: str, field: str, limit: int) -> None:
+    document = json.loads(fixture("bad"))
+    check = document["Results"][0]["Misconfigurations"][0]
+    plan = fixture_plan("bad")
+    expected = normalize_trivy_report(0, report("bad"), plan)
+    normalized = "é" * (limit - 2) + "\né"
+    for raw, value in [
+        ("  " + normalized.replace("\n", "\r\n") + "  ", normalized),
+        (normalized + "é", None),
+        ("  ", None),
+        (42, None),
+        ({"text": "invalid"}, None),
+        ("text\x00", None),
+        ("text\t", None),
+        ("text\r", None),
+        ("text\u202e", None),
+    ]:
+        check[alias] = raw
+        result = normalize_trivy_report(0, parse_trivy_report(json.dumps(document)), plan)
+        assert result.outcome == expected.outcome and result.coverage == expected.coverage
+        (finding,) = result.findings
+        assert finding.model_dump() == expected.findings[0].model_dump() | {field: value}
 
 
 @pytest.mark.parametrize(

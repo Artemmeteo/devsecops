@@ -32,6 +32,7 @@ from agenticsec.project_runs.results import (
     Coverage,
     FileLocation,
     Finding,
+    FindingContext,
     failed_result,
 )
 from agenticsec.project_runs.targets import SourceTreeTarget, target_id
@@ -242,6 +243,14 @@ class TrivyConfigAnalyzer:
                     location=FileLocation(
                         path=finding.path, start_line=finding.start_line, end_line=finding.end_line
                     ),
+                    context=FindingContext(
+                        origin="scanner_rule",
+                        title=finding.title,
+                        description=finding.description,
+                        remediation=finding.remediation,
+                    )
+                    if any((finding.title, finding.description, finding.remediation))
+                    else None,
                 )
                 for index, finding in enumerate(result.findings)
             ),

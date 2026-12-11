@@ -4,7 +4,7 @@ from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import uuid4
+from uuid import uuid4, uuid5
 
 import pytest
 from config_analyzer.models import ConfigScanLimits
@@ -25,7 +25,12 @@ from agenticsec.infrastructure.analyzers.trivy_config import (
 from agenticsec.project_inputs.models import BlobRef, Manifest, SourceFileRef
 from agenticsec.project_inputs.store import SnapshotIntegrityError
 from agenticsec.project_runs.jobs import AnalyzerJob, CheckKind, RuleBundleRef, WorkerPool
-from agenticsec.project_runs.results import AnalyzerResult, FileLocation, matches_job
+from agenticsec.project_runs.results import (
+    AnalyzerResult,
+    FileLocation,
+    FindingContext,
+    matches_job,
+)
 from agenticsec.project_runs.targets import SbomTarget, SourceTreeTarget, target_id
 from agenticsec.project_runs.trivy_profile import TRIVY_CONFIG_KEY
 from tests.fakes import DATABASE_DSN
@@ -106,7 +111,7 @@ def setup(tmp_path, monkeypatch):
         TrivyConfigSettings(
             executable=binary,
             limits=ConfigCliLimits(
-                timeout_seconds=12, max_stdout_bytes=20_000, max_stderr_bytes=4096
+                timeout_seconds=12, max_stdout_bytes=50_000, max_stderr_bytes=4096
             ),
         ),
     )
@@ -130,7 +135,7 @@ async def test_analyzer_runs_with_selected_targets_and_maps_findings(snapshot, s
         assert argv[1:4] == (str(Path(env["HOME"]).parent), str(binary), "config")
         assert set(env) == {"HOME", "TMPDIR"}
         assert limits.timeout_seconds == 12
-        assert limits.max_stdout_bytes == 20_000 and limits.max_stderr_bytes == 4096
+        assert limits.max_stdout_bytes == 50_000 and limits.max_stderr_bytes == 4096
         return CliResult(0, _docker_report(), b"")
 
     cli.side_effect = run
@@ -146,12 +151,81 @@ async def test_analyzer_runs_with_selected_targets_and_maps_findings(snapshot, s
     (finding,) = result.findings
     assert (finding.rule_id, finding.severity) == ("DS-0002", "high")
     assert finding.location == FileLocation(path="app/Dockerfile", start_line=2, end_line=2)
+    assert finding.finding_id == uuid5(result_id, "0")
+    assert finding.context is not None
+    assert finding.context.origin == "scanner_rule"
+    assert finding.context.title == "Image user should not be 'root'"
+    assert finding.context.description
+    assert finding.context.remediation == "Add 'USER <non root user name>' line to the Dockerfile"
     assert [(p.kind, p.version, p.sha256) for p in result.provenance] == [
         ("tool", "0.77.0", release.binary_sha256),
         ("rules", "0.77.0", None),
     ]
     assert len(snapshot.reads) == 1
     assert not list(staging.iterdir())
+
+
+async def test_kubernetes_descriptions_preserve_both_finding_locations(setup) -> None:
+    analyzer, _, _, _, cli = setup
+    path = "app/pods.yaml"
+    snapshot = FakeSnapshot({path: (FIXTURES / "inputs/multi/pods.yaml").read_bytes()})
+    document = json.loads((FIXTURES / "expected/multi.json").read_bytes())
+    (row,) = document["Results"]
+    row["Target"] = path
+    cli.return_value = CliResult(0, json.dumps(document).encode(), b"")
+    result_id = uuid4()
+    result = await analyzer.analyze(
+        _job(snapshot), snapshot, attempt_id=uuid4(), result_id=result_id
+    )
+
+    assert (result.outcome, result.reason_code) == ("partial", "inline_suppressions_unobservable")
+    assert result.coverage.checked == result.coverage.expected == 1
+    assert [finding.rule_id for finding in result.findings] == [
+        check["ID"] for check in row["Misconfigurations"]
+    ]
+    assert [finding.finding_id for finding in result.findings] == [
+        uuid5(result_id, str(index)) for index in range(len(row["Misconfigurations"]))
+    ]
+    for rule_id in ("KSV-0014", "KSV-0017"):
+        findings = [finding for finding in result.findings if finding.rule_id == rule_id]
+        assert [finding.location for finding in findings] == [
+            FileLocation(path=path, start_line=7, end_line=10),
+            FileLocation(path=path, start_line=18, end_line=21),
+        ]
+        assert [finding.context for finding in findings] == [
+            FindingContext(
+                origin="scanner_rule",
+                title=check["Title"],
+                description=check["Description"],
+                remediation=check["Resolution"],
+            )
+            for check in row["Misconfigurations"]
+            if check["ID"] == rule_id
+        ]
+
+
+async def test_invalid_rule_fields_and_private_cli_text_do_not_leak(snapshot, setup) -> None:
+    analyzer, _, _, _, cli = setup
+    document = json.loads(_docker_report())
+    (check,) = document["Results"][0]["Misconfigurations"]
+    check.update(Title=" ", Description="private-description\x00", Resolution=42)
+    check["Message"] = "private-message"
+    check["CauseMetadata"].update(
+        Code={"Lines": [{"Content": "private-code"}]}, Resource="private-resource"
+    )
+    cli.return_value = CliResult(
+        0, json.dumps(document).encode(), b"fixture\tWARN\tprivate-stderr\n"
+    )
+    result = await analyzer.analyze(_job(snapshot), snapshot, attempt_id=uuid4(), result_id=uuid4())
+
+    assert (result.outcome, result.reason_code) == ("partial", "inline_suppressions_unobservable")
+    assert result.coverage.checked == result.coverage.expected == 1
+    (finding,) = result.findings
+    assert finding.rule_id == "DS-0002"
+    assert finding.location == FileLocation(path="app/Dockerfile", start_line=2, end_line=2)
+    assert finding.context is None
+    assert "context" not in finding.model_dump()
+    assert "private-" not in result.model_dump_json()
 
 
 async def test_clean_dockerfile_reports_full_counts_with_inline_suppression_limitation(setup):

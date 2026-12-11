@@ -1,8 +1,16 @@
 import json
 from collections.abc import Collection
 from typing import Literal
+from unicodedata import category
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidatorFunctionWrapHandler,
+    field_validator,
+)
 
 from config_analyzer.models import (
     ConfigCoverage,
@@ -12,7 +20,10 @@ from config_analyzer.models import (
     ConfigSourceFile,
     CoverageReason,
     Outcome,
+    RuleDescription,
     RuleId,
+    RuleRemediation,
+    RuleTitle,
     Severity,
     TrivyFailure,
 )
@@ -52,6 +63,24 @@ class _Check(_DTO):
     severity: _Level = Field(alias="Severity")
     status: Literal["PASS", "FAIL"] = Field(alias="Status")
     cause: _Cause = Field(default_factory=_Cause, alias="CauseMetadata")
+    title: RuleTitle | None = Field(default=None, alias="Title")
+    description: RuleDescription | None = Field(default=None, alias="Description")
+    remediation: RuleRemediation | None = Field(default=None, alias="Resolution")
+
+    @field_validator("title", "description", "remediation", mode="wrap")
+    @classmethod
+    def normalize_text(cls, value: object, handler: ValidatorFunctionWrapHandler) -> str | None:
+        if not isinstance(value, str):
+            return None
+        text = value.replace("\r\n", "\n")
+        if any(char != "\n" and category(char) in {"Cc", "Cf", "Cs"} for char in text):
+            return None
+        text = text.strip()
+        try:
+            handler(text)
+        except ValidationError:
+            return None
+        return text
 
 
 class _Row(_DTO):
@@ -86,7 +115,7 @@ def _invalid_constant(_: str) -> None:
 
 
 def parse_trivy_report(data: bytes | str) -> TrivyReport:
-    """Validate the wire format and discard all free-text fields except the untrusted target."""
+    """Validate the wire format and retain only the target and allowlisted rule text."""
     try:
         document = json.loads(
             data, object_pairs_hook=_unique_fields, parse_constant=_invalid_constant
@@ -129,6 +158,9 @@ def _inspect_row(
                 path=file.path,
                 start_line=start,
                 end_line=end,
+                title=item.title,
+                description=item.description,
+                remediation=item.remediation,
             )
         )
     return findings, reasons

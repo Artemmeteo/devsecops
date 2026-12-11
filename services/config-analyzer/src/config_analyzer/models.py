@@ -82,6 +82,9 @@ class ConfigScanPlan(_Model):
 
 
 RuleId = Annotated[str, Field(pattern=r"^[A-Z]{2,6}-[0-9]{4}$")]
+RuleTitle = Annotated[str, Field(min_length=1, max_length=160)]
+RuleDescription = Annotated[str, Field(min_length=1, max_length=1200)]
+RuleRemediation = Annotated[str, Field(min_length=1, max_length=400)]
 type Severity = Literal["unknown", "low", "medium", "high", "critical"]
 type Outcome = Literal["completed", "partial", "skipped", "failed"]
 type CliFailure = Literal["cli_timeout", "cli_unavailable", "cli_output_limit"]
@@ -107,6 +110,9 @@ class ConfigFinding(_Model):
     path: RelativePath
     start_line: int | None = Field(default=None, ge=1)
     end_line: int | None = Field(default=None, ge=1)
+    title: RuleTitle | None = None
+    description: RuleDescription | None = None
+    remediation: RuleRemediation | None = None
 
     @model_validator(mode="after")
     def validate_range(self) -> Self:
