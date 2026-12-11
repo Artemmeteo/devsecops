@@ -1,0 +1,53 @@
+{
+  "findings": [
+    {
+      "analyzer_key": "semgrep.ce.1.187.0",
+      "path": "legacy_tls.go",
+      "rule_id": "go_crypto_rule-tlsversion",
+      "start_line": 9,
+      "end_line": 9
+    },
+    {
+      "analyzer_key": "semgrep.ce.1.187.0",
+      "path": "legacy_tls.go",
+      "rule_id": "go_crypto_rule-weakkeystrength",
+      "start_line": 13,
+      "end_line": 13
+    },
+    {
+      "analyzer_key": "trivy.config.v0.77.0.embedded.v1",
+      "path": "Dockerfile",
+      "rule_id": "DS-0002",
+      "start_line": 2,
+      "end_line": 2
+    },
+    {
+      "analyzer_key": "trivy.config.v0.77.0.embedded.v1",
+      "path": "pods.yaml",
+      "rule_id": "KSV-0014",
+      "start_line": 7,
+      "end_line": 10
+    },
+    {
+      "analyzer_key": "trivy.config.v0.77.0.embedded.v1",
+      "path": "pods.yaml",
+      "rule_id": "KSV-0014",
+      "start_line": 18,
+      "end_line": 21
+    },
+    {
+      "analyzer_key": "trivy.config.v0.77.0.embedded.v1",
+      "path": "pods.yaml",
+      "rule_id": "KSV-0017",
+      "start_line": 7,
+      "end_line": 10
+    },
+    {
+      "analyzer_key": "trivy.config.v0.77.0.embedded.v1",
+      "path": "pods.yaml",
+      "rule_id": "KSV-0017",
+      "start_line": 18,
+      "end_line": 21
+    }
+  ]
+}
