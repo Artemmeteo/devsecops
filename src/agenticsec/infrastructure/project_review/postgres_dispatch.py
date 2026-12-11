@@ -41,6 +41,8 @@ UPDATE project_review_outbox o SET publish_lease_token=gen_random_uuid(),
     publish_count=publish_count + (dispatch_deadline > clock_timestamp())::integer
 FROM ready WHERE (o.review_id, o.dispatch_generation)=(ready.review_id, ready.dispatch_generation)
 RETURNING o.review_id, o.dispatch_generation, o.publish_lease_token, o.publish_count,
+          floor(greatest(0, extract(epoch FROM clock_timestamp() - o.available_at) * 1000))::bigint
+              AS outbox_wait_ms,
           greatest(interval '0', least(o.dispatch_deadline, o.publish_lease_expires_at)
                                  - clock_timestamp()) AS publish_window
 """
@@ -108,6 +110,7 @@ class PostgresReviewOutboxStore:
                     dispatch_generation=row["dispatch_generation"],
                 ),
                 lease_token=row["publish_lease_token"],
+                outbox_wait_ms=row["outbox_wait_ms"],
                 publish_count=row["publish_count"],
                 publish_window=row["publish_window"],
             )

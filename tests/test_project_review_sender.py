@@ -13,6 +13,7 @@ from agenticsec.application.ports.project_review import (
     ReviewStoreError,
 )
 from agenticsec.services.project_review_sender import ReviewOutboxSender, ReviewSendResult
+from tests.project_review_telemetry import RecordingTelemetry
 
 
 @pytest.fixture
@@ -51,18 +52,33 @@ def publisher():
 async def test_publish_after_claim_and_settle_each_outcome(
     store, publisher, claim, outcome, count, delay, settlement
 ):
-    claim = claim.model_copy(update={"publish_count": count})
+    telemetry = RecordingTelemetry()
+    claim = claim.model_copy(update={"publish_count": count, "outbox_wait_ms": 123})
     store.claim_next.return_value = claim
     store.settle.return_value = settlement
 
     async def publish(message):
+        assert telemetry.active.get() == ("dispatch",)
         store.claim_next.assert_awaited_once()
         store.settle.assert_not_called()
         return outcome
 
     publisher.publish.side_effect = publish
-    sender = ReviewOutboxSender(store, publisher, max_retry_interval=timedelta(seconds=8))
+    sender = ReviewOutboxSender(
+        store, publisher, max_retry_interval=timedelta(seconds=8), telemetry=telemetry
+    )
     assert await sender.send_once() == ReviewSendResult(outcome=outcome, settlement=settlement)
+    [(name, fields, span)] = telemetry.observations
+    assert name == "dispatch"
+    assert fields == dict(
+        review_id=claim.message.review_id, dispatch_generation=1, outbox_wait_ms=123
+    )
+    assert (span.publish_outcome, span.settlement, span.status) == (
+        outcome,
+        settlement,
+        "completed",
+    )
+    assert 0 <= span.confirm_wait_ms <= span.duration_ms
     publisher.publish.assert_awaited_once_with(claim.message)
     store.settle.assert_awaited_once_with(claim, outcome, timedelta(seconds=delay))
 
@@ -168,3 +184,14 @@ async def test_stop_wakes_idle_sender(store, publisher):
 def test_sender_rejects_inverted_retry_bounds(store, publisher):
     with pytest.raises(ValueError, match="invalid_review_sender_interval"):
         ReviewOutboxSender(store, publisher, max_retry_interval=timedelta(milliseconds=10))
+
+
+async def test_settlement_error_preserves_confirmed_publish_observation(store, publisher):
+    telemetry = RecordingTelemetry()
+    store.settle.side_effect = ReviewStoreError("private storage detail")
+    publisher.publish.return_value = "confirmed"
+    with pytest.raises(ReviewStoreError):
+        await ReviewOutboxSender(store, publisher, telemetry=telemetry).send_once()
+    [(_, _, span)] = telemetry.observations
+    assert (span.status, span.publish_outcome, span.settlement) == ("error", "confirmed", None)
+    assert "private storage detail" not in span.model_dump_json()

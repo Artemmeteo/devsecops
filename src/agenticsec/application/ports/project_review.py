@@ -81,6 +81,7 @@ class ReviewJobMessage(ReviewModel):
 class ReviewOutboxClaim(ReviewModel):
     message: ReviewJobMessage
     lease_token: UUID = Field(repr=False)
+    outbox_wait_ms: int | None = Field(default=None, ge=0)
     publish_count: int = Field(ge=0)
     publish_window: timedelta = Field(ge=timedelta(0))
 

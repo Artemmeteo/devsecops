@@ -14,6 +14,7 @@ from agenticsec.application.ports.project_review import ReviewJobMessage
 from agenticsec.config import RabbitSettings
 from agenticsec.infrastructure.rabbitmq import project_review as amqp
 from agenticsec.infrastructure.rabbitmq import project_scan
+from tests.project_review_telemetry import RecordingTelemetry
 
 
 @pytest.fixture
@@ -147,6 +148,7 @@ async def test_open_publisher_classifies_confirm_and_builds_envelope(
     connection.channel.assert_called_once_with(publisher_confirms=True, on_return_raises=True)
     connection.channel.return_value.__aexit__.assert_awaited_once()
     (outgoing,) = exchange.publish.await_args.args
+    assert type(outgoing.headers[amqp.PUBLISHED_AT_HEADER]) is int
     assert outgoing.content_type == "application/json"
     assert outgoing.delivery_mode == aio_pika.DeliveryMode.PERSISTENT
     assert outgoing.message_id == f"{message.review_id}:2"
@@ -230,3 +232,78 @@ def test_decode_rejects_bad_envelope(settings, message, change, error):
     )
     with pytest.raises(ValueError, match=error):
         amqp.decode_review_delivery(packet, settings)
+
+
+@pytest.mark.parametrize(
+    "redelivered,header,delay",
+    [
+        (False, 900, 100),
+        (False, None, None),
+        (True, 900, None),
+        (False, True, None),
+        (False, "900", None),
+        (False, -1, None),
+        (False, 1001, None),
+    ],
+)
+async def test_delivery_latency_and_broker_settlement(
+    settings, message, monkeypatch, redelivered, header, delay
+):
+    telemetry = RecordingTelemetry()
+    monkeypatch.setattr(amqp, "time_ns", lambda: 1_000_000_000)
+    packet = AsyncMock()
+    packet.body = message.model_dump_json().encode()
+    packet.content_type = "application/json"
+    packet.message_id = amqp.message_id(message)
+    packet.redelivered = redelivered
+    packet.headers = {} if header is None else {amqp.PUBLISHED_AT_HEADER: header}
+
+    async def ack():
+        assert telemetry.active.get() == ("delivery",)
+        assert not telemetry.observations
+
+    packet.ack.side_effect = ack
+    await amqp.consume_delivery(
+        packet, AsyncMock(return_value="ack"), settings, telemetry=telemetry
+    )
+    [(name, fields, result)] = telemetry.observations
+    assert name == "delivery"
+    assert fields == dict(
+        review_id=message.review_id, dispatch_generation=2, publish_to_receive_ms=delay
+    )
+    assert (result.disposition, result.status) == ("ack", "completed")
+    packet.ack.assert_awaited_once()
+
+
+@pytest.mark.parametrize("disposition", ["ack", "reject", "requeue"])
+async def test_broker_failure_leaves_delivery_observation_unsuccessful(
+    settings, message, disposition
+):
+    telemetry = RecordingTelemetry()
+    packet = AsyncMock()
+    packet.body = message.model_dump_json().encode()
+    packet.content_type = "application/json"
+    packet.message_id = amqp.message_id(message)
+    packet.redelivered = True
+    failure = OSError("private broker detail")
+
+    async def fail(**kwargs):
+        assert telemetry.active.get() == ("delivery",)
+        raise failure
+
+    packet.ack.side_effect = packet.reject.side_effect = fail
+    with pytest.raises(OSError) as caught:
+        await amqp.consume_delivery(
+            packet,
+            AsyncMock(return_value=disposition),
+            settings.model_copy(update={"requeue_delay": 0.001}),
+            telemetry=telemetry,
+        )
+    assert caught.value is failure
+    if disposition == "ack":
+        packet.ack.assert_awaited_once_with()
+    else:
+        packet.reject.assert_awaited_once_with(requeue=disposition == "requeue")
+    [(_, _, span)] = telemetry.observations
+    assert (span.status, span.disposition) == ("error", disposition)
+    assert "private broker detail" not in span.model_dump_json()

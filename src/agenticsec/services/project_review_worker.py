@@ -20,9 +20,15 @@ from agenticsec.application.ports.project_review import (
     ReviewRunner,
     ReviewStoreError,
 )
+from agenticsec.application.ports.project_review_telemetry import (
+    NO_TELEMETRY,
+    AttemptObservation,
+    Disposition,
+    ProjectReviewTelemetry,
+    track,
+)
 from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
 
-type Disposition = Literal["ack", "reject", "requeue"]
 _LOG = logging.getLogger(__name__)
 
 
@@ -38,6 +44,7 @@ class ProjectReviewWorker:
         retry_delay: timedelta,
         allowed_metadata_projects: frozenset[str] | None = None,
         allowed_excerpt_projects: frozenset[str] = frozenset(),
+        telemetry: ProjectReviewTelemetry = NO_TELEMETRY,
         busy_wait: timedelta = timedelta(seconds=1),
         busy_poll_interval: timedelta = timedelta(milliseconds=200),
     ) -> None:
@@ -45,6 +52,7 @@ class ProjectReviewWorker:
             retry_delay, busy_wait
         ) < timedelta(0):
             raise ValueError("invalid_review_worker_interval")
+        self._telemetry = telemetry
         self._store = store
         self._reader = reader
         self._workflow = workflow
@@ -85,7 +93,15 @@ class ProjectReviewWorker:
             if isinstance(claim, ReviewExecutionClaim):
                 if claim.message != message:
                     return "requeue"
-                return await self._run_claim(claim)
+                with track(
+                    lambda: self._telemetry.attempt(
+                        review_id=message.review_id,
+                        dispatch_generation=message.dispatch_generation,
+                        attempt_count=claim.attempt_count,
+                    ),
+                    AttemptObservation(),
+                ) as span:
+                    return await self._run_claim(claim, span)
         except ReviewStoreError, OSError:
             return "requeue"
         return "ack" if claim in ("superseded", "finished", "failed") else "reject"
@@ -121,14 +137,19 @@ class ProjectReviewWorker:
             raise TimeoutError
         return result if isinstance(result, ReviewResult) else "invalid_review_result"
 
-    async def _run_claim(self, claim: ReviewExecutionClaim) -> Disposition:
+    async def _run_claim(
+        self, claim: ReviewExecutionClaim, span: AttemptObservation
+    ) -> Disposition:
         message, token = claim.message, claim.lease_token
         work = asyncio.create_task(self._execute(claim))
         try:
             while not work.done():
                 done, _ = await asyncio.wait((work,), timeout=self._renew_interval)
-                if not done and await self._store.renew(message, token) != "renewed":
-                    return "requeue"
+                if not done:
+                    renewal = await self._store.renew(message, token)
+                    span.renewal = renewal
+                    if renewal != "renewed":
+                        return "requeue"
         finally:
             if not work.done():
                 work.cancel()
@@ -147,23 +168,28 @@ class ProjectReviewWorker:
         except OSError:
             retry = "review_unavailable"
         except ReviewWorkflowError as exc:
-            return await self._fail(claim, exc.code)
+            return await self._fail(claim, span, exc.code)
         except PermanentRoleError:
-            return await self._fail(claim, "review_role_failed")
+            return await self._fail(claim, span, "review_role_failed")
         except Exception:  # noqa: BLE001 - role and reader errors can embed private input.
-            return await self._fail(claim, "review_execution_failed")
+            return await self._fail(claim, span, "review_execution_failed")
         else:
             if isinstance(result, str):
-                return await self._fail(claim, result)
+                return await self._fail(claim, span, result)
             status = await self._store.complete(message, token, result)
+            span.completion = status
             if status == "invalid_result":
-                return await self._fail(claim, "invalid_review_result")
+                return await self._fail(claim, span, "invalid_review_result")
             return "ack" if status == "finished" else "requeue"
         scheduled = await self._store.schedule_retry(message, token, retry, delay)
+        span.retry = scheduled
         return "ack" if scheduled in ("retry_scheduled", "failed") else "requeue"
 
-    async def _fail(self, claim: ReviewExecutionClaim, reason: str) -> Disposition:
+    async def _fail(
+        self, claim: ReviewExecutionClaim, span: AttemptObservation, reason: str
+    ) -> Disposition:
         status = await self._store.fail(claim.message, claim.lease_token, reason)
+        span.failure = status
         _LOG.info(
             "project_review review_id=%s stage=failure outcome=%s code=%s",
             claim.message.review_id,

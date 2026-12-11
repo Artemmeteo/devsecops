@@ -213,7 +213,9 @@ async def test_expired_delivery_fails_before_execution(pool, sender, worker, job
 async def test_worker_before_confirm_and_repeat_deliveries_preserve_completed_result(
     pool, sender, worker, job
 ):
+    await pool.execute("UPDATE project_review_outbox SET available_at=now()-interval '2 seconds'")
     publication = await sender.claim_next()
+    assert publication.outbox_wait_ms >= 2000
     claims = await asyncio.gather(*(worker.claim(job) for _ in range(5)))
     (owner,) = [claim for claim in claims if isinstance(claim, ReviewExecutionClaim)]
     assert claims.count("busy") == 4 and owner.attempt_count == 1
@@ -257,6 +259,7 @@ async def test_expired_execution_fences_all_writes_and_allows_budgeted_takeover(
     assert await worker.fail(job, first.lease_token, "late_failure") == "lease_lost"
     assert await worker.schedule_retry(job, first.lease_token, "timeout", NOW) == "lease_lost"
     second = await worker.claim(job)
+    assert first.message == second.message == job
     assert second.attempt_count == 2 and second.lease_token != first.lease_token
     assert await worker.complete(job, first.lease_token, result) == "lease_lost"
     await expire_execution(pool, job)
@@ -294,7 +297,10 @@ async def test_retry_insert_failure_rolls_back_then_new_generation_fences_old_de
     await pool.execute("UPDATE project_review_outbox SET available_at=now()")
     next_job = (await sender.claim_next()).message
     second = await worker.claim(next_job)
-    assert second.attempt_count == 2
+    assert (next_job.dispatch_generation, second.attempt_count) == (
+        job.dispatch_generation + 1,
+        first.attempt_count + 1,
+    )
     assert await worker.complete(job, second.lease_token, result_for(second)) == "lease_lost"
     assert (
         await worker.schedule_retry(next_job, second.lease_token, "review_timeout", NOW) == "failed"

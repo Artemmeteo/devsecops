@@ -6,6 +6,7 @@ from base64 import b64encode
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from http.client import HTTPConnection, HTTPSConnection
+from time import time_ns
 from urllib.parse import quote, unquote
 
 import aio_pika
@@ -24,14 +25,23 @@ from agenticsec.application.ports.project_review import (
     ReviewPublishOutcome,
     ReviewStoreError,
 )
+from agenticsec.application.ports.project_review_telemetry import (
+    NO_TELEMETRY,
+    DeadLetterObservation,
+    DeliveryObservation,
+    Disposition,
+    ProjectReviewTelemetry,
+    track,
+)
 from agenticsec.config import RabbitSettings
-from agenticsec.services.project_review_worker import Disposition, ProjectReviewWorker
+from agenticsec.services.project_review_worker import ProjectReviewWorker
 
 JOBS = "project.review.jobs.v1"
 DLX = "project.review.dlx.v1"
 QUEUE = "project.review"
 DLQ = "project.review.dlq"
 ROUTING_KEY = "review"
+PUBLISHED_AT_HEADER = "x-review-published-at-ms"
 _CONTENT_TYPE = "application/json"
 
 
@@ -121,6 +131,7 @@ class RabbitReviewPublisher:
         delivery = aio_pika.Message(
             body,
             message_id=message_id(message),
+            headers={PUBLISHED_AT_HEADER: time_ns() // 1_000_000},
             content_type=_CONTENT_TYPE,
             delivery_mode=aio_pika.DeliveryMode.PERSISTENT,
         )
@@ -181,22 +192,45 @@ def decode_review_delivery(
 type Handler = Callable[[ReviewJobMessage], Awaitable[Disposition | None]]
 
 
+def _publish_to_receive_ms(delivery: AbstractIncomingMessage) -> int | None:
+    if delivery.redelivered is not False:
+        return None
+    published = (delivery.headers or {}).get(PUBLISHED_AT_HEADER)
+    now = time_ns() // 1_000_000
+    if type(published) is int and 0 < published <= now:
+        return now - published
+    return None
+
+
 async def consume_delivery(
-    delivery: AbstractIncomingMessage, handler: Handler, settings: RabbitSettings
+    delivery: AbstractIncomingMessage,
+    handler: Handler,
+    settings: RabbitSettings,
+    *,
+    telemetry: ProjectReviewTelemetry = NO_TELEMETRY,
 ) -> None:
     try:
         message = decode_review_delivery(delivery, settings)
     except ValueError:
         await delivery.reject(requeue=False)
         return
-    disposition = await handler(message)
-    if disposition == "ack":
-        await delivery.ack()
-    elif disposition == "reject":
-        await delivery.reject(requeue=False)
-    elif disposition == "requeue":
-        await asyncio.sleep(settings.requeue_delay)
-        await delivery.reject(requeue=True)
+    with track(
+        lambda: telemetry.delivery(
+            review_id=message.review_id,
+            dispatch_generation=message.dispatch_generation,
+            publish_to_receive_ms=_publish_to_receive_ms(delivery),
+        ),
+        DeliveryObservation(),
+    ) as span:
+        disposition = await handler(message)
+        span.disposition = disposition
+        if disposition == "ack":
+            await delivery.ack()
+        elif disposition == "reject":
+            await delivery.reject(requeue=False)
+        elif disposition == "requeue":
+            await asyncio.sleep(settings.requeue_delay)
+            await delivery.reject(requeue=True)
 
 
 async def _consume(
@@ -205,6 +239,7 @@ async def _consume(
     name: str,
     handler: Handler,
     stop: asyncio.Event,
+    telemetry: ProjectReviewTelemetry = NO_TELEMETRY,
 ) -> None:
     async with connection.channel(publisher_confirms=False) as channel:
         await declare_topology(channel, settings)
@@ -222,7 +257,7 @@ async def _consume(
                     async for delivery in deliveries:
                         if stop.is_set():
                             break
-                        await consume_delivery(delivery, handler, settings)
+                        await consume_delivery(delivery, handler, settings, telemetry=telemetry)
                 finally:
                     if not stop.is_set():
                         closing.cancel()
@@ -234,8 +269,9 @@ async def consume_worker(
     worker: ProjectReviewWorker,
     *,
     stop: asyncio.Event,
+    telemetry: ProjectReviewTelemetry = NO_TELEMETRY,
 ) -> None:
-    await _consume(connection, settings, QUEUE, worker.handle, stop)
+    await _consume(connection, settings, QUEUE, worker.handle, stop, telemetry)
 
 
 async def consume_dead_letters(
@@ -244,17 +280,26 @@ async def consume_dead_letters(
     store: ReviewExecutionStore,
     *,
     stop: asyncio.Event,
+    telemetry: ProjectReviewTelemetry = NO_TELEMETRY,
 ) -> None:
     async def finalize(message: ReviewJobMessage) -> Disposition | None:
         while not stop.is_set():
             try:
-                outcome = await store.finalize_dead_letter(message)
+                with track(
+                    lambda: telemetry.dlq(
+                        review_id=message.review_id, dispatch_generation=message.dispatch_generation
+                    ),
+                    DeadLetterObservation(),
+                ) as span:
+                    outcome = await store.finalize_dead_letter(message)
+                    span.finalization = outcome
             except ReviewStoreError, OSError:
-                outcome = "busy"
-            if outcome in ("finished", "failed", "superseded"):
-                return "ack"
-            if outcome == "invalid_delivery":
-                return "reject"
+                pass  # Keep the unsettled delivery until storage recovers or the consumer stops.
+            else:
+                if outcome in ("finished", "failed", "superseded"):
+                    return "ack"
+                if outcome == "invalid_delivery":
+                    return "reject"
             try:
                 async with asyncio.timeout(settings.requeue_delay):
                     await stop.wait()
@@ -263,4 +308,4 @@ async def consume_dead_letters(
         # Channel closure returns this unsettled delivery to RabbitMQ.
         return None
 
-    await _consume(connection, settings, DLQ, finalize, stop)
+    await _consume(connection, settings, DLQ, finalize, stop, telemetry)
