@@ -1,5 +1,3 @@
-"""Sequential review of a Project Scan report."""
-
 from asyncio import CancelledError
 from time import monotonic
 

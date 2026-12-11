@@ -1,5 +1,3 @@
-"""Deterministic grouping and budget selection for Project Review findings."""
-
 import json
 import re
 from collections.abc import Sequence

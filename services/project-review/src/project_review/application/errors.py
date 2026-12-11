@@ -1,5 +1,3 @@
-"""Stable application errors for review callers."""
-
 from datetime import timedelta
 from typing import Literal
 

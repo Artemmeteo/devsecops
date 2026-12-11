@@ -1,5 +1,3 @@
-"""Readiness and composition for the dependencies and image worker pools."""
-
 import asyncio
 import os
 import platform

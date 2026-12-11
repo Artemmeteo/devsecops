@@ -1,5 +1,3 @@
-"""Asynchronous boundaries for report access and project review roles."""
-
 from typing import Literal, Protocol
 from uuid import UUID
 

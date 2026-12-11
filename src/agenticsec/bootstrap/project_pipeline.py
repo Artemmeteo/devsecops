@@ -1,5 +1,3 @@
-"""Launch the Project Scan sender, a pool worker, or the DLQ consumers."""
-
 import argparse
 import asyncio
 import logging

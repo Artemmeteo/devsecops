@@ -1,5 +1,3 @@
-"""Allowlisted observations from a Review run."""
-
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
 from typing import Annotated, Literal, NewType, Protocol

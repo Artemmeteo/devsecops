@@ -1,5 +1,3 @@
-"""Per-attempt excerpt budgets and group-scoped access to source evidence."""
-
 from dataclasses import dataclass
 from typing import Literal
 

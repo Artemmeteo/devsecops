@@ -35,6 +35,4 @@ class Analyzer(Protocol):
         *,
         attempt_id: UUID,
         result_id: UUID,
-    ) -> AnalyzerResult:
-        """Use the supplied IDs. Invalid input raises ValueError. Temporary failures can retry."""
-        ...
+    ) -> AnalyzerResult: ...
