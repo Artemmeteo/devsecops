@@ -326,7 +326,8 @@ async function runReview() {
         throw new DemoError("Результат Review не соответствует отчёту Scan.");
       }
       renderReviewResult(reviewContent, result, source.findingIndex);
-      reviewStatus.textContent = "Review завершён.";
+      reviewStatus.textContent = result.schema_version === 2 && result.outcome === "partial"
+        ? "Ревью выполнено частично" : "Review завершён.";
     }
     reviewRequest = undefined;
   } catch (error) {

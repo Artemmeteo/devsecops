@@ -222,6 +222,80 @@ test("links the complete finding reference and keeps model markup as text", asyn
   expect(unexpected).toEqual([]);
 });
 
+test("renders a finished Review v2 with partial assessments and recommendation gaps", async ({ page, baseURL }) => {
+  const reviewedResults = [
+    ...results,
+    reportResult("4", "semgrep.code", "THIRD-RULE"),
+    reportResult("5", "trivy.config", "FOURTH-RULE"),
+  ];
+  const [recommended, unavailable, gap, unprocessed] = reviewedResults.map(({ execution_id, result_id }) => ({
+    execution_id, result_id, finding_id: FINDING_ID,
+  }));
+  const excerpt = (finding_ref) => ({
+    finding_ref, path: "fixture.yml", start_line: 2, end_line: 2,
+  });
+  const rationale = "<i>Совпадение подтверждено.</i>";
+  const partialResult = {
+    schema_version: 2, review_id: REVIEW_ID, scan, workflow_version: 2, outcome: "partial",
+    coverage_summary: {
+      outcome: "completed", omissions: [],
+      executions: reviewedResults.map(({ execution_id, result_id, analyzer_key, target_id, outcome, reason_code }) => ({
+        execution_id, result_id, analyzer_key, target_id, outcome, reason_code, coverage,
+      })),
+    },
+    batches: [
+      { group_id: "config-a", batch_index: 1, assessments: [
+        { status: "assessed", finding_ref: recommended, verdict: "supported", rationale,
+          evidence_kind: "source_excerpt", excerpt_ref: excerpt(recommended) },
+        { status: "insufficient_context", finding_ref: unavailable, reason: "source_file_unavailable" },
+      ] },
+      { group_id: "config-b", batch_index: 1, assessments: [
+        { status: "assessed", finding_ref: gap, verdict: "supported", rationale: "Требуется исправление.",
+          evidence_kind: "source_excerpt", excerpt_ref: excerpt(gap) },
+        { status: "not_processed", finding_ref: unprocessed, reason: "review_deadline_exhausted" },
+      ] },
+    ],
+    recommendations: [{ group_id: "config-a", priority: "high", action: "Обновить конфигурацию.",
+      rationale: "Снизить риск.", finding_refs: [recommended], excerpt_refs: [excerpt(recommended)] }],
+    recommendation_gaps: [{ finding_ref: gap, reason: "review_token_budget_exhausted" }],
+    over_budget_groups: ["deferred"], role_provenance: [],
+  };
+  const { review, start, unexpected } = await openReport(page, baseURL, {
+    [`GET ${RUN_URL}/report`]: (route) => route.fulfill({ json: { ...report, results: reviewedResults } }),
+    [REVIEW_POST]: (route) => acceptReview(route),
+    [REVIEW_GET]: (route) => reviewStatus(route, "finished", { workflow_version: 2, result: partialResult }),
+  });
+  await start.click();
+  await expect(review.getByText("Ревью выполнено частично", { exact: true })).toBeVisible();
+  await expect(review).not.toContainText("Review завершён.");
+  await expect(review).toContainText("Групп за пределами бюджета: 1");
+  await expect(review.getByRole("heading", { name: "Проверенные находки без рекомендации" })).toBeVisible();
+  await expect(review.getByRole("heading", { name: "supported", exact: true })).toHaveCount(2);
+  await expect(review.locator("i")).toHaveCount(0);
+
+  for (const [label, rule] of [
+    ["Обновить конфигурацию.", "FIRST-RULE"],
+    [rationale, "FIRST-RULE"],
+    ["Недостаточно свидетельств", "SECOND-RULE"],
+    ["Требуется исправление.", "THIRD-RULE"],
+    ["Исчерпан лимит токенов.", "THIRD-RULE"],
+    ["Не обработано", "FOURTH-RULE"],
+  ]) {
+    const entry = review.getByRole("article").filter({ has: page.getByText(label, { exact: true }) });
+    const destination = page.getByRole("row", { name: new RegExp(rule) });
+    await expect(entry.getByRole("link", { name: new RegExp(rule) })).toHaveAttribute(
+      "href", `#${await destination.getAttribute("id")}`,
+    );
+  }
+  await expect(review.getByRole("article").filter({ hasText: "Недостаточно свидетельств" }))
+    .toContainText("Файл недоступен в снимке.");
+  await expect(review.getByRole("article").filter({ hasText: "Не обработано" }))
+    .toContainText("Истекло время, отведённое на ревью.");
+  await review.getByRole("article").filter({ hasText: "Исчерпан лимит токенов." }).getByRole("link").click();
+  await expect(page.locator("tr:target")).toContainText("THIRD-RULE");
+  expect(unexpected).toEqual([]);
+});
+
 for (const mismatch of ["status snapshot", "result run"]) {
   test(`rejects Review with a mismatched ${mismatch}`, async ({ page, baseURL }) => {
     const { review, start, unexpected } = await openReport(page, baseURL, {
