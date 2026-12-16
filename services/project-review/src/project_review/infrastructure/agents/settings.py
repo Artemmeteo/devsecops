@@ -3,6 +3,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import Field, SecretStr, model_validator
 
+from project_review.application.batching import CONTEXT_DEFAULT_OUTPUT_TOKENS
 from project_review.models import ModelId, ReviewModel, Version
 
 type ProviderName = Literal["openrouter", "education_gateway"]
@@ -17,6 +18,11 @@ class RoleModelSettings(ReviewModel):
     allowed_endpoints: tuple[Endpoint, ...] = ()
     reasoning_effort: Literal["medium"] | None = None
     max_output_tokens: int = Field(default=2048, gt=0, le=MAX_OUTPUT_TOKENS)
+
+    def for_context_role(self) -> Self:
+        if "max_output_tokens" in self.model_fields_set:
+            return self
+        return self.model_copy(update={"max_output_tokens": CONTEXT_DEFAULT_OUTPUT_TOKENS})
 
     @model_validator(mode="after")
     def validate_routing(self) -> Self:
@@ -54,7 +60,7 @@ ProjectId = Annotated[str, Field(min_length=1, max_length=256)]
 class ReviewWorkerSettings(ReviewModel):
     models: ReviewModelSettings
     allowed_projects: frozenset[ProjectId] = frozenset()
-    max_groups: int = Field(default=4, ge=0, le=16)
+    max_groups: int = Field(default=20, ge=0, le=20)
 
     @model_validator(mode="after")
     def validate_report_providers(self) -> Self:

@@ -1,7 +1,20 @@
 import os
 from importlib.util import find_spec
+from uuid import UUID
 
 import pytest
+
+from project_review.application.budget import (
+    InMemoryReviewBudgetLedger,
+    ReviewBudget,
+    ReviewBudgetLimits,
+)
+
+
+@pytest.fixture
+def budget() -> ReviewBudget:
+    limits = ReviewBudgetLimits()
+    return ReviewBudget(InMemoryReviewBudgetLedger(UUID(int=1), limits), limits)
 
 
 @pytest.fixture(autouse=True)

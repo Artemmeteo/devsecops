@@ -1,11 +1,11 @@
 import json
 from asyncio import CancelledError
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from math import isfinite
 from time import monotonic
-from typing import Annotated
+from typing import Annotated, Self
 
 import httpx2
 from pydantic import Field, JsonValue, StringConstraints, TypeAdapter, ValidationError
@@ -13,6 +13,8 @@ from pydantic_ai import Agent, AgentRunResult, ModelRetry
 from pydantic_ai.exceptions import AgentRunError, ModelConnectionError, ModelHTTPError, UserError
 from pydantic_ai.usage import UsageLimits
 
+from project_review.application.budget import ReviewBudget, ReviewBudgetExhausted
+from project_review.application.context import PreparedFinding
 from project_review.application.errors import PermanentRoleError, TransientRoleError
 from project_review.application.ports.telemetry import (
     NoOpReviewTelemetry,
@@ -22,6 +24,7 @@ from project_review.application.ports.telemetry import (
     ScopeOutcome,
     observe,
 )
+from project_review.application.role_inputs import MAX_FINDINGS, MAX_INPUT_BYTES, EvidenceInput
 from project_review.models import (
     FileLocation,
     FindingRef,
@@ -34,8 +37,6 @@ from project_review.models import (
 
 from .settings import RoleModelSettings
 
-MAX_INPUT_BYTES = 16 * 1024
-MAX_FINDINGS = 32
 LocalRef = Annotated[str, Field(pattern=r"^f[1-9][0-9]?$")]
 LocalRefs = Annotated[list[LocalRef], Field(min_length=1, max_length=MAX_FINDINGS)]
 Rationale = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)]
@@ -46,6 +47,30 @@ _REPORTED_MODEL = TypeAdapter(Annotated[ModelId, Field(max_length=200)])
 class ScopedFinding:
     ref: FindingRef
     metadata: dict[str, JsonValue]
+
+
+@dataclass
+class ContextRoleDeps:
+    evidence: EvidenceInput
+    source_lines: frozenset[str] = field(repr=False)
+    budget: ReviewBudget
+    charged_tokens: int | None = None
+
+    @classmethod
+    def from_findings(
+        cls, evidence: EvidenceInput, findings: tuple[PreparedFinding, ...], *, budget: ReviewBudget
+    ) -> Self:
+        source_lines = frozenset(
+            line
+            for item in findings
+            if item.excerpt is not None
+            for raw_line in item.excerpt.text.split("\n")
+            if len(line := raw_line.strip()) >= 16
+        )
+        return cls(evidence, source_lines, budget)
+
+    def quotes_source(self, text: str) -> bool:
+        return "```" in text or "~~~" in text or any(line in text for line in self.source_lines)
 
 
 def project_findings(
@@ -150,6 +175,8 @@ async def _run_agent[Deps, Output](
 ) -> AgentRunResult[Output]:
     try:
         return await agent.run(message, deps=deps, usage_limits=limits)
+    except ReviewBudgetExhausted:
+        raise
     except ModelHTTPError as exc:
         if exc.status_code == 429:
             failure = TransientRoleError(_retry_after(exc))
@@ -202,6 +229,9 @@ async def run_role[Deps, Output](
             result = await _run_agent(agent, message, deps, limits)
         except CancelledError:
             outcome, error_code = "cancelled", None
+            raise
+        except ReviewBudgetExhausted as exc:
+            error_code = exc.code
             raise
         except TransientRoleError:
             error_code = "review_role_unavailable"

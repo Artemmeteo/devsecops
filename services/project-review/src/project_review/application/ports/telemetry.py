@@ -5,7 +5,14 @@ from typing import Annotated, Literal, NewType, Protocol
 from pydantic import Field
 
 from project_review.application.errors import WorkflowErrorCode
-from project_review.models import DataMode, ModelId, ReviewModel, Role, Version
+from project_review.models import (
+    DataMode,
+    ModelId,
+    ReviewModel,
+    ReviewNotProcessedReason,
+    Role,
+    Version,
+)
 
 type TelemetryProvider = Literal["openrouter", "education_gateway"]
 ToolName = NewType("ToolName", str)
@@ -13,10 +20,16 @@ type ToolExecutionOutcome = Literal["ok", "unavailable", "retry_requested", "err
 type ToolValidationOutcome = Literal["invalid_arguments"]
 type OutputStage = Literal["validation", "processing"]
 type ScopeOutcome = Literal["completed", "failed", "cancelled"]
+type WorkflowOutcome = ScopeOutcome | Literal["partial"]
 type RetryableScopeOutcome = ScopeOutcome | Literal["retry_requested"]
-type RoleErrorCode = Literal["review_role_unavailable", "review_role_failed", "unexpected_error"]
+type RoleErrorCode = (
+    Literal["review_role_unavailable", "review_role_failed", "unexpected_error"]
+    | ReviewNotProcessedReason
+)
 type WorkflowObservationErrorCode = WorkflowErrorCode | RoleErrorCode | Literal["review_timeout"]
-type ModelRequestErrorCode = Literal["model_unavailable", "model_request_failed"]
+type ModelRequestErrorCode = (
+    Literal["model_unavailable", "model_request_failed"] | ReviewNotProcessedReason
+)
 type TelemetryScope[T] = AbstractContextManager[Callable[[T], None] | None]
 Count = Annotated[int, Field(ge=0)]
 
@@ -26,7 +39,7 @@ class _Observation[Outcome](ReviewModel):
     outcome: Outcome
 
 
-class WorkflowObservation(_Observation[ScopeOutcome]):
+class WorkflowObservation(_Observation[WorkflowOutcome]):
     processed_groups: Count
     deferred_groups: Count
     error_code: WorkflowObservationErrorCode | None = None
@@ -41,6 +54,7 @@ class RoleObservation(_Observation[ScopeOutcome]):
 class ModelRequestObservation(_Observation[RetryableScopeOutcome]):
     input_tokens: Count | None = None
     output_tokens: Count | None = None
+    charged_tokens: Count | None = Field(default=None, exclude_if=lambda value: value is None)
     error_code: ModelRequestErrorCode | None = None
 
 
@@ -54,7 +68,7 @@ class OutputObservation(_Observation[RetryableScopeOutcome]):
 
 class ReviewTelemetry(Protocol):
     def workflow(
-        self, *, data_mode: DataMode, workflow_version: Version
+        self, *, data_mode: DataMode | None, workflow_version: Version
     ) -> TelemetryScope[WorkflowObservation]: ...
 
     def role(
@@ -78,7 +92,7 @@ class ReviewTelemetry(Protocol):
 
 class NoOpReviewTelemetry:
     def workflow(
-        self, *, data_mode: DataMode, workflow_version: Version
+        self, *, data_mode: DataMode | None, workflow_version: Version
     ) -> TelemetryScope[WorkflowObservation]:
         return nullcontext()
 

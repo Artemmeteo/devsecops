@@ -27,6 +27,7 @@ from pydantic_ai.exceptions import (
 from pydantic_ai.messages import ModelResponse, ToolCallPart
 from pydantic_ai.models import ModelRequestContext
 
+from project_review.application.budget import ReviewBudgetExhausted
 from project_review.application.ports.telemetry import (
     ModelRequestErrorCode,
     ModelRequestObservation,
@@ -41,6 +42,7 @@ from project_review.application.ports.telemetry import (
 )
 from project_review.models import Role
 
+from .role_support import ContextRoleDeps
 from .settings import RoleModelSettings
 
 
@@ -63,6 +65,9 @@ class ReviewTracingCapability[DepsT](AbstractCapability[DepsT]):
         if tool_def.kind == "output":
             return None
         return self._tool_names.get(tool_def.name)
+
+    def _charged_tokens(self, ctx: RunContext[DepsT]) -> int | None:
+        return None
 
     @override
     async def wrap_model_request(
@@ -92,12 +97,16 @@ class ReviewTracingCapability[DepsT](AbstractCapability[DepsT]):
                     error_code=error_code,
                     input_tokens=usage.input_tokens if usage is not None else None,
                     output_tokens=usage.output_tokens if usage is not None else None,
+                    charged_tokens=self._charged_tokens(ctx),
                 )
 
             try:
                 response = await handler(request_context)
             except CancelledError:
                 outcome, error_code = "cancelled", None
+                raise
+            except ReviewBudgetExhausted as exc:
+                error_code = exc.code
                 raise
             except ModelRetry:
                 outcome, error_code = "retry_requested", None
@@ -228,3 +237,25 @@ class ReviewTracingCapability[DepsT](AbstractCapability[DepsT]):
                         duration_seconds=monotonic() - started, outcome=outcome
                     )
                 )
+
+
+class ContextRoleTracingCapability(ReviewTracingCapability[ContextRoleDeps]):
+    @override
+    def _charged_tokens(self, ctx: RunContext[ContextRoleDeps]) -> int | None:
+        return ctx.deps.charged_tokens
+
+    @override
+    async def on_output_validate_error(
+        self,
+        ctx: RunContext[ContextRoleDeps],
+        *,
+        output_context: OutputContext,
+        output: RawOutput,
+        error: ValidationError | ModelRetry,
+    ) -> object:
+        # Default schema retry feedback may include the invalid output.
+        code = {
+            "evidence_verifier": "invalid_evidence_output",
+            "recommendation_writer": "invalid_recommendation_output",
+        }[self._role]
+        raise ModelRetry(code) from None

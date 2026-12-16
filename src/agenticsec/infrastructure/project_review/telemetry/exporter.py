@@ -70,7 +70,7 @@ _SCHEMAS: dict[str, tuple[set[str], set[str], type[BaseModel] | None]] = {
     ),
     "review.model_request": (
         {"role", "provider", "model_id"},
-        _RESULT | {"input_tokens", "output_tokens", "error_code"},
+        _RESULT | {"input_tokens", "output_tokens", "charged_tokens", "error_code"},
         ModelRequestObservation,
     ),
     "review.tool": ({"role", "tool"}, _RESULT, ToolExecutionObservation),

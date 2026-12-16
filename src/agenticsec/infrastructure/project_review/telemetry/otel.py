@@ -178,7 +178,7 @@ class OpenTelemetryReviewTelemetry(ProjectReviewTelemetry, ReviewTelemetry):
         return self._span("review.dlq", root=review_id, dispatch_generation=dispatch_generation)
 
     def workflow(
-        self, *, data_mode: DataMode, workflow_version: Version
+        self, *, data_mode: DataMode | None, workflow_version: Version
     ) -> TelemetryScope[WorkflowObservation]:
         return self._span("review.workflow", data_mode=data_mode, workflow_version=workflow_version)
 

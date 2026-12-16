@@ -52,6 +52,30 @@ OK = dict(duration_seconds=0.1, outcome="completed")
 MARKER = "private-marker"
 
 
+async def test_exports_numeric_budget_charge_and_safe_deadline_code():
+    sink = InMemorySpanExporter()
+    telemetry = OpenTelemetryReviewTelemetry(sink, models=MODEL_IDS)
+    try:
+        with telemetry.attempt(
+            review_id=uuid4(), dispatch_generation=1, attempt_count=1
+        ) as attempt:
+            with telemetry.model_request(**ROLE) as record:
+                record(
+                    ModelRequestObservation(
+                        duration_seconds=0.1,
+                        outcome="failed",
+                        charged_tokens=4661,
+                        error_code="review_deadline_exhausted",
+                    )
+                )
+            attempt(AttemptObservation(status="completed"))
+    finally:
+        await telemetry.close()
+    (span,) = (span for span in sink.get_finished_spans() if span.name == "review.model_request")
+    assert span.attributes["review.charged_tokens"] == 4661
+    assert span.attributes["review.error_code"] == "review_deadline_exhausted"
+
+
 async def test_trace_follows_review_across_process_providers_attempts_and_tasks():
     sinks = [InMemorySpanExporter() for _ in range(3)]
     sender, worker, dlq = [OpenTelemetryReviewTelemetry(s, models=MODEL_IDS) for s in sinks]

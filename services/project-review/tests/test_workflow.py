@@ -44,7 +44,7 @@ class RecordingTelemetry(NoOpReviewTelemetry):
     def __init__(self, fail_at: TelemetryStep | None = None) -> None:
         self.fail_at = fail_at
         self.steps: list[TelemetryStep] = []
-        self.workflows: list[tuple[m.DataMode, int]] = []
+        self.workflows: list[tuple[m.DataMode | None, int]] = []
         self.roles: list[tuple[m.Role, TelemetryProvider, str, int]] = []
         self.workflow_observations: list[WorkflowObservation] = []
         self.role_observations: list[RoleObservation] = []
@@ -65,7 +65,7 @@ class RecordingTelemetry(NoOpReviewTelemetry):
         self._step("close")
 
     def workflow(
-        self, *, data_mode: m.DataMode, workflow_version: m.Version
+        self, *, data_mode: m.DataMode | None, workflow_version: m.Version
     ) -> TelemetryScope[WorkflowObservation]:
         self._step("open")
         self.workflows.append((data_mode, workflow_version))

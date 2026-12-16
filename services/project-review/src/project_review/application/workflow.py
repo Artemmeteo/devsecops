@@ -41,7 +41,7 @@ _VERIFIER_RESPONSE = TypeAdapter(tuple[EvidenceVerdict, RoleProvenance])
 _WRITER_RESPONSE = TypeAdapter(tuple[Recommendation, RoleProvenance])
 
 
-class _RunProvenance:
+class RunProvenance:
     def __init__(self) -> None:
         self.entries: dict[RoleProvenance, None] = {}
         self.configurations: dict[Role, tuple[str, str, int]] = {}
@@ -88,7 +88,7 @@ class ReviewWorkflow:
                 groups, over_budget = select_groups(group_findings(review.report), self._max_groups)
                 deferred = len(over_budget)
                 coverage = ReviewCoverageSummary.from_report(review.report)
-                provenance = _RunProvenance()
+                provenance = RunProvenance()
                 verdicts: list[EvidenceVerdict] = []
                 recommendations: list[Recommendation] = []
                 if groups:

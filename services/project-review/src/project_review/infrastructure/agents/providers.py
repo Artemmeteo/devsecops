@@ -16,6 +16,7 @@ from pydantic_ai.providers.openrouter import OpenRouterProvider
 from pydantic_ai.settings import ModelSettings
 
 from .education_limits import EducationTransport
+from .exchange_timeout import ReviewExchangeTimeoutTransport
 from .settings import ProviderName, ReviewModelSettings, RoleModelSettings
 
 
@@ -63,7 +64,7 @@ async def open_review_models(
     providers: dict[ProviderName, OpenRouterProvider | OpenAICompatibleProvider] = {}
     async with AsyncExitStack() as stack:
         for name, key in settings.api_keys().items():
-            transport = (
+            transport: httpx2.AsyncBaseTransport = (
                 transports[name]
                 if transports is not None
                 else httpx2.AsyncHTTPTransport(
@@ -72,6 +73,7 @@ async def open_review_models(
                     limits=httpx2.Limits(max_connections=2, max_keepalive_connections=2),
                 )
             )
+            transport = ReviewExchangeTimeoutTransport(transport)
             if name == "education_gateway":
                 transport = EducationTransport(transport, clock=clock, sleep=sleep)
             client = await stack.enter_async_context(

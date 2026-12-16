@@ -39,4 +39,5 @@ class PermanentRoleError(Exception):
         self,
         code: Literal["review_role_failed", "review_role_input_too_large"] = "review_role_failed",
     ) -> None:
+        self.code = code
         super().__init__(code)

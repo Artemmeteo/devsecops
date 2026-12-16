@@ -170,8 +170,11 @@ def test_router_requires_explicit_selection(invalid: dict[str, object]) -> None:
 
 def test_report_worker_defaults_to_deny_and_bounds_group_budget() -> None:
     models = ReviewModelSettings(evidence=ROUTER, recommendations=ROUTER)
-    assert ReviewWorkerSettings(models=models).allowed_projects == frozenset()
-    for limit in (-1, 17):
+    settings = ReviewWorkerSettings(models=models)
+    assert settings.allowed_projects == frozenset()
+    assert settings.max_groups == 20
+    assert ReviewWorkerSettings(models=models, max_groups=0).max_groups == 0
+    for limit in (-1, 21):
         with pytest.raises(ValidationError, match="max_groups"):
             ReviewWorkerSettings(models=models, max_groups=limit)
 
