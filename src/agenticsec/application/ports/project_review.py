@@ -1,21 +1,29 @@
 """Contracts for submitting reviews and reading their history."""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal, Protocol
+from typing import Literal, Protocol, Self
 from uuid import UUID
 
+from project_review.application.budget import ReviewBudgetLedger, ReviewBudgetLimits
 from project_review.models import (
     DataMode,
     ErrorCode,
     ReviewInput,
     ReviewModel,
     ReviewResult,
+    ReviewResultPayload,
     ScanRef,
     Version,
 )
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 type ReviewStatus = Literal["pending_dispatch", "queued", "running", "finished", "failed"]
+
+
+def _check_data_mode(workflow_version: int, data_mode: DataMode | None) -> None:
+    if (workflow_version == 2) != (data_mode is None):
+        raise ValueError("review_invalid_data_mode")
 
 
 class ReviewSubmission(ReviewModel):
@@ -23,7 +31,12 @@ class ReviewSubmission(ReviewModel):
     scan: ScanRef
     idempotency_key: str = Field(min_length=1, repr=False)
     workflow_version: Version
-    data_mode: DataMode = "metadata_only"
+    data_mode: DataMode | None = "metadata_only"
+
+    @model_validator(mode="after")
+    def check_data_mode(self) -> Self:
+        _check_data_mode(self.workflow_version, self.data_mode)
+        return self
 
 
 class ReviewReceipt(ReviewModel):
@@ -36,17 +49,29 @@ class StoredReview(ReviewModel):
     review_id: UUID
     scan: ScanRef
     workflow_version: Version
-    data_mode: DataMode
+    data_mode: DataMode | None
     status: ReviewStatus
     dispatch_generation: int = Field(gt=0)
     created_at: datetime
     finished_at: datetime | None
-    result: ReviewResult | None
+    result: ReviewResultPayload | None
     error_code: ErrorCode | None
+
+    @model_validator(mode="after")
+    def check_data_mode(self) -> Self:
+        _check_data_mode(self.workflow_version, self.data_mode)
+        return self
 
 
 class ReviewStoreError(Exception):
     """Review persistence or stored identity is invalid."""
+
+
+class ReviewBudgetLeaseLostError(ReviewStoreError):
+    """The delivery can no longer use this review's budget."""
+
+    def __init__(self) -> None:
+        super().__init__("lease_lost")
 
 
 class ReviewIdempotencyConflictError(ReviewStoreError):
@@ -111,7 +136,12 @@ class ReviewExecutionClaim(ReviewModel):
     attempt_count: Version
     scan: ScanRef
     workflow_version: Version
-    data_mode: DataMode
+    data_mode: DataMode | None
+
+    @model_validator(mode="after")
+    def check_data_mode(self) -> Self:
+        _check_data_mode(self.workflow_version, self.data_mode)
+        return self
 
 
 type ReviewDeliveryOutcome = Literal["finished", "failed", "superseded", "busy", "invalid_delivery"]
@@ -122,13 +152,28 @@ type ReviewFailResult = Literal["failed", "lease_lost"]
 type ReviewRetryResult = Literal["retry_scheduled", "failed", "lease_lost"]
 
 
+@dataclass(frozen=True)
+class OpenedReviewBudget:
+    """Lease-bound ledger with pinned request and token limits and DB time remaining."""
+
+    ledger: ReviewBudgetLedger
+    limits: ReviewBudgetLimits
+    remaining_seconds: float
+
+
 class ReviewExecutionStore(Protocol):
     async def claim(self, message: ReviewJobMessage) -> ReviewClaimResult: ...
+
+    async def open_budget(
+        self, message: ReviewJobMessage, lease_token: UUID, limits: ReviewBudgetLimits
+    ) -> OpenedReviewBudget:
+        """Initialize or read the v2 budget for the current lease."""
+        ...
 
     async def renew(self, message: ReviewJobMessage, lease_token: UUID) -> ReviewRenewResult: ...
 
     async def complete(
-        self, message: ReviewJobMessage, lease_token: UUID, result: ReviewResult
+        self, message: ReviewJobMessage, lease_token: UUID, result: ReviewResultPayload
     ) -> ReviewCompleteResult: ...
 
     async def fail(

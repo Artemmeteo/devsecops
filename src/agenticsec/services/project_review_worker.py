@@ -109,11 +109,14 @@ class ProjectReviewWorker:
     async def _execute(self, claim: ReviewExecutionClaim) -> ReviewResult | str:
         if claim.workflow_version != 1:
             return "review_unsupported_workflow_version"
+        data_mode = claim.data_mode
+        if data_mode is None:
+            return "review_invalid_data_mode"
         project = claim.scan.project_id
         allowed = self._allowed_metadata_projects
         if allowed is not None and project not in allowed:
             return "review_metadata_denied"
-        if claim.data_mode == "approved_excerpts" and (
+        if data_mode == "approved_excerpts" and (
             claim.scan.profile_id == PROJECT_PILOT.profile_id
             or project not in self._allowed_excerpt_projects
         ):
@@ -130,7 +133,7 @@ class ProjectReviewWorker:
                 review_id=claim.message.review_id,
                 report=report,
                 workflow_version=claim.workflow_version,
-                data_mode=claim.data_mode,
+                data_mode=data_mode,
             )
             result = await self._workflow.run(review)
         if deadline.expired():

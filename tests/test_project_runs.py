@@ -95,7 +95,7 @@ async def test_replayed_or_missing_attempt_never_inserts_artifacts(responses, ex
     connection.executemany.assert_not_called()
 
 
-@pytest.mark.parametrize("versions", [[2], [1, 3], [1, 2, 3, 4, 5]])
+@pytest.mark.parametrize("versions", [[2], [1, 3], list(range(1, 8))])
 async def test_migration_refuses_unknown_versions_and_closes_connection(monkeypatch, versions):
     conn = AsyncMock()
     conn.transaction = MagicMock()

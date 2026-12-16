@@ -6,6 +6,7 @@ from datetime import timedelta
 from uuid import UUID
 
 import asyncpg
+from pydantic import ConfigDict, TypeAdapter
 
 from agenticsec.application.ports.project_review import (
     ReviewAdmissionFullError,
@@ -15,8 +16,9 @@ from agenticsec.application.ports.project_review import (
     ReviewSubmission,
     StoredReview,
 )
-from project_review.models import ReviewResult, ScanRef
+from project_review.models import ReviewResult, ReviewResultPayload, ReviewResultV2, ScanRef
 
+_RESULT_PAYLOAD = TypeAdapter(ReviewResultPayload, config=ConfigDict(hide_input_in_errors=True))
 _ADMISSION_LOCK = 0x526576696577
 _INSERT_REVIEW = """
 INSERT INTO project_reviews (review_id, run_id, project_id, snapshot_id, idempotency_key,
@@ -53,6 +55,17 @@ def _scan_ref(row: asyncpg.Record) -> ScanRef:
         profile_id=row["profile_id"],
         profile_version=row["profile_version"],
     )
+
+
+def _result_matches_row(
+    result: ReviewResultPayload, review_id: UUID, scan: ScanRef, workflow_version: int
+) -> bool:
+    expected_type = ReviewResultV2 if workflow_version == 2 else ReviewResult
+    return isinstance(result, expected_type) and (
+        result.review_id,
+        result.scan,
+        result.workflow_version,
+    ) == (review_id, scan, workflow_version)
 
 
 class PostgresReviewStore:
@@ -131,12 +144,8 @@ class PostgresReviewStore:
             scan = _scan_ref(row)
             result = None
             if row["status"] == "finished":
-                result = ReviewResult.model_validate_json(row["result"], strict=True)
-                if (result.review_id, result.scan, result.workflow_version) != (
-                    review_id,
-                    scan,
-                    row["workflow_version"],
-                ):
+                result = _RESULT_PAYLOAD.validate_json(row["result"], strict=True)
+                if not _result_matches_row(result, review_id, scan, row["workflow_version"]):
                     raise ReviewStoreError("review_storage_error")
             return StoredReview(
                 review_id=review_id,

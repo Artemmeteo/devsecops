@@ -5,7 +5,8 @@ from uuid import uuid4
 
 import asyncpg
 import pytest
-from project_review.models import ReviewCoverageSummary, ReviewResult, ScanRef
+from project_review.models import ReviewCoverageSummary, ReviewResult, ReviewResultV2, ScanRef
+from pydantic import ValidationError
 
 from agenticsec.application.ports.project_review import (
     ReviewAdmissionFullError,
@@ -69,7 +70,9 @@ async def test_concurrent_replays_preserve_status_settings_and_single_outbox(poo
         review_id,
     )
     replay = await store.submit(
-        request.model_copy(update={"workflow_version": 2, "data_mode": "approved_excerpts"})
+        ReviewSubmission.model_validate(
+            request.model_dump() | {"workflow_version": 2, "data_mode": None}
+        )
     )
     assert replay == ReviewReceipt(review_id=review_id, replayed=True, status="running")
     stored = await store.get_review(review_id, frozenset({"demo"}))
@@ -83,6 +86,64 @@ async def test_concurrent_replays_preserve_status_settings_and_single_outbox(poo
         await store.submit(request.model_copy(update={"idempotency_key": "another-key"}))
     with pytest.raises(ReviewIdempotencyConflictError):
         await store.submit(await submission(pool))
+
+
+async def test_submit_and_read_unfinished_v2_without_data_mode(pool):
+    store = PostgresReviewStore(pool, 1)
+    original = await submission(pool)
+    payload = original.model_dump(exclude={"data_mode"}) | {"workflow_version": 2}
+    with pytest.raises(ValidationError, match="review_invalid_data_mode"):
+        ReviewSubmission.model_validate(payload)
+
+    request = ReviewSubmission.model_validate(payload | {"data_mode": None})
+    receipt = await store.submit(request)
+    assert receipt == ReviewReceipt(
+        review_id=request.review_id, replayed=False, status="pending_dispatch"
+    )
+    saved = await store.get_review(receipt.review_id, frozenset({"demo"}))
+    assert saved is not None
+    assert (saved.workflow_version, saved.data_mode, saved.status) == (2, None, "pending_dispatch")
+    assert saved.scan == request.scan
+    assert saved.result is saved.finished_at is saved.error_code is None
+
+    for version, mode in ((1, None), (2, "metadata_only"), (2, "approved_excerpts"), (3, None)):
+        changes = {"workflow_version": version, "data_mode": mode}
+        with pytest.raises(ValidationError, match="review_invalid_data_mode"):
+            ReviewSubmission.model_validate(request.model_dump() | changes)
+        with pytest.raises(ValidationError, match="review_invalid_data_mode"):
+            type(saved).model_validate(saved.model_dump() | changes)
+
+
+async def test_workflow_data_mode_check_applies_to_direct_inserts_and_updates(pool):
+    request = await submission(pool)
+    receipt = await PostgresReviewStore(pool, 1).submit(request)
+    for version, mode, constraint in (
+        (1, None, "project_reviews_workflow_data_mode_check"),
+        (2, "metadata_only", "project_reviews_workflow_data_mode_check"),
+        (2, "approved_excerpts", "project_reviews_workflow_data_mode_check"),
+        (3, None, "project_reviews_workflow_data_mode_check"),
+        (1, "unknown_mode", "project_reviews_data_mode_check"),
+    ):
+        with pytest.raises(asyncpg.CheckViolationError) as inserted:
+            await pool.execute(
+                """INSERT INTO project_reviews (run_id, project_id, snapshot_id, idempotency_key,
+                                                workflow_version, data_mode)
+                   VALUES ($1,$2,$3,'direct-insert',$4,$5)""",
+                request.scan.run_id,
+                request.scan.project_id,
+                request.scan.snapshot_id,
+                version,
+                mode,
+            )
+        assert inserted.value.constraint_name == constraint
+        with pytest.raises(asyncpg.CheckViolationError) as updated:
+            await pool.execute(
+                "UPDATE project_reviews SET workflow_version=$2, data_mode=$3 WHERE review_id=$1",
+                receipt.review_id,
+                version,
+                mode,
+            )
+        assert updated.value.constraint_name == constraint
 
 
 async def test_capacity_is_global_and_terminal_reviews_release_it(pool):
@@ -178,6 +239,46 @@ async def test_finished_result_is_scoped_and_checked_against_row_and_scan(pool):
     )
     with pytest.raises(ReviewStoreError, match=r"^review_storage_error$"):
         await store.get_review(receipt.review_id, allowed)
+
+
+async def test_read_rejects_invalid_v2_result_with_safe_storage_error(pool):
+    store = PostgresReviewStore(pool, 1)
+    original = await submission(pool)
+    request = ReviewSubmission.model_validate(
+        original.model_dump() | {"workflow_version": 2, "data_mode": None}
+    )
+    receipt = await store.submit(request)
+    result = ReviewResultV2(
+        schema_version=2,
+        workflow_version=2,
+        review_id=receipt.review_id,
+        scan=request.scan,
+        coverage_summary=ReviewCoverageSummary(outcome="completed", omissions=(), executions=()),
+        batches=(),
+        recommendations=(),
+        recommendation_gaps=(),
+        over_budget_groups=(),
+        role_provenance=(),
+        outcome="completed",
+    )
+    payload = result.model_dump(mode="json")
+    legacy = result.model_dump(
+        mode="json", exclude={"batches", "recommendation_gaps", "outcome"}
+    ) | {"schema_version": 1, "verdicts": [], "processed_groups": []}
+    marker = "private-fixture-content"
+    finish = """UPDATE project_reviews SET status='finished', finished_at=now(),
+                result=$2::jsonb WHERE review_id=$1"""
+    for invalid in (
+        legacy,
+        payload | {"schema_version": "2"},
+        payload | {"review_id": str(uuid4())},
+        payload | {"scan": payload["scan"] | {"profile_version": 2}},
+        payload | {"text": marker},
+    ):
+        await pool.execute(finish, receipt.review_id, json.dumps(invalid))
+        with pytest.raises(ReviewStoreError, match=r"^review_storage_error$") as caught:
+            await store.get_review(receipt.review_id, frozenset({"demo"}))
+        assert marker not in str(caught.value)
 
 
 async def test_terminal_constraints_reject_incomplete_or_unsafe_states(pool):

@@ -2,6 +2,7 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import TypeGuard
 from uuid import UUID, uuid4
@@ -10,6 +11,8 @@ import asyncpg
 from pydantic import ConfigDict, TypeAdapter, ValidationError
 
 from agenticsec.application.ports.project_review import (
+    OpenedReviewBudget,
+    ReviewBudgetLeaseLostError,
     ReviewClaimResult,
     ReviewCompleteResult,
     ReviewDeliveryOutcome,
@@ -21,10 +24,12 @@ from agenticsec.application.ports.project_review import (
     ReviewRenewResult,
     ReviewRetryResult,
     ReviewSettleResult,
+    ReviewStoreError,
 )
-from project_review.models import ErrorCode, ReviewResult
+from project_review.application.budget import ReviewBudgetLimits, ReviewBudgetReservation
+from project_review.models import ErrorCode, ReviewNotProcessedReason, ReviewResultPayload
 
-from .postgres import _scan_ref, _storage_errors
+from .postgres import _RESULT_PAYLOAD, _result_matches_row, _scan_ref, _storage_errors
 
 _REASON = TypeAdapter(ErrorCode, config=ConfigDict(strict=True, hide_input_in_errors=True))
 _CLAIM_OUTBOX = """
@@ -59,12 +64,16 @@ async def _locked_review(
                 """WITH locked AS MATERIALIZED (
                        SELECT run_id, project_id, snapshot_id, workflow_version, data_mode, status,
                               dispatch_generation, attempt_count, execution_lease_token,
-                              execution_lease_expires_at FROM project_reviews
+                              execution_lease_expires_at, review_budget_expires_at,
+                              review_budget_max_requests, review_budget_max_tokens,
+                              model_requests_used, model_tokens_charged, last_reconciled_request
+                       FROM project_reviews
                        WHERE review_id=$1 FOR UPDATE
                    )
                    SELECT v.*, r.project_id AS run_project, r.snapshot_id AS run_snapshot,
                           r.profile_id, r.profile_version,
-                          v.execution_lease_expires_at > clock_timestamp() AS lease_active
+                          v.execution_lease_expires_at > clock_timestamp() AS lease_active,
+                          v.review_budget_expires_at > clock_timestamp() AS budget_active
                    FROM locked v JOIN project_runs r ON r.id=v.run_id""",
                 review_id,
             )
@@ -189,6 +198,84 @@ def _owns(
     )
 
 
+@dataclass(frozen=True)
+class _PostgresBudgetReservation(ReviewBudgetReservation):
+    lease_token: UUID = field(repr=False)
+
+
+class PostgresReviewBudgetLedger:
+    def __init__(self, pool: asyncpg.Pool, message: ReviewJobMessage, lease_token: UUID) -> None:
+        self._pool = pool
+        self._message = message
+        self._lease_token = lease_token
+
+    async def reserve(
+        self, estimated_tokens: int
+    ) -> ReviewBudgetReservation | ReviewNotProcessedReason:
+        if type(estimated_tokens) is not int or estimated_tokens <= 0:
+            raise ValueError("invalid_token_estimate")
+        review_id = self._message.review_id
+        async with _locked_review(self._pool, review_id) as (conn, row):
+            if not _owns(row, self._message, self._lease_token):
+                raise ReviewBudgetLeaseLostError()
+            if row["review_budget_expires_at"] is None:
+                raise ReviewStoreError("review_budget_not_initialized")
+            if not row["budget_active"]:
+                return "review_deadline_exhausted"
+            if row["model_requests_used"] >= row["review_budget_max_requests"]:
+                return "review_request_budget_exhausted"
+            if row["model_tokens_charged"] + estimated_tokens > row["review_budget_max_tokens"]:
+                return "review_token_budget_exhausted"
+            request_number = await conn.fetchval(
+                """UPDATE project_reviews SET model_requests_used=model_requests_used+1,
+                          model_tokens_charged=model_tokens_charged+$2
+                   WHERE review_id=$1 AND execution_lease_expires_at > clock_timestamp()
+                   AND review_budget_expires_at > clock_timestamp()
+                   RETURNING model_requests_used""",
+                review_id,
+                estimated_tokens,
+            )
+            if request_number is None:
+                if not await conn.fetchval(
+                    """SELECT execution_lease_expires_at > clock_timestamp()
+                       FROM project_reviews WHERE review_id=$1""",
+                    review_id,
+                ):
+                    raise ReviewBudgetLeaseLostError()
+                return "review_deadline_exhausted"
+            return _PostgresBudgetReservation(
+                review_id, request_number, estimated_tokens, self._lease_token
+            )
+
+    async def reconcile(self, reservation: ReviewBudgetReservation, actual_tokens: int) -> None:
+        if type(actual_tokens) is not int or actual_tokens < 0:
+            raise ValueError("invalid_actual_tokens")
+        review_id = self._message.review_id
+        async with _locked_review(self._pool, review_id) as (conn, row):
+            if not _owns(row, self._message, self._lease_token):
+                raise ReviewBudgetLeaseLostError()
+            if (
+                not isinstance(reservation, _PostgresBudgetReservation)
+                or reservation.review_id != review_id
+                or reservation.lease_token != self._lease_token
+                or reservation.request_number != row["model_requests_used"]
+                or reservation.request_number <= row["last_reconciled_request"]
+            ):
+                return
+            reconciled = await conn.fetchval(
+                """UPDATE project_reviews SET model_tokens_charged=model_tokens_charged-$2+$3,
+                          last_reconciled_request=$4
+                   WHERE review_id=$1 AND execution_lease_expires_at > clock_timestamp()
+                   RETURNING last_reconciled_request""",
+                review_id,
+                reservation.estimated_tokens,
+                actual_tokens,
+                reservation.request_number,
+            )
+            if reconciled is None:
+                raise ReviewBudgetLeaseLostError()
+
+
 class PostgresReviewExecutionStore:
     def __init__(
         self,
@@ -249,20 +336,66 @@ class PostgresReviewExecutionStore:
             )
             return "renewed"
 
+    async def open_budget(
+        self, message: ReviewJobMessage, lease_token: UUID, limits: ReviewBudgetLimits
+    ) -> OpenedReviewBudget:
+        limits = ReviewBudgetLimits.model_validate(limits.model_dump())
+        async with _locked_review(self._pool, message.review_id) as (conn, row):
+            if not _owns(row, message, lease_token):
+                raise ReviewBudgetLeaseLostError()
+            if row["workflow_version"] != 2:
+                raise ReviewStoreError("review_budget_requires_workflow_v2")
+            if row["review_budget_expires_at"] is None:
+                initialized = await conn.fetchval(
+                    """UPDATE project_reviews
+                       SET review_budget_expires_at=clock_timestamp()+make_interval(secs => $2),
+                           review_budget_max_requests=$3, review_budget_max_tokens=$4
+                       WHERE review_id=$1 AND execution_lease_expires_at > clock_timestamp()
+                       RETURNING review_budget_expires_at""",
+                    message.review_id,
+                    limits.deadline_seconds,
+                    limits.max_requests,
+                    limits.max_tokens,
+                )
+                if initialized is None:
+                    raise ReviewBudgetLeaseLostError()
+            state = await conn.fetchrow(
+                """SELECT review_budget_max_requests, review_budget_max_tokens,
+                          greatest(
+                              0, extract(epoch FROM review_budget_expires_at - clock_timestamp())
+                          )::double precision AS remaining_seconds
+                   FROM project_reviews
+                   WHERE review_id=$1 AND execution_lease_expires_at > clock_timestamp()""",
+                message.review_id,
+            )
+            if state is None:
+                raise ReviewBudgetLeaseLostError()
+            pinned_limits = limits.model_copy(
+                update={
+                    "max_requests": state["review_budget_max_requests"],
+                    "max_tokens": state["review_budget_max_tokens"],
+                }
+            )
+            return OpenedReviewBudget(
+                ledger=PostgresReviewBudgetLedger(self._pool, message, lease_token),
+                limits=pinned_limits,
+                remaining_seconds=state["remaining_seconds"],
+            )
+
     async def complete(
-        self, message: ReviewJobMessage, lease_token: UUID, result: ReviewResult
+        self, message: ReviewJobMessage, lease_token: UUID, result: ReviewResultPayload
     ) -> ReviewCompleteResult:
         async with _locked_review(self._pool, message.review_id) as (conn, row):
             if not _owns(row, message, lease_token):
                 return "lease_lost"
             try:
-                result = ReviewResult.model_validate(result.model_dump(warnings=False), strict=True)
+                result = _RESULT_PAYLOAD.validate_python(
+                    result.model_dump(warnings=False), strict=True
+                )
             except ValidationError:
                 return "invalid_result"
-            if (result.review_id, result.scan, result.workflow_version) != (
-                message.review_id,
-                _scan_ref(row),
-                row["workflow_version"],
+            if not _result_matches_row(
+                result, message.review_id, _scan_ref(row), row["workflow_version"]
             ):
                 return "invalid_result"
             completed = await conn.fetchval(

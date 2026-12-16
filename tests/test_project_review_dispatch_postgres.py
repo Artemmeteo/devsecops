@@ -2,11 +2,20 @@ import asyncio
 import os
 from datetime import timedelta
 from importlib.resources import files
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import asyncpg
 import pytest
-from project_review.models import ReviewCoverageSummary, ReviewResult
+from project_review.models import (
+    AssessedFinding,
+    FindingRef,
+    ReviewBatchResult,
+    ReviewCoverageSummary,
+    ReviewResult,
+    ReviewResultV2,
+    UnprocessedFinding,
+)
+from pydantic import ValidationError
 
 from agenticsec.application.ports.project_review import (
     ReviewExecutionClaim,
@@ -14,6 +23,7 @@ from agenticsec.application.ports.project_review import (
     ReviewJobMessage,
     ReviewOutboxStore,
     ReviewStoreError,
+    ReviewSubmission,
 )
 from agenticsec.infrastructure.project_review.postgres import PostgresReviewStore
 from agenticsec.infrastructure.project_review.postgres_dispatch import (
@@ -66,6 +76,40 @@ def result_for(claim):
     )
 
 
+def partial_result_for(claim: ReviewExecutionClaim) -> ReviewResultV2:
+    ref = FindingRef(execution_id=UUID(int=1), result_id=UUID(int=2), finding_id=UUID(int=3))
+    return ReviewResultV2(
+        schema_version=2,
+        workflow_version=2,
+        review_id=claim.message.review_id,
+        scan=claim.scan,
+        coverage_summary=ReviewCoverageSummary(outcome="completed", omissions=(), executions=()),
+        batches=(
+            ReviewBatchResult(
+                group_id="batch-group",
+                batch_index=1,
+                assessments=(
+                    AssessedFinding(
+                        finding_ref=ref,
+                        verdict="unsupported",
+                        rationale="The version is outside the affected range",
+                        evidence_kind="package_metadata",
+                    ),
+                    UnprocessedFinding(
+                        finding_ref=ref.model_copy(update={"finding_id": UUID(int=4)}),
+                        reason="review_deadline_exhausted",
+                    ),
+                ),
+            ),
+        ),
+        recommendations=(),
+        recommendation_gaps=(),
+        over_budget_groups=(),
+        role_provenance=(),
+        outcome="partial",
+    )
+
+
 async def stored(pool, job):
     return await PostgresReviewStore(pool, 5).get_review(job.review_id, frozenset({"demo"}))
 
@@ -108,11 +152,36 @@ async def test_upgrade_v3_refreshes_delivery_window_and_recovers_running_lease(c
             """INSERT INTO project_review_outbox VALUES ($1,7,now()-interval '10 days')""",
             request.review_id,
         )
+        legacy_review_id = uuid4()
+        legacy_result = '{"schema_version": 1, "workflow_version": 2}'
+        await pool.execute(
+            """INSERT INTO project_reviews (review_id, run_id, project_id, snapshot_id,
+                       idempotency_key, workflow_version, data_mode, status, finished_at, result)
+               VALUES ($1,$2,'demo',$3,'legacy-v2',2,'approved_excerpts','finished',
+                       clock_timestamp(),$4::jsonb)""",
+            legacy_review_id,
+            request.scan.run_id,
+            request.scan.snapshot_id,
+            legacy_result,
+        )
+        previous_result = await pool.fetchval(
+            "SELECT result FROM project_reviews WHERE review_id=$1", legacy_review_id
+        )
         before = await pool.fetchval("SELECT clock_timestamp()")
         await asyncio.gather(migrate(dsn), migrate(dsn))
         assert await pool.fetchval(
             "SELECT array_agg(version ORDER BY version) FROM project_run_schema_migrations"
-        ) == [1, 2, 3, 4]
+        ) == [1, 2, 3, 4, 5, 6]
+        legacy = await pool.fetchrow(
+            "SELECT data_mode, result FROM project_reviews WHERE review_id=$1", legacy_review_id
+        )
+        assert tuple(legacy) == (None, previous_result)
+        assert (
+            await pool.fetchval(
+                "SELECT data_mode FROM project_reviews WHERE review_id=$1", request.review_id
+            )
+            == "metadata_only"
+        )
         row = await pool.fetchrow("SELECT * FROM project_review_outbox")
         assert (row["review_id"], row["dispatch_generation"], row["publish_count"]) == (
             request.review_id,
@@ -226,6 +295,9 @@ async def test_worker_before_confirm_and_repeat_deliveries_preserve_completed_re
     assert await worker.renew(job, owner.lease_token) == "renewed"
     assert await pool.fetchval("SELECT execution_lease_expires_at FROM project_reviews") > previous
     result = result_for(owner)
+    assert (
+        await worker.complete(job, owner.lease_token, partial_result_for(owner)) == "invalid_result"
+    )
     for wrong in (
         {"review_id": uuid4()},
         {"scan": owner.scan.model_copy(update={"profile_version": 2})},
@@ -245,6 +317,58 @@ async def test_worker_before_confirm_and_repeat_deliveries_preserve_completed_re
     assert await worker.complete(job, owner.lease_token, result) == "lease_lost"
     assert await worker.fail(job, owner.lease_token, "late_failure") == "lease_lost"
     assert await stored(pool, job) == finished
+
+
+async def test_claim_and_complete_v2_with_partial_result(pool, worker):
+    original = await submission(pool)
+    request = ReviewSubmission.model_validate(
+        original.model_dump() | {"workflow_version": 2, "data_mode": None}
+    )
+    receipt = await PostgresReviewStore(pool, 5, WINDOW).submit(request)
+    message = ReviewJobMessage(schema_version=1, review_id=receipt.review_id, dispatch_generation=1)
+    claim = await worker.claim(message)
+    assert isinstance(claim, ReviewExecutionClaim)
+    assert (claim.workflow_version, claim.data_mode, claim.scan) == (2, None, request.scan)
+    for version, mode in ((1, None), (2, "metadata_only"), (3, None)):
+        with pytest.raises(ValidationError, match="review_invalid_data_mode"):
+            ReviewExecutionClaim.model_validate(
+                claim.model_dump() | {"workflow_version": version, "data_mode": mode}
+            )
+
+    before = await stored(pool, message)
+    assert before.status == "running" and before.result is None
+    result = partial_result_for(claim)
+    assert await worker.complete(message, uuid4(), result) == "lease_lost"
+    assert await worker.complete(message, claim.lease_token, result_for(claim)) == "invalid_result"
+    for wrong in (
+        {"review_id": uuid4()},
+        {"scan": claim.scan.model_copy(update={"profile_version": 2})},
+        {"workflow_version": 2.0},
+        {"outcome": "completed"},
+    ):
+        assert (
+            await worker.complete(message, claim.lease_token, result.model_copy(update=wrong))
+            == "invalid_result"
+        )
+    assert await stored(pool, message) == before
+
+    await expire_execution(pool, message)
+    assert await worker.complete(message, claim.lease_token, result) == "lease_lost"
+    assert await stored(pool, message) == before
+    renewed_claim = await worker.claim(message)
+    assert isinstance(renewed_claim, ReviewExecutionClaim) and renewed_claim.attempt_count == 2
+    assert await worker.complete(message, renewed_claim.lease_token, result) == "finished"
+
+    finished = await stored(pool, message)
+    assert finished.status == "finished" and finished.finished_at is not None
+    assert finished.data_mode is None
+    assert isinstance(finished.result, ReviewResultV2)
+    assert finished.result == result and finished.result.outcome == "partial"
+    assessed, unprocessed = finished.result.batches[0].assessments
+    assert isinstance(assessed, AssessedFinding) and assessed.verdict == "unsupported"
+    assert isinstance(unprocessed, UnprocessedFinding)
+    assert unprocessed.reason == "review_deadline_exhausted"
+    assert await worker.claim(message) == "finished"
 
 
 async def test_expired_execution_fences_all_writes_and_allows_budgeted_takeover(

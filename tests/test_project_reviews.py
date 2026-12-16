@@ -141,7 +141,7 @@ async def test_replay_returns_original_id_and_current_status_from_store(reader, 
     reader.get_report.return_value = REPORT
     replay = ReviewReceipt(review_id=REVIEW_ID, status="running", replayed=True)
     store.submit.return_value = replay
-    service = ProjectReviews(reader, store, 2)
+    service = ProjectReviews(reader, store, 1)
 
     assert await service.create(SCAN.run_id, ALLOWED_PROJECTS, KEY) is replay
     assert store.submit.await_args.args[0].review_id != replay.review_id

@@ -126,7 +126,6 @@ async def test_busy_rechecks_before_settlement(claim, ports, state, expected):
 @pytest.mark.parametrize(
     "change,report,code",
     [
-        ({"workflow_version": 2}, REPORT, "review_unsupported_workflow_version"),
         ({"data_mode": "approved_excerpts"}, REPORT, "review_excerpts_denied"),
         ({}, None, "review_report_missing"),
         (
@@ -143,6 +142,30 @@ async def test_invalid_saved_request_fails_before_roles(claim, ports, change, re
     assert await worker(ports).handle(claim.message) == "ack"
     store.fail.assert_awaited_once_with(claim.message, claim.lease_token, code)
     runner.run.assert_not_called()
+
+
+async def test_worker_rejects_v2_before_reading_report(claim, ports):
+    store, reader, runner = ports
+    store.claim.return_value = ReviewExecutionClaim.model_validate(
+        claim.model_dump() | {"workflow_version": 2, "data_mode": None}
+    )
+    assert await worker(ports).handle(claim.message) == "ack"
+    store.fail.assert_awaited_once_with(
+        claim.message, claim.lease_token, "review_unsupported_workflow_version"
+    )
+    reader.get_report.assert_not_awaited()
+    runner.run.assert_not_awaited()
+
+
+async def test_worker_rejects_invalid_v1_claim_without_data_mode(claim, ports):
+    store, reader, runner = ports
+    store.claim.return_value = claim.model_copy(update={"data_mode": None})
+    assert await worker(ports).handle(claim.message) == "ack"
+    store.fail.assert_awaited_once_with(
+        claim.message, claim.lease_token, "review_invalid_data_mode"
+    )
+    reader.get_report.assert_not_awaited()
+    runner.run.assert_not_awaited()
 
 
 async def test_saved_pilot_excerpt_mode_is_denied_even_with_current_grant(claim, ports):

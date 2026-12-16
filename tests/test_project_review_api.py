@@ -5,7 +5,13 @@ from uuid import UUID, uuid4
 
 import pytest
 from project_review.application.ports import ReviewReportReader, ReviewReportUnavailableError
-from project_review.models import ReviewCoverageSummary, ReviewReport, ReviewResult, ScanRef
+from project_review.models import (
+    ReviewCoverageSummary,
+    ReviewReport,
+    ReviewResult,
+    ReviewResultV2,
+    ScanRef,
+)
 from pydantic import ValidationError
 
 from agenticsec.app import create_app
@@ -294,6 +300,50 @@ async def test_get_returns_only_public_status_and_terminal_data(api, status):
         "result": result.model_dump(mode="json") if result else None,
         "error_code": code,
     }
+    store.get_review.assert_awaited_once_with(REVIEW_ID, frozenset({"demo", "shared"}))
+
+
+async def test_get_returns_finished_v2_with_partial_result(api):
+    client, _, store = api
+    now = datetime(2026, 1, 1, tzinfo=UTC)
+    result = ReviewResultV2(
+        schema_version=2,
+        workflow_version=2,
+        review_id=REVIEW_ID,
+        scan=SCAN,
+        coverage_summary=ReviewCoverageSummary.from_report(REPORT),
+        batches=(),
+        recommendations=(),
+        recommendation_gaps=(),
+        over_budget_groups=("deferred-group",),
+        role_provenance=(),
+        outcome="partial",
+    )
+    store.get_review.return_value = StoredReview(
+        review_id=REVIEW_ID,
+        scan=SCAN,
+        status="finished",
+        workflow_version=2,
+        data_mode=None,
+        dispatch_generation=1,
+        created_at=now,
+        finished_at=now,
+        result=result,
+        error_code=None,
+    )
+
+    response = await client.get(DETAIL, headers=AUTH)
+    assert response.status_code == 200
+    assert response.json() == {
+        "review_id": str(REVIEW_ID),
+        "run_id": str(SCAN.run_id),
+        "snapshot_id": SCAN.snapshot_id,
+        "status": "finished",
+        "workflow_version": 2,
+        "result": result.model_dump(mode="json"),
+        "error_code": None,
+    }
+    assert response.json()["result"]["outcome"] == "partial"
     store.get_review.assert_awaited_once_with(REVIEW_ID, frozenset({"demo", "shared"}))
 
 
