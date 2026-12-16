@@ -9,6 +9,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    StringConstraints,
     ValidationError,
     ValidatorFunctionWrapHandler,
     field_validator,
@@ -380,6 +381,19 @@ class ReviewInput(ReviewModel):
     data_mode: DataMode = "metadata_only"
 
 
+class ReviewInputV2(ReviewModel):
+    review_id: UUID
+    report: ReviewReport
+    workflow_version: Literal[2] = 2
+
+    @field_validator("workflow_version", mode="before")
+    @classmethod
+    def check_version_type(cls, value: object) -> int:
+        if type(value) is not int:
+            raise ValueError("invalid_review_version")
+        return value
+
+
 class ReviewExecutionCoverage(ReviewModel):
     execution_id: UUID
     result_id: UUID
@@ -469,6 +483,15 @@ class RoleProvenance(ReviewModel):
         return self.provider, self.requested_model_id, self.prompt_version
 
 
+def _check_role_provenance(entries: tuple[RoleProvenance, ...]) -> None:
+    if len(set(entries)) != len(entries):
+        raise ValueError("duplicate_role_provenance")
+    configurations: dict[Role, tuple[str, str, int]] = {}
+    for entry in entries:
+        if configurations.setdefault(entry.role, entry.configuration) != entry.configuration:
+            raise ValueError("inconsistent_role_provenance")
+
+
 class ReviewResult(ReviewModel):
     schema_version: Literal[1] = 1
     review_id: UUID
@@ -490,10 +513,162 @@ class ReviewResult(ReviewModel):
 
     @model_validator(mode="after")
     def check_role_provenance(self) -> Self:
-        if len(set(self.role_provenance)) != len(self.role_provenance):
-            raise ValueError("duplicate_role_provenance")
-        configurations: dict[Role, tuple[str, str, int]] = {}
-        for entry in self.role_provenance:
-            if configurations.setdefault(entry.role, entry.configuration) != entry.configuration:
-                raise ValueError("inconsistent_role_provenance")
+        _check_role_provenance(self.role_provenance)
         return self
+
+
+type SourceContextUnavailableReason = Literal[
+    "source_coordinates_missing",
+    "source_file_unavailable",
+    "source_file_too_large",
+    "source_not_text",
+    "source_range_out_of_bounds",
+    "source_context_empty",
+    "source_context_too_large",
+]
+type ReviewNotProcessedReason = Literal[
+    "review_role_input_too_large",
+    "review_request_budget_exhausted",
+    "review_token_budget_exhausted",
+    "review_deadline_exhausted",
+]
+
+
+class AssessedFinding(ReviewModel):
+    model_config = ConfigDict(revalidate_instances="always")
+
+    status: Literal["assessed"] = "assessed"
+    finding_ref: FindingRef
+    verdict: Literal["supported", "unsupported", "insufficient_evidence"]
+    rationale: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1500)
+    ]
+    evidence_kind: Literal["source_excerpt", "package_metadata", "image_metadata"]
+    excerpt_ref: ExcerptRef | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def check_excerpt(self) -> Self:
+        if self.evidence_kind == "source_excerpt":
+            if self.excerpt_ref is None or self.excerpt_ref.finding_ref != self.finding_ref:
+                raise ValueError("invalid_assessment_excerpt")
+        elif self.excerpt_ref is not None:
+            raise ValueError("unexpected_assessment_excerpt")
+        return self
+
+
+class InsufficientContextFinding(ReviewModel):
+    status: Literal["insufficient_context"] = "insufficient_context"
+    finding_ref: FindingRef
+    reason: SourceContextUnavailableReason
+
+
+class UnprocessedFinding(ReviewModel):
+    status: Literal["not_processed"] = "not_processed"
+    finding_ref: FindingRef
+    reason: ReviewNotProcessedReason
+
+
+ReviewFindingAssessment = Annotated[
+    AssessedFinding | InsufficientContextFinding | UnprocessedFinding, Field(discriminator="status")
+]
+
+
+class ReviewBatchResult(ReviewModel):
+    """Assessments in input order, one per representative from ReviewGroup.findings."""
+
+    group_id: Identifier
+    batch_index: int = Field(ge=1)
+    assessments: tuple[ReviewFindingAssessment, ...] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def check_finding_refs(self) -> Self:
+        if len({item.finding_ref for item in self.assessments}) != len(self.assessments):
+            raise ValueError("duplicate_finding_ref")
+        return self
+
+
+class UnprocessedRecommendation(ReviewModel):
+    finding_ref: FindingRef
+    reason: ReviewNotProcessedReason
+
+
+class ReviewResultV2(ReviewModel):
+    schema_version: Literal[2]
+    workflow_version: Literal[2]
+    review_id: UUID
+    scan: ScanRef
+    coverage_summary: ReviewCoverageSummary
+    batches: tuple[ReviewBatchResult, ...]
+    recommendations: tuple[Recommendation, ...]
+    recommendation_gaps: tuple[UnprocessedRecommendation, ...]
+    over_budget_groups: tuple[Identifier, ...]
+    role_provenance: tuple[RoleProvenance, ...]
+    outcome: Literal["completed", "partial"]
+
+    @field_validator("schema_version", "workflow_version", mode="before")
+    @classmethod
+    def check_version_type(cls, value: object) -> int:
+        if type(value) is not int:
+            raise ValueError("invalid_review_version")
+        return value
+
+    @model_validator(mode="after")
+    def check_result(self) -> Self:
+        _check_role_provenance(self.role_provenance)
+        deferred = set(self.over_budget_groups)
+        if len(deferred) != len(self.over_budget_groups):
+            raise ValueError("duplicate_over_budget_group")
+
+        batches: set[tuple[str, int]] = set()
+        seen: set[FindingRef] = set()
+        supported: dict[FindingRef, tuple[str, ExcerptRef | None]] = {}
+        requires_partial = bool(deferred or self.recommendation_gaps)
+        for batch in self.batches:
+            key = (batch.group_id, batch.batch_index)
+            if key in batches:
+                raise ValueError("duplicate_review_batch")
+            batches.add(key)
+            if batch.group_id in deferred:
+                raise ValueError("over_budget_group_with_batches")
+            for item in batch.assessments:
+                if item.finding_ref in seen:
+                    raise ValueError("duplicate_finding_ref")
+                seen.add(item.finding_ref)
+                if not isinstance(item, AssessedFinding):
+                    requires_partial = True
+                elif item.verdict == "supported":
+                    supported[item.finding_ref] = (batch.group_id, item.excerpt_ref)
+
+        self._check_recommendations(supported)
+        if requires_partial and self.outcome != "partial":
+            raise ValueError("partial_review_required")
+        return self
+
+    def _check_recommendations(
+        self, supported: dict[FindingRef, tuple[str, ExcerptRef | None]]
+    ) -> None:
+        uncovered = set(supported)
+        for action in self.recommendations:
+            refs = set(action.finding_refs)
+            excerpts = set(action.excerpt_refs)
+            if len(refs) != len(action.finding_refs) or len(excerpts) != len(action.excerpt_refs):
+                raise ValueError("duplicate_recommendation_ref")
+            allowed: set[ExcerptRef] = set()
+            for ref in refs:
+                evidence = supported.get(ref)
+                if evidence is None or evidence[0] != action.group_id:
+                    raise ValueError("invalid_recommendation_finding")
+                _, excerpt = evidence
+                if excerpt is not None:
+                    allowed.add(excerpt)
+            if not excerpts.issubset(allowed):
+                raise ValueError("invalid_recommendation_excerpt")
+            uncovered.difference_update(refs)
+
+        for gap in self.recommendation_gaps:
+            if gap.finding_ref not in uncovered:
+                raise ValueError("invalid_recommendation_gap")
+            uncovered.remove(gap.finding_ref)
+
+
+ReviewResultPayload = ReviewResult | ReviewResultV2
