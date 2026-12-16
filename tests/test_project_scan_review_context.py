@@ -1,4 +1,5 @@
 import json
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -8,6 +9,7 @@ from config_analyzer.models import ConfigScanLimits
 from config_analyzer.ports import ConfigCliResult
 from config_analyzer.trivy import TrivyConfigScanner, TrivyConfigSettings
 from project_review import models as review
+from project_review.application.context import ReviewContextPreparer
 from project_review.application.grouping import group_findings
 
 from agenticsec.bootstrap.semgrep_worker import open_semgrep_analyzer
@@ -15,11 +17,21 @@ from agenticsec.infrastructure.analyzers import cli
 from agenticsec.infrastructure.analyzers.trivy_config import TrivyConfigAnalyzer, TrivyRelease
 from agenticsec.infrastructure.analyzers.workspace import WorkspaceLimits
 from agenticsec.infrastructure.project_review.project_scan import ProjectScanReportReader
+from agenticsec.infrastructure.project_review.snapshot_evidence import SnapshotEvidenceReader
+from agenticsec.project_inputs.local_reader import LocalSnapshotReader, project_snapshot_store
 from agenticsec.project_runs.planning import plan_run
 from agenticsec.project_runs.profiles import AnalyzerProfile
+from agenticsec.project_runs.project_pilot_profile import BETTERLEAKS_STEP
 from agenticsec.project_runs.queries import RunReportProjection
-from agenticsec.project_runs.results import AnalyzerResult
+from agenticsec.project_runs.results import (
+    AnalyzerResult,
+    Coverage,
+    FileLocation,
+    Finding,
+    FindingContext,
+)
 from agenticsec.project_runs.semgrep_profile import SEMGREP_STEP
+from agenticsec.project_runs.targets import SourceTreeTarget, target_id
 from agenticsec.project_runs.trivy_profile import TRIVY_CONFIG
 from tests.test_analyzer_workspace import FakeSnapshot
 from tests.test_project_review_report_reader import FakeQueries
@@ -30,8 +42,13 @@ DEMO = FIXTURES / "project_demo_acceptance"
 
 
 @pytest.fixture
-async def scan_projection(tmp_path, monkeypatch):
-    snapshot = FakeSnapshot({p.name: p.read_bytes() for p in (DEMO / "input").iterdir()})
+def demo_files() -> dict[str, bytes]:
+    return {p.name: p.read_bytes() for p in (DEMO / "input").iterdir()}
+
+
+@pytest.fixture
+async def scan_projection(tmp_path, monkeypatch, demo_files):
+    snapshot = FakeSnapshot(demo_files)
     profile = AnalyzerProfile(
         profile_id="demo", profile_version=1, steps=(TRIVY_CONFIG, SEMGREP_STEP)
     )
@@ -122,6 +139,115 @@ async def read_report(projection):
     )
     assert isinstance(report, review.ReviewReport)
     return report
+
+
+async def test_prepares_stored_semgrep_and_trivy_findings_from_the_scanned_snapshot(
+    tmp_path, scan_projection, demo_files
+):
+    project = scan_projection.project_id
+    store = project_snapshot_store(tmp_path, project)
+    snapshot_id = store.build(project, [(path, BytesIO(data)) for path, data in demo_files.items()])
+    assert snapshot_id == scan_projection.snapshot_id
+    other_id = store.build(
+        project,
+        [(path, BytesIO(b"other snapshot\n" * 24)) for path in ("legacy_tls.go", "pods.yaml")],
+    )
+    assert other_id != snapshot_id
+
+    report = await read_report(scan_projection)
+    assert report.scan.snapshot_id == snapshot_id
+    groups = group_findings(report)
+    preparer = ReviewContextPreparer(
+        SnapshotEvidenceReader(LocalSnapshotReader(tmp_path, {project}))
+    )
+    for analyzer, rule, path, start, end, first, last in (
+        (SEMGREP_STEP.analyzer_key, "go_crypto_rule-tlsversion", "legacy_tls.go", 9, 9, 7, 11),
+        (TRIVY_CONFIG.analyzer_key, "KSV-0014", "pods.yaml", 7, 10, 5, 12),
+    ):
+        (result,) = (r for r in scan_projection.results if r.analyzer_key == analyzer)
+        (stored,) = (
+            f
+            for f in result.findings
+            if f.rule_id == rule
+            and f.location == FileLocation(path=path, start_line=start, end_line=end)
+        )
+        ref = review.FindingRef(
+            execution_id=result.execution_id,
+            result_id=result.result_id,
+            finding_id=stored.finding_id,
+        )
+        (group,) = (g for g in groups if ref in g.source_refs)
+        prepared = await preparer.prepare(report.scan, group)
+
+        assert prepared.insufficient_context == ()
+        (item,) = prepared.findings
+        assert item.finding.ref == ref
+        assert stored.context is not None and stored.context.description
+        assert item.finding.context.description == stored.context.description
+        assert item.excerpt.ref == review.ExcerptRef(
+            finding_ref=ref, path=path, start_line=first, end_line=last
+        )
+        expected_lines = demo_files[path].decode().splitlines()[first - 1 : last]
+        assert item.excerpt.text == "\n".join(expected_lines)
+
+
+async def test_prepares_betterleaks_rule_and_unmasked_synthetic_match(tmp_path):
+    path = "src/demo.txt"
+    marker = "    marker = 'synthetic-only-fixture'"
+    lines = ["outside", "before", "near", marker, "after", "next", "outside"]
+    store = project_snapshot_store(tmp_path, "demo")
+    snapshot_id = store.build("demo", [(path, BytesIO("\n".join(lines).encode()))])
+    target = SourceTreeTarget()
+    finding = Finding(
+        finding_id=uuid4(),
+        rule_id="fixture-marker",
+        severity="high",
+        location=FileLocation(path=path, start_line=4, end_line=4),
+        context=FindingContext(origin="rule_bundle", description="Synthetic marker in a file"),
+    )
+    result = AnalyzerResult(
+        result_id=uuid4(),
+        run_id=uuid4(),
+        execution_id=uuid4(),
+        attempt_id=uuid4(),
+        snapshot_id=snapshot_id,
+        analyzer_key=BETTERLEAKS_STEP.analyzer_key,
+        target=target,
+        target_id=target_id(target),
+        outcome="completed",
+        findings=(finding,),
+        coverage=Coverage(unit="file", expected=1, checked=1, skipped=0, failed=0),
+    )
+    stored = AnalyzerResult.model_validate_json(result.model_dump_json())
+    projection = RunReportProjection(
+        project_id="demo",
+        profile_id="demo",
+        profile_version=1,
+        run_id=stored.run_id,
+        snapshot_id=snapshot_id,
+        outcome="completed",
+        results=(stored,),
+        omissions=(),
+    )
+    report = await read_report(projection)
+    assert report.scan.snapshot_id == stored.snapshot_id == snapshot_id
+    (group,) = group_findings(report)
+    reader = SnapshotEvidenceReader(LocalSnapshotReader(tmp_path, {"demo"}))
+    prepared = await ReviewContextPreparer(reader).prepare(report.scan, group)
+
+    assert prepared.insufficient_context == ()
+    (item,) = prepared.findings
+    ref = review.FindingRef(
+        execution_id=result.execution_id, result_id=result.result_id, finding_id=finding.finding_id
+    )
+    assert item.finding.ref == ref
+    assert item.finding.status == "rule_match_not_validated"
+    assert item.finding.context.origin == "rule_bundle"
+    assert item.finding.context.description == "Synthetic marker in a file"
+    assert item.excerpt.ref == review.ExcerptRef(
+        finding_ref=ref, path=path, start_line=2, end_line=6
+    )
+    assert item.excerpt.text == f"before\nnear\n{marker}\nafter\nnext"
 
 
 async def test_stored_context_preserves_legacy_refs_coverage_and_groups(scan_projection):
