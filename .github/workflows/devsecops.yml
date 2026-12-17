@@ -26,11 +26,13 @@ jobs:
       actions: read # upload-sarif reads the run on private repositories
       contents: read # check out the code
       security-events: write # upload SARIF to code scanning
-    # with:
-    #   enforce: false          # first runs on an old project: report only
-    #   skip: image             # no Dockerfile, or the build needs secrets
-    #   fail-on-severity: critical
-    #   notify: failure         # Telegram on every failed run, not only the nightly one
+    with:
+      # The project runs on Python 3.14, so the Python 3.7 compatibility rules do not apply.
+      semgrep-args: --exclude-rule python.lang.compatibility.python37.python37-compatibility-importlib2
+      # enforce: false          # first runs on an old project: report only
+      # skip: image             # no Dockerfile, or the build needs secrets
+      # fail-on-severity: critical
+      # notify: failure         # Telegram on every failed run, not only the nightly one
     # A failed nightly run goes to Telegram once these repository secrets exist; without them it only logs.
     secrets:
       telegram-token: ${{ secrets.DEVSECOPS_TELEGRAM_TOKEN }}

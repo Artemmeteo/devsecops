@@ -3,7 +3,22 @@
 # ignore:
 #   - vulnerability: GHSA-xxxx-xxxx-xxxx
 #     reason: The project does not call the vulnerable code. Review by 2027-06-30.
-ignore: []
+ignore:
+  - vulnerability: GHSA-qx49-fqc8-xw99
+    package: {name: mcp}
+    reason: >-
+      Every semgrep release pins mcp==1.29.0. The code analyzer runs semgrep scan and does not use the
+      OAuth client of the MCP SDK. Review by 2027-01-31.
+  - vulnerability: GO-2026-6888
+    package: {name: github.com/andybalholm/brotli}
+    reason: >-
+      Built into Betterleaks at the pinned revision of the native scanner. The fix needs a new revision and
+      new vendored rules. Review by 2027-01-31.
+  - vulnerability: GHSA-fpmh-frq8-7rj8
+    package: {name: github.com/klauspost/compress}
+    reason: >-
+      Built into Betterleaks at the pinned revision of the native scanner. The fix needs a new revision and
+      new vendored rules. Review by 2027-01-31.
 # Paths that Grype does not scan: test inputs of the analyzers hold vulnerable dependencies on purpose.
 exclude:
   - ./tests/fixtures/**
