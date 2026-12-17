@@ -1,0 +1,67 @@
+name: DevSecOps
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+  # Nightly run catches CVEs published after the last commit.
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# A new push to a pull request stops the old run. A run that started on main always finishes.
+concurrency:
+  group: devsecops-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  scan:
+    name: Scan
+    uses: shlaapnik/devsecops/.github/workflows/scan.yml@1da0c1f7c85ac4b4d24acc312f8efb6ec6ad89e8 # v0.4.2
+    permissions:
+      actions: read # upload-sarif reads the run on private repositories
+      contents: read # check out the code
+      security-events: write # upload SARIF to code scanning
+    # with:
+    #   enforce: false          # first runs on an old project: report only
+    #   skip: image             # no Dockerfile, or the build needs secrets
+    #   fail-on-severity: critical
+    #   notify: failure         # Telegram on every failed run, not only the nightly one
+    # A failed nightly run goes to Telegram once these repository secrets exist; without them it only logs.
+    secrets:
+      telegram-token: ${{ secrets.DEVSECOPS_TELEGRAM_TOKEN }}
+      telegram-chat-id: ${{ secrets.DEVSECOPS_TELEGRAM_CHAT_ID }}
+
+  # The scan job checks the root Dockerfile. These are the other images of the project.
+  images:
+    name: Image ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: secret-scanner
+            dockerfile: services/secret-scanner/Dockerfile
+            context: services/secret-scanner
+          - name: betterleaks
+            dockerfile: services/secret-scanner/scanners/Dockerfile.betterleaks
+            context: services/secret-scanner
+          - name: mlflow
+            dockerfile: infra/mlflow/Dockerfile
+            context: infra/mlflow
+    uses: shlaapnik/devsecops/.github/workflows/scan.yml@1da0c1f7c85ac4b4d24acc312f8efb6ec6ad89e8 # v0.4.2
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    with:
+      skip: secrets,ci,sast,deps,dockerfiles
+      dockerfile: ${{ matrix.dockerfile }}
+      docker-context: ${{ matrix.context }}
+      report-name: image-${{ matrix.name }}
+    secrets:
+      telegram-token: ${{ secrets.DEVSECOPS_TELEGRAM_TOKEN }}
+      telegram-chat-id: ${{ secrets.DEVSECOPS_TELEGRAM_CHAT_ID }}

@@ -1,0 +1,10 @@
+# Vulnerabilities that Grype ignores. Write the reason and a review date for each one: the day after
+# the date the nightly run fails until you drop the exception or set a new date. For example:
+# ignore:
+#   - vulnerability: GHSA-xxxx-xxxx-xxxx
+#     reason: The project does not call the vulnerable code. Review by 2027-06-30.
+ignore: []
+# Paths that Grype does not scan: test inputs of the analyzers hold vulnerable dependencies on purpose.
+exclude:
+  - ./tests/fixtures/**
+  - ./services/*/tests/fixtures/**
