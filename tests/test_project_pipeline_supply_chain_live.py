@@ -53,7 +53,9 @@ from tests.test_project_pipeline_live import pipeline as pipeline
 
 if TYPE_CHECKING:
     from project_review import models as review
-    from project_review.application.ports import GroupExcerptAccess
+    from project_review.application.budget import ReviewBudget
+    from project_review.application.context import PreparedFinding
+    from project_review.application.role_inputs import SupportedFinding
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("PROJECT_SCAN_TEST_SUPPLY_CHAIN_DOCKER") != "1",
@@ -71,6 +73,9 @@ PINS = {
 DB_PIN = "e34ca61332e01c5672bb21c40efbd6881ecd30b7598e319db296e17a381bc01e"
 SOURCE = b"private-source-live12"
 PILOT_TOKEN = b"ghp_" + sha256(b"native-coverage-fixture").hexdigest()[:36].encode()
+PILOT_PATH = "fixture-token.txt"
+PILOT_EXCERPT = b"before two\nbefore one\nTOKEN=" + PILOT_TOKEN + b"\nafter one\nafter two"
+PILOT_FILE = b"outside above\n" + PILOT_EXCERPT + b"\noutside below\n"
 REVIEW_SERVICES = ("review-topology", "review-sender", "review-dlq")
 REVIEW_OVERLAYS = (ROOT / "compose.project-review.yml", LIVE / "project-review.yml")
 AUTH = base64.b64encode(b"fixture:synthetic-auth-live12")
@@ -665,53 +670,100 @@ async def test_project_analysis_one_run_in_four_pools(project_analysis_pipeline:
 
 
 class AnalysisReviewRoles:
-    def __init__(self, supported_ref: review.FindingRef) -> None:
+    def __init__(self, supported_ref: review.FindingRef | None = None) -> None:
         self.supported_ref = supported_ref
+        self.verified: SupportedFinding | None = None
+        self.budget: ReviewBudget | None = None
+        self.admitted: list[str] = []
+        self.writer_attempts = 0
 
     async def verify(
-        self, group: review.ReviewGroup, excerpts: GroupExcerptAccess | None
-    ) -> tuple[review.EvidenceVerdict, review.RoleProvenance]:
+        self, findings: tuple[PreparedFinding, ...], *, budget: ReviewBudget
+    ) -> tuple[tuple[review.AssessedFinding, ...], review.RoleProvenance]:
         from project_review import models as review
 
-        assert excerpts is None
-        supported = self.supported_ref in group.source_refs
-        return review.EvidenceVerdict(
-            group_id=group.group_id,
-            verdict="supported" if supported else "insufficient_evidence",
-            rationale="Synthetic verification",
-            finding_refs=(self.supported_ref,) if supported else group.source_refs[:1],
-        ), review.RoleProvenance(
+        await budget.reserve(10)
+        self.admitted.append("verifier")
+        if self.supported_ref is None:
+            self.supported_ref = findings[0].finding.ref
+        assessments = []
+        for item in findings:
+            if item.excerpt:
+                kind = "source_excerpt"
+            elif isinstance(item.finding.location, review.PackageLocation):
+                kind = "package_metadata"
+            else:
+                kind = "image_metadata"
+            supported = item.finding.ref == self.supported_ref
+            assessment = review.AssessedFinding(
+                finding_ref=item.finding.ref,
+                evidence_kind=kind,
+                excerpt_ref=item.excerpt.ref if item.excerpt else None,
+                verdict="supported" if supported else "insufficient_evidence",
+                rationale=(
+                    "Предоставленные данные подтверждают срабатывание правила."
+                    if supported
+                    else "Для подтверждения недостаточно данных."
+                ),
+            )
+            if item.finding.rule_id == "github-pat":
+                assert item.finding.status == "rule_match_not_validated"
+                assert item.excerpt is not None
+                assert item.excerpt.ref == review.ExcerptRef(
+                    finding_ref=item.finding.ref, path=PILOT_PATH, start_line=2, end_line=6
+                )
+                if item.excerpt.text.encode() != PILOT_EXCERPT:
+                    pytest.fail("unexpected Betterleaks snapshot excerpt", pytrace=False)
+            if supported:
+                self.verified = (item, assessment)
+                self.budget = budget
+            assessments.append(assessment)
+        return tuple(assessments), review.RoleProvenance(
             role="evidence_verifier",
-            prompt_version=1,
+            prompt_version=3,
             provider="openrouter",
             requested_model_id="fake",
         )
 
     async def recommend(
         self,
-        verdict: review.EvidenceVerdict,
-        findings: tuple[review.ReviewFinding, ...],
+        group_id: str,
+        supported: tuple[SupportedFinding, ...],
         coverage: review.ReviewCoverageSummary,
-    ) -> tuple[review.Recommendation, review.RoleProvenance]:
+        *,
+        budget: ReviewBudget,
+    ) -> tuple[tuple[review.Recommendation, ...], review.RoleProvenance]:
         from project_review import models as review
 
-        assert tuple(finding.ref for finding in findings) == (self.supported_ref,)
-        return review.Recommendation(
-            group_id=verdict.group_id,
-            action="Inspect the reported finding",
-            priority="medium",
-            rationale="Synthetic recommendation for the verified finding",
-            finding_refs=verdict.finding_refs,
+        self.writer_attempts += 1
+        assert budget is self.budget
+        await budget.reserve(10)
+        self.admitted.append("writer")
+        ((item, verdict),) = supported
+        assert (item, verdict) == self.verified
+        assert verdict.verdict == "supported"
+        return (
+            review.Recommendation(
+                group_id=group_id,
+                action="Проверьте находку вручную.",
+                priority="medium",
+                rationale="После срабатывания правила необходимо оценить риск.",
+                finding_refs=(verdict.finding_ref,),
+                excerpt_refs=(verdict.excerpt_ref,) if verdict.excerpt_ref else (),
+            ),
         ), review.RoleProvenance(
             role="recommendation_writer",
-            prompt_version=1,
+            prompt_version=2,
             provider="openrouter",
             requested_model_id="fake",
         )
 
 
 def check_review_result(
-    result: review.ReviewResult, report: RunReportResponse, supported_ref: review.FindingRef
+    result: review.ReviewResultV2,
+    report: RunReportResponse,
+    roles: AnalysisReviewRoles,
+    max_requests: int,
 ) -> None:
     assert (
         result.scan.project_id,
@@ -741,15 +793,36 @@ def check_review_result(
         for execution in report.results
         for finding in execution.findings
     }
-    for item in (*result.verdicts, *result.recommendations):
-        assert not item.excerpt_refs
-        for ref in item.finding_refs:
+    supported = []
+    for batch in result.batches:
+        for item in batch.assessments:
+            ref = item.finding_ref
             assert (ref.execution_id, ref.result_id, ref.finding_id) in scan_refs
-    (supported,) = [verdict for verdict in result.verdicts if verdict.verdict == "supported"]
-    (recommendation,) = result.recommendations
-    assert supported.finding_refs == recommendation.finding_refs == (supported_ref,)
-    assert supported.group_id == recommendation.group_id
+            if item.status == "assessed" and item.verdict == "supported":
+                supported.append((batch.group_id, item))
+    ((group_id, verdict),) = supported
+    assert roles.verified is not None
+    assert verdict == roles.verified[1]
+    assert verdict.finding_ref == roles.supported_ref
+    assert roles.writer_attempts == 1
     assert not result.over_budget_groups
+    assert roles.budget is not None and roles.budget.limits.max_requests == max_requests
+    if max_requests == 1:
+        assert roles.admitted == ["verifier"]
+        assert result.outcome == "partial"
+        assert not result.recommendations
+        (gap,) = result.recommendation_gaps
+        assert gap.finding_ref == verdict.finding_ref
+        assert gap.reason == "review_request_budget_exhausted"
+        return
+
+    assert roles.admitted.count("writer") == 1
+    assert result.outcome == "completed"
+    assert not result.recommendation_gaps
+    (recommendation,) = result.recommendations
+    assert recommendation.finding_refs == (verdict.finding_ref,)
+    assert group_id == recommendation.group_id
+    assert recommendation.excerpt_refs == ((verdict.excerpt_ref,) if verdict.excerpt_ref else ())
 
 
 @pytest.mark.skipif(
@@ -757,7 +830,7 @@ def check_review_result(
     reason="enable PROJECT_REVIEW_TEST_DOCKER for Project Review on the Supply Chain stack",
 )
 async def test_project_analysis_to_review(
-    project_analysis_review_pipeline: Pipeline, caplog: pytest.LogCaptureFixture
+    project_analysis_review_pipeline: Pipeline, caplog: pytest.LogCaptureFixture, tmp_path: Path
 ) -> None:
     from project_review import models as review
 
@@ -800,38 +873,55 @@ async def test_project_analysis_to_review(
     supported_ref = review.FindingRef(
         execution_id=sbom.execution_id, result_id=sbom.result_id, finding_id=finding.finding_id
     )
-    await check_saved_review(pipe, report, supported_ref, caplog)
+    await check_saved_review(pipe, report, supported_ref, caplog, tmp_path)
     assert (await pipe.api.get(coverage_path)).raise_for_status().json() == coverage_response.json()
 
 
 async def check_saved_review(
     pipe: Pipeline,
     report: RunReportResponse,
-    supported_ref: review.FindingRef,
+    supported_ref: review.FindingRef | None,
     caplog: pytest.LogCaptureFixture,
-) -> None:
-    from project_review.application.workflow import ReviewWorkflow
+    tmp_path: Path,
+    *,
+    max_requests: int | None = None,
+) -> review.ReviewResultV2:
+    from project_review.application.context import ReviewContextPreparer
+    from project_review.application.context_workflow import ContextReviewWorkflow
+    from project_review.models import ReviewResultV2
 
     from agenticsec.api.project_review_schemas import ReviewAccepted, ReviewStatusResponse
     from agenticsec.bootstrap.project_review import run_worker
     from agenticsec.config import ProjectReviewSettings, RabbitSettings, Settings
+    from agenticsec.infrastructure.project_review.snapshot_evidence import SnapshotEvidenceReader
+    from agenticsec.project_inputs.local_reader import LocalSnapshotReader
 
     base = f"/api/v1/runs/{report.run_id}"
     roles = AnalysisReviewRoles(supported_ref)
-    # Each group contains at least one finding, so this budget covers the whole report.
-    workflow = ReviewWorkflow(roles, roles, max_groups=sum(len(r.findings) for r in report.results))
-
     compose = pipe.compose
+    snapshots_dir = tmp_path / "snapshots"
+    if not snapshots_dir.exists():
+        snapshots_dir.mkdir()
+        compose.run(
+            "cp", "--archive=false", "app:/var/lib/agenticsec/snapshots/.", str(snapshots_dir)
+        )
     pg_port, rabbit_port = compose.port("postgres", 5432), compose.port("rabbitmq", 5672)
     pg_password = compose.env["POSTGRES_PASSWORD"]
     rabbit_password = compose.env["PROJECT_SCAN_RABBITMQ_PASSWORD"]
-    review_settings = ProjectReviewSettings.model_validate_json(
-        compose.env["AGENTICSEC_PROJECT_REVIEW"]
-    )
+    worker_config = json.loads(compose.env["AGENTICSEC_PROJECT_REVIEW"])
+    if max_requests is not None:
+        worker_config["budget_max_requests"] = max_requests
+    review_settings = ProjectReviewSettings.model_validate(worker_config)
     settings = Settings(
         database_dsn=f"postgresql://agenticsec:{pg_password}@127.0.0.1:{pg_port}/agenticsec",
         project_review=review_settings,
+        snapshot_upload_grants=json.loads(compose.env["AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS"]),
+        snapshot_root=snapshots_dir,
         _env_file=None,
+    )
+    snapshots = LocalSnapshotReader(snapshots_dir, settings.snapshot_project_ids)
+    workflow = ContextReviewWorkflow(
+        ReviewContextPreparer(SnapshotEvidenceReader(snapshots)), roles, roles, max_groups=20
     )
     rabbit = RabbitSettings(
         url=f"amqp://scan:{rabbit_password}@127.0.0.1:{rabbit_port}/project-scan",
@@ -839,18 +929,12 @@ async def check_saved_review(
         _env_file=None,
     )
     reviews_path = base + "/reviews"
-    headers = {"Idempotency-Key": f"{report.profile_id}-review"}
+    headers = {"Idempotency-Key": uuid4().hex}
     accepted = await pipe.api.post(reviews_path, headers=headers)
     assert accepted.status_code == 202
     receipt = ReviewAccepted.model_validate_json(accepted.content)
     location = accepted.headers["Location"]
     assert location == f"/api/v1/reviews/{receipt.review_id}"
-    assert (
-        await pipe.db.fetchval(
-            "SELECT data_mode FROM project_reviews WHERE review_id=$1", receipt.review_id
-        )
-        == "metadata_only"
-    )
 
     async def read_review() -> ReviewStatusResponse:
         response = await pipe.api.get(location)
@@ -866,7 +950,6 @@ async def check_saved_review(
                     rabbit,
                     stop,
                     workflow=workflow,
-                    allowed_excerpt_projects=review_settings.excerpt_project_ids,
                 )
             )
             try:
@@ -883,45 +966,57 @@ async def check_saved_review(
         receipt.review_id,
         report.run_id,
         report.snapshot_id,
-        1,
+        2,
     )
-    assert final.result is not None
-    assert (final.result.review_id, final.result.workflow_version) == (receipt.review_id, 1)
-    check_review_result(final.result, report, supported_ref)
+    assert isinstance(final.result, ReviewResultV2)
+    assert (final.result.review_id, final.result.schema_version, final.result.workflow_version) == (
+        receipt.review_id,
+        2,
+        2,
+    )
+    check_review_result(final.result, report, roles, review_settings.budget_max_requests)
 
     replay = await pipe.api.post(reviews_path, headers=headers)
     assert replay.status_code == 202 and replay.headers["Location"] == location
-    assert ReviewAccepted.model_validate_json(replay.content).review_id == receipt.review_id
+    assert ReviewAccepted.model_validate_json(replay.content) == ReviewAccepted(
+        review_id=receipt.review_id, status="finished"
+    )
     assert await read_review() == final
+
+    stored = await pipe.db.fetchrow(
+        """SELECT result::text, review_budget_max_requests, model_requests_used,
+                  model_tokens_charged, attempt_count, execution_lease_token IS NULL
+                  AND execution_lease_expires_at IS NULL AS released
+           FROM project_reviews WHERE review_id=$1 AND run_id=$2 AND status='finished'""",
+        receipt.review_id,
+        report.run_id,
+    )
+    assert stored is not None
+    check_private(stored["result"].encode())
+    assert ReviewResultV2.model_validate_json(stored["result"], strict=True) == final.result
+    assert stored["released"] and stored["attempt_count"] == 1
+    assert stored["review_budget_max_requests"] == review_settings.budget_max_requests
+    assert stored["model_requests_used"] == len(roles.admitted)
+    assert stored["model_tokens_charged"] == 10 * len(roles.admitted)
 
     foreign = {"Authorization": f"Bearer {pipe.other}"}
     assert (await pipe.api.post(reviews_path, headers=headers | foreign)).status_code == 404
     assert (await pipe.api.get(location, headers=foreign)).status_code == 404
     assert await pipe.report(report.run_id) == report
+    return final.result
 
 
 @pytest.mark.skipif(
     os.getenv("PROJECT_SCAN_TEST_SECRET_DOCKER") != "1",
     reason="enable PROJECT_SCAN_TEST_SECRET_DOCKER for the pinned Betterleaks stack",
 )
-async def test_project_pilot_to_review(caplog: pytest.LogCaptureFixture) -> None:
+async def test_project_pilot_to_review(caplog: pytest.LogCaptureFixture, tmp_path: Path) -> None:
     from project_review import models as review
 
     environment = {
         "AGENTICSEC_PROJECT_PIPELINE__SECRET_CAPACITY": "8",
         "PROJECT_SCAN_BETTERLEAKS_HMAC_KEY": uuid4().hex + uuid4().hex,
-        "AGENTICSEC_PROJECT_REVIEW": json.dumps(
-            {
-                "excerpt_grants": [
-                    {
-                        "project_id": PROJECT,
-                        "provider": "openrouter",
-                        "model_id": "vendor/synthetic",
-                        "allowed_endpoints": ["synthetic-route"],
-                    }
-                ]
-            }
-        ),
+        "AGENTICSEC_PROJECT_REVIEW": "{}",
     }
     async with open_project_analysis(
         profile_id="project-pilot",
@@ -937,8 +1032,10 @@ async def test_project_pilot_to_review(caplog: pytest.LogCaptureFixture) -> None
         request, report = await scan_project_analysis(
             pipe,
             profile_id="project-pilot",
-            extra_files={"fixture-token.txt": b"TOKEN=" + PILOT_TOKEN + b"\n"},
+            extra_files={PILOT_PATH: PILOT_FILE},
         )
+        assert not report.omissions
+        assert await pipe.submit(request) == report.run_id
         check_project_analysis_report(
             pipe, report.model_copy(update={"results": report.results[:-1]})
         )
@@ -976,7 +1073,7 @@ async def test_project_pilot_to_review(caplog: pytest.LogCaptureFixture) -> None
         assert (finding.rule_id, finding.severity, finding.location) == (
             "github-pat",
             "unknown",
-            FileLocation(path="fixture-token.txt", start_line=1, end_line=1),
+            FileLocation(path=PILOT_PATH, start_line=4, end_line=4),
         )
         coverage_path = f"/api/v1/runs/{report.run_id}/report/coverage"
         coverage = RunCoverageResponse.model_validate_json(
@@ -992,7 +1089,14 @@ async def test_project_pilot_to_review(caplog: pytest.LogCaptureFixture) -> None
             result_id=secret.result_id,
             finding_id=finding.finding_id,
         )
-        await check_saved_review(pipe, report, supported_ref, caplog)
+        complete = await check_saved_review(pipe, report, supported_ref, caplog, tmp_path)
+        assert complete.recommendations[0].excerpt_refs == (
+            review.ExcerptRef(finding_ref=supported_ref, path=PILOT_PATH, start_line=2, end_line=6),
+        )
+        limited = await check_saved_review(pipe, report, None, caplog, tmp_path, max_requests=1)
+        assert limited.review_id != complete.review_id
+        assert limited.scan == complete.scan
+        assert (complete.outcome, limited.outcome) == ("completed", "partial")
 
         await republish(pipe, secret.execution_id, WorkerPool.secret)
         # One secret consumer with prefetch=1 settles the redelivery before this next run.
