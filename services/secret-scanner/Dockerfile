@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
-FROM ghcr.io/astral-sh/uv:0.11.23 AS uv
-FROM python:3.14-slim-bookworm
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
+FROM python:3.14-slim-trixie
 COPY --from=uv /uv /bin/uv
 WORKDIR /app
 ARG BACKEND_EXTRAS=""

@@ -1,8 +1,8 @@
 # syntax=docker/dockerfile:1.7
 
-FROM ghcr.io/astral-sh/uv:0.11.23 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.13 AS uv
 
-FROM python:3.14-slim-bookworm AS application
+FROM python:3.14-slim-trixie AS application
 
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
@@ -66,13 +66,13 @@ RUN test "$(id -u)" = 10001 && test "$(id -g)" = 10001 && test -w "$TMPDIR" \
 HEALTHCHECK NONE
 CMD ["python", "-m", "agenticsec.bootstrap.project_pipeline", "worker", "--pool", "code"]
 
-FROM python:3.14-slim-bookworm AS config-tools
+FROM python:3.14-slim-trixie AS config-tools
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev
 COPY services/config-analyzer/runtime/trivy-offline.c /build/
 RUN gcc -O2 -Wall -Wextra -Werror /build/trivy-offline.c -lseccomp -o /build/trivy-offline \
     && cp -L /usr/lib/*/libseccomp.so.2 /build/libseccomp.so.2
 
-FROM python:3.14-slim-bookworm AS trivy-config-release
+FROM python:3.14-slim-trixie AS trivy-config-release
 ARG TARGETARCH
 COPY services/config-analyzer/trivy-release.json /build/
 RUN python - <<'PY'
@@ -128,7 +128,7 @@ COPY --from=probe-build --chmod=0555 /build/network-probe /opt/network-probe
 COPY tests/trivy_offline_smoke.py /opt/
 CMD ["python", "/opt/trivy_offline_smoke.py"]
 
-FROM --platform=$BUILDPLATFORM python:3.14-slim-bookworm AS supply-chain-releases
+FROM --platform=$BUILDPLATFORM python:3.14-slim-trixie AS supply-chain-releases
 ARG TARGETARCH
 WORKDIR /build
 COPY services/supply-chain-analyzer/runtime/releases.json ./
@@ -159,7 +159,7 @@ RUN apk add --no-cache /tmp/skopeo.apk \
     done \
     && /usr/bin/skopeo --version
 
-FROM python:3.14-slim-bookworm AS supply-chain-launcher
+FROM python:3.14-slim-trixie AS supply-chain-launcher
 RUN apt-get update \
     && apt-get install -y --no-install-recommends gcc libc6-dev libseccomp-dev linux-libc-dev \
     && rm -rf /var/lib/apt/lists/*
