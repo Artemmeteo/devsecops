@@ -141,10 +141,80 @@ jobs:
           for code in '' compose.project-scan-code.yml; do
             for config in '' compose.project-scan-config.yml; do
               for supply in '' compose.project-scan-supply-chain.yml; do
-                COMPOSE_FILE="docker-compose.yml:compose.project-scan.yml${code:+:$code}${config:+:$config}${supply:+:$supply}" docker compose config --quiet
+                COMPOSE_FILE="docker-compose.yml:compose.project-scan.yml${code:+:$code}${config:+:$config}${supply:+:$supply}" docker compose --env-file /dev/null config --quiet
               done
             done
           done
+
+      - name: Validate full Project Pilot with and without Review
+        shell: bash
+        env:
+          AGENTICSEC_PROJECT_DEMO_ENABLED: "true"
+          AGENTICSEC_ENABLED_PROJECT_PROFILES: '[{"profile_id":"project-pilot","profile_version":1}]'
+          AGENTICSEC_PROJECT_PIPELINE__CODE_CAPACITY: "8"
+          AGENTICSEC_PROJECT_PIPELINE__CONFIG_CAPACITY: "8"
+          AGENTICSEC_PROJECT_PIPELINE__DEPENDENCIES_CAPACITY: "8"
+          AGENTICSEC_PROJECT_PIPELINE__IMAGE_CAPACITY: "1"
+          AGENTICSEC_PROJECT_PIPELINE__SECRET_CAPACITY: "8"
+          AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS: '[{"project_id":"synthetic-demo","token_sha256":"57caba6b185bf6c8e9998feb6d6212a049aa6f2d55146f178bb5c793202686ae"}]'
+          PROJECT_SCAN_BETTERLEAKS_HMAC_KEY: synthetic-ci-betterleaks-key-for-compose
+          PROJECT_SUPPLY_CHAIN_REGISTRY_GRANTS: '[{"project_id":"synthetic-demo","registry":"registry.supply-chain.test:5000","repository_prefix":"test"}]'
+          PROJECT_SUPPLY_CHAIN_DEPENDENCIES_DB_SHA256: "1111111111111111111111111111111111111111111111111111111111111111"
+          PROJECT_SUPPLY_CHAIN_IMAGE_DB_SHA256: "2222222222222222222222222222222222222222222222222222222222222222"
+          PROJECT_SUPPLY_CHAIN_LAUNCHER_SHA256: "3333333333333333333333333333333333333333333333333333333333333333"
+          AGENTICSEC_PROJECT_REVIEW: '{}'
+          AGENTICSEC_REVIEW_PROVIDER: education_gateway
+          AGENTICSEC_PROJECT_REVIEW_WORKER: '{"providers":{"education_gateway":{"evidence":{"model_id":"bonsai2-27b","prompt_version":3},"recommendations":{"model_id":"bonsai2-27b","prompt_version":2}}}}'
+          EDUCATION_GATEWAY_API_KEY: synthetic-ci-education-key
+        run: |
+          pilot=(docker compose --env-file /dev/null
+            -f docker-compose.yml -f compose.project-scan.yml
+            -f compose.project-scan-code.yml -f compose.project-scan-config.yml
+            -f compose.project-scan-supply-chain.yml -f compose.project-scan-secret.yml)
+          pilot_review=("${pilot[@]}" -f compose.project-review.yml --profile review-llm)
+          "${pilot[@]}" config --quiet
+          "${pilot_review[@]}" config --quiet
+
+          check_pilot_services() {
+            local variant="$1"
+            shift
+            "$@" config --format json | jq -e --arg variant "$variant" '
+              .services as $services |
+              (["code", "config", "dependencies", "image", "secret"] |
+                map("project-worker-" + .)) as $workers |
+              ($workers + ["app"]) as $profile_services |
+              ($profile_services + ["postgres", "rabbitmq", "project-migrate", "project-topology",
+                "project-sender", "project-dlq", "supply-chain-registry", "project-secret-scanner",
+                "project-betterleaks"]) as $scan_services |
+              (if $variant == "review" then
+                $scan_services + ["review-topology", "review-sender", "review-dlq", "review-worker"]
+               else $scan_services end) as $expected_services |
+              env.PROJECT_SCAN_BETTERLEAKS_HMAC_KEY as $hmac |
+              (if ($services | keys) == ($expected_services | sort)
+               then true else error("Unexpected Project Pilot service list") end)
+              and all($profile_services[];
+                . as $service |
+                if ($services[$service].environment.AGENTICSEC_ENABLED_PROJECT_PROFILES |
+                  try fromjson catch null) == [{"profile_id":"project-pilot","profile_version":1}]
+                then true else error("Unexpected profile in " + $service) end)
+              and ($services["project-betterleaks"].environment.SECRET_SCANNER_FINGERPRINT_KEY == $hmac)
+              and all($services | to_entries[] | select(.key != "project-betterleaks");
+                (.value.environment // {}) |
+                (has("SECRET_SCANNER_FINGERPRINT_KEY") or has("PROJECT_SCAN_BETTERLEAKS_HMAC_KEY")
+                  or any(.[]; . == $hmac)) | not)
+              and all($services | to_entries[] | select(.key != "review-worker");
+                (.value.environment // {}) |
+                (has("OPENROUTER_API_KEY") or has("EDUCATION_GATEWAY_API_KEY")) | not)
+              and (if $variant == "review" then
+                ($services["review-worker"].environment |
+                  .AGENTICSEC_REVIEW_PROVIDER == "education_gateway"
+                  and .EDUCATION_GATEWAY_API_KEY == env.EDUCATION_GATEWAY_API_KEY
+                  and (.OPENROUTER_API_KEY == null))
+               else true end)
+            ' >/dev/null
+          }
+          check_pilot_services scan "${pilot[@]}"
+          check_pilot_services review "${pilot_review[@]}"
 
   image:
     name: Build production image

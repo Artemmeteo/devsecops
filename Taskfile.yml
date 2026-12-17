@@ -1,5 +1,14 @@
 version: "3"
 
+vars:
+  PROJECT_PILOT_COMPOSE: >-
+    docker compose -f docker-compose.yml -f compose.project-scan.yml
+    -f compose.project-scan-code.yml -f compose.project-scan-config.yml
+    -f compose.project-scan-supply-chain.yml -f compose.project-scan-secret.yml
+  PROJECT_PILOT_WORKERS: >-
+    project-worker-code project-worker-config project-worker-dependencies
+    project-worker-image project-worker-secret
+
 tasks:
   default:
     desc: List available tasks
@@ -71,6 +80,35 @@ tasks:
     desc: Stop the Project Scan dev stack and keep its data
     cmds:
       - docker compose -f docker-compose.yml -f compose.project-scan.yml down
+
+  project-pilot:config:
+    desc: Validate the full Project Pilot Compose configuration
+    cmds:
+      - "{{.PROJECT_PILOT_COMPOSE}} config --quiet"
+
+  project-pilot:up:
+    desc: Start the five Project Pilot workers and wait for consumers before starting the API
+    cmds:
+      - "{{.PROJECT_PILOT_COMPOSE}} build"
+      - "{{.PROJECT_PILOT_COMPOSE}} up --wait --wait-timeout 240 supply-chain-registry project-sender project-dlq {{.PROJECT_PILOT_WORKERS}}"
+      - |
+        for attempt in $(seq 1 120); do
+          if {{.PROJECT_PILOT_COMPOSE}} exec -T rabbitmq rabbitmqctl -q --timeout 5 list_queues -p project-scan name consumers |
+            awk '$1 ~ /^project\.scan\.(code|config|dependencies|image|secret)$/ && ($2 + 0) > 0 { ready[$1] = 1 }
+                 END { for (queue in ready) count++; exit(count != 5) }'
+          then
+            exit 0
+          fi
+          sleep 2
+        done
+        printf '%s\n' 'Project Pilot requires consumers on the code, config, dependencies, image and secret queues.' >&2
+        exit 1
+      - "{{.PROJECT_PILOT_COMPOSE}} up --wait --no-deps app"
+
+  project-pilot:down:
+    desc: Stop the full Project Pilot Compose stack and keep its volumes
+    cmds:
+      - "{{.PROJECT_PILOT_COMPOSE}} down"
 
   project-demo:check:
     desc: Check the project demo in Chromium with the test ASGI app
