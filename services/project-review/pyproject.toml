@@ -32,3 +32,6 @@ select = ["ANN", "ASYNC", "B", "BLE", "E", "F", "I", "N", "RUF", "S", "TRY", "UP
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["S101"]  # pytest assertions
+
+[tool.uv]
+exclude-newer = "7 days"

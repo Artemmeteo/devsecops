@@ -30,6 +30,7 @@ packages = ["src/config_analyzer"]
 "trivy-release.json" = "_agenticsec_config_analyzer_data/trivy-release.json"
 
 [tool.uv]
+exclude-newer = "7 days"
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "README.md" },
