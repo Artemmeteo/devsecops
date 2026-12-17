@@ -46,7 +46,6 @@ Version = Annotated[int, Field(gt=0)]
 Text = Annotated[str, Field(min_length=1)]
 type Outcome = Literal["completed", "partial", "skipped", "failed"]
 type Role = Literal["evidence_verifier", "recommendation_writer"]
-type DataMode = Literal["metadata_only", "approved_excerpts"]
 
 
 class ScanRef(ReviewModel):
@@ -372,13 +371,6 @@ class ReviewReport(ReviewModel):
     outcome: Outcome
     executions: tuple[ReviewExecution, ...]
     omissions: tuple[PlanOmission, ...] = ()
-
-
-class ReviewInput(ReviewModel):
-    review_id: UUID
-    report: ReviewReport
-    workflow_version: Version
-    data_mode: DataMode = "metadata_only"
 
 
 class ReviewInputV2(ReviewModel):

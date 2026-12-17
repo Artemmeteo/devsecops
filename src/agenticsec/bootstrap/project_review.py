@@ -11,6 +11,7 @@ from http.client import HTTPException
 
 import asyncpg
 from aio_pika.exceptions import CONNECTION_EXCEPTIONS
+from project_review.application.budget import ReviewBudgetLimits
 
 from agenticsec.application.ports.project_review import ReviewRunner
 from agenticsec.application.ports.project_review_telemetry import (
@@ -100,8 +101,6 @@ async def run_worker(
     *,
     workflow: ReviewRunner,
     telemetry: ProjectReviewTelemetry = NO_TELEMETRY,
-    allowed_metadata_projects: frozenset[str] | None = None,
-    allowed_excerpt_projects: frozenset[str] = frozenset(),
 ) -> None:
     config = _config(settings)
     async with _database(settings) as pool, _broker(settings, rabbit) as connection:
@@ -113,72 +112,56 @@ async def run_worker(
             renew_interval=timedelta(seconds=config.renew_interval_seconds),
             execution_timeout=timedelta(seconds=config.execution_timeout_seconds),
             retry_delay=timedelta(seconds=settings.project_pipeline.retry_delay_seconds),
-            allowed_metadata_projects=allowed_metadata_projects,
-            allowed_excerpt_projects=allowed_excerpt_projects,
+            allowed_projects=settings.snapshot_project_ids,
+            budget_limits=ReviewBudgetLimits(
+                max_requests=config.budget_max_requests,
+                max_tokens=config.budget_max_tokens,
+                deadline_seconds=config.budget_deadline_seconds,
+                network_timeout_seconds=config.network_timeout_seconds,
+            ),
         )
         await consume_worker(connection, rabbit, worker, stop=stop, telemetry=telemetry)
 
 
 async def run_llm_worker(settings: Settings, rabbit: RabbitSettings, stop: asyncio.Event) -> None:
-    from project_review.application.workflow import ReviewWorkflow
-    from project_review.infrastructure.agents.evidence import PydanticAIEvidenceVerifier
-    from project_review.infrastructure.agents.prompts import role_instructions
+    from project_review.application.context import ReviewContextPreparer
+    from project_review.application.context_workflow import ContextReviewWorkflow
+    from project_review.infrastructure.agents.evidence import PydanticAIContextEvidenceVerifier
     from project_review.infrastructure.agents.providers import open_review_models
     from project_review.infrastructure.agents.recommendations import (
-        PydanticAIRecommendationWriter,
+        PydanticAIContextRecommendationWriter,
     )
-    from project_review.infrastructure.agents.settings import ReviewWorkerSettings
+    from project_review.infrastructure.agents.settings import resolve_review_worker_settings
 
+    from agenticsec.bootstrap.project_review_settings import ReviewWorkerEnv
     from agenticsec.infrastructure.project_review.snapshot_evidence import SnapshotEvidenceReader
 
-    review_config = _config(settings)
-    config = ReviewWorkerSettings.model_validate_json(
-        os.environ.get("AGENTICSEC_PROJECT_REVIEW_WORKER", "{}")
-    )
+    _config(settings)
+    if settings.snapshot_root is None:
+        raise ValueError("review_snapshot_root_required")
+    env = ReviewWorkerEnv()
+    config = resolve_review_worker_settings(env.worker_json, env.provider)
+    selected_key = env.selected_key
+    snapshots = LocalSnapshotReader(settings.snapshot_root, settings.snapshot_project_ids)
     evidence = config.models.evidence
-    role_instructions("evidence_verifier", evidence.prompt_version)
-    role_instructions("recommendation_writer", config.models.recommendations.prompt_version)
-    models_for_export = frozenset((evidence.model_id, config.models.recommendations.model_id))
+    writer = config.models.recommendations
+    models_for_export = frozenset((evidence.model_id, writer.model_id))
     async with (
         _telemetry(models_for_export) as telemetry,
-        open_review_models(config.models) as models,
+        open_review_models(config.models, api_keys={env.provider: selected_key}) as models,
     ):
-        excerpt_projects: frozenset[str] = frozenset()
-        evidence_reader = None
-        if settings.snapshot_root is not None and models.excerpt_evidence is not None:
-            excerpt_projects = frozenset(
-                grant.project_id
-                for grant in review_config.excerpt_grants
-                if grant.project_id in config.allowed_projects
-                and grant.permits(evidence.provider, evidence.model_id, evidence.allowed_endpoints)
-            )
-            if excerpt_projects:
-                evidence_reader = SnapshotEvidenceReader(
-                    LocalSnapshotReader(settings.snapshot_root, excerpt_projects)
-                )
-        workflow = ReviewWorkflow(
-            PydanticAIEvidenceVerifier(
-                models.evidence,
-                evidence,
-                telemetry=telemetry,
-                excerpt_model=models.excerpt_evidence if excerpt_projects else None,
-            ),
-            PydanticAIRecommendationWriter(
-                models.recommendations, config.models.recommendations, telemetry=telemetry
+        workflow = ContextReviewWorkflow(
+            ReviewContextPreparer(SnapshotEvidenceReader(snapshots)),
+            PydanticAIContextEvidenceVerifier(models.evidence, evidence, telemetry=telemetry),
+            PydanticAIContextRecommendationWriter(
+                models.recommendations, writer, telemetry=telemetry
             ),
             config.max_groups,
-            evidence_reader=evidence_reader,
+            verifier_max_output_tokens=evidence.max_output_tokens,
+            writer_max_output_tokens=writer.max_output_tokens,
             telemetry=telemetry,
         )
-        await run_worker(
-            settings,
-            rabbit,
-            stop,
-            workflow=workflow,
-            telemetry=telemetry,
-            allowed_metadata_projects=config.allowed_projects,
-            allowed_excerpt_projects=excerpt_projects,
-        )
+        await run_worker(settings, rabbit, stop, workflow=workflow, telemetry=telemetry)
 
 
 async def run_sender(settings: Settings, rabbit: RabbitSettings, stop: asyncio.Event) -> None:

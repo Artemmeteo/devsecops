@@ -14,8 +14,8 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
+from role_test_helpers import TracingTelemetry, request_parts
 from test_context_evidence_role import MARKER, file_finding, finding_ref
-from test_pydantic_ai_roles import TracingTelemetry, request_parts
 
 from project_review import models as m
 from project_review.application.budget import (
@@ -31,7 +31,6 @@ from project_review.application.role_inputs import build_recommendation_input
 from project_review.infrastructure.agents.evidence import PydanticAIContextEvidenceVerifier
 from project_review.infrastructure.agents.recommendations import (
     PydanticAIContextRecommendationWriter,
-    PydanticAIRecommendationWriter,
 )
 from project_review.infrastructure.agents.settings import RoleModelSettings
 
@@ -285,7 +284,6 @@ async def test_first_request_contains_source_and_compact_coverage(
     assert provenance.role == "recommendation_writer" and provenance.prompt_version == 2
     assert provenance.reported_model_id == "actual-writer"
     assert telemetry.events == ["model_request", "validation", "processing"]
-    assert not telemetry.tool_executions
     assert MARKER not in repr((projected, recommendations, vars(telemetry)))
     assert MARKER not in caplog.text
 
@@ -510,6 +508,8 @@ async def test_budget_denies_writer_output_retry_after_one_request(
     assert ledger.tokens_used == 30
 
 
-def test_v1_writer_rejects_v2_prompt() -> None:
+def test_context_writer_rejects_obsolete_prompt() -> None:
     with pytest.raises(ValueError, match=r"^unsupported_role_prompt_version$"):
-        PydanticAIRecommendationWriter(FunctionModel(unexpected_model), SETTINGS)
+        PydanticAIContextRecommendationWriter(
+            FunctionModel(unexpected_model), SETTINGS.model_copy(update={"prompt_version": 1})
+        )

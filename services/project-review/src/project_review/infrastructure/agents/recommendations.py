@@ -1,10 +1,9 @@
 from typing import Annotated, Literal
 
-from pydantic import Field, JsonValue, StringConstraints
-from pydantic_ai import Agent, ModelRetry, RunContext, Tool, ToolOutput
+from pydantic import Field, StringConstraints
+from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
 from pydantic_ai.models import Model
 from pydantic_ai.settings import ModelSettings
-from pydantic_ai.usage import UsageLimits
 
 from project_review.application.batching import recommendation_input_if_fits
 from project_review.application.budget import ReviewBudget
@@ -13,10 +12,8 @@ from project_review.application.errors import PermanentRoleError
 from project_review.application.ports.telemetry import NoOpReviewTelemetry, ReviewTelemetry
 from project_review.models import (
     AssessedFinding,
-    EvidenceVerdict,
     Recommendation,
     ReviewCoverageSummary,
-    ReviewFinding,
     ReviewModel,
     RoleProvenance,
 )
@@ -28,126 +25,19 @@ from .role_support import (
     ContextRoleDeps,
     LocalRefs,
     Rationale,
-    ScopedFinding,
-    project_findings,
     run_role,
-    validate_citations,
 )
 from .settings import RoleModelSettings
-from .tracing import ContextRoleTracingCapability, ReviewTracingCapability
+from .tracing import ContextRoleTracingCapability
 
 _ROLE = "recommendation_writer"
-_LIMITS = UsageLimits(
-    request_limit=2,
-    tool_calls_limit=0,
-    input_tokens_limit=16_000,
-    output_tokens_limit=8192,
-)
 
 
-class _Recommendation(ReviewModel):
+class _ContextRecommendation(ReviewModel):
     priority: Literal["urgent", "high", "medium", "low"]
     action: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     rationale: Rationale
     finding_refs: LocalRefs
-
-
-def _check_recommendation(
-    ctx: RunContext[dict[str, ScopedFinding]], output: _Recommendation
-) -> _Recommendation:
-    validate_citations(output.finding_refs, ctx.deps)
-    return output
-
-
-def _coverage_metadata(summary: ReviewCoverageSummary) -> dict[str, JsonValue]:
-    return {
-        "outcome": summary.outcome,
-        "omissions": [
-            omission.model_dump(
-                mode="json", include={"step_key", "target_kind", "requirement", "reason_code"}
-            )
-            for omission in summary.omissions
-        ],
-        "executions": [
-            {
-                "analyzer_key": execution.analyzer_key,
-                "outcome": execution.outcome,
-                "reason_code": execution.reason_code,
-                "coverage": execution.coverage.model_dump(
-                    mode="json",
-                    include={
-                        "unit",
-                        "expected",
-                        "checked",
-                        "skipped",
-                        "failed",
-                        "reason_codes",
-                        "limitations",
-                    },
-                ),
-            }
-            for execution in summary.executions
-        ],
-    }
-
-
-class PydanticAIRecommendationWriter:
-    def __init__(
-        self, model: Model, settings: RoleModelSettings, *, telemetry: ReviewTelemetry | None = None
-    ) -> None:
-        if settings.prompt_version != 1:
-            raise ValueError("unsupported_role_prompt_version")
-        self._settings = settings
-        self._telemetry = telemetry if telemetry is not None else NoOpReviewTelemetry()
-        tools: tuple[Tool[dict[str, ScopedFinding]], ...] = ()
-        self._agent: Agent[dict[str, ScopedFinding], _Recommendation] = Agent(
-            model,
-            instructions=role_instructions(_ROLE, settings.prompt_version),
-            model_settings=ModelSettings(max_tokens=settings.max_output_tokens),
-            output_type=ToolOutput(_Recommendation, name="submit_recommendation"),
-            retries={"output": 1, "tools": 0},
-            tools=tools,
-            capabilities=[ReviewTracingCapability(_ROLE, settings, self._telemetry, tools=tools)],
-        )
-        self._agent.instrument = False
-        self._agent.output_validator(_check_recommendation)
-
-    async def recommend(
-        self,
-        verdict: EvidenceVerdict,
-        findings: tuple[ReviewFinding, ...],
-        coverage: ReviewCoverageSummary,
-    ) -> tuple[Recommendation, RoleProvenance]:
-        if verdict.verdict != "supported" or tuple(f.ref for f in findings) != verdict.finding_refs:
-            raise PermanentRoleError()
-        coverage_data = _coverage_metadata(coverage)
-        scoped, message = project_findings(
-            findings,
-            lambda scoped: {
-                "verdict": {"verdict": verdict.verdict, "rationale": verdict.rationale},
-                "findings": [{"ref": ref, **finding.metadata} for ref, finding in scoped.items()],
-                "coverage": coverage_data,
-            },
-        )
-        result, provenance = await run_role(
-            self._agent,
-            message,
-            scoped,
-            self._settings,
-            _ROLE,
-            limits=_LIMITS,
-            telemetry=self._telemetry,
-        )
-        return Recommendation(
-            group_id=verdict.group_id,
-            priority=result.priority,
-            action=result.action,
-            rationale=result.rationale,
-            finding_refs=tuple(scoped[ref].ref for ref in result.finding_refs),
-        ), provenance
-
-
-class _ContextRecommendation(_Recommendation):
     excerpt_ids: list[str] = Field(max_length=MAX_FINDINGS)
 
 
@@ -187,7 +77,7 @@ class PydanticAIContextRecommendationWriter:
     ) -> None:
         if settings.prompt_version != 2:
             raise ValueError("unsupported_role_prompt_version")
-        self._settings = settings = settings.for_context_role()
+        self._settings = settings
         self._telemetry = telemetry if telemetry is not None else NoOpReviewTelemetry()
         self._agent: Agent[ContextRoleDeps, _ContextRecommendations] = Agent(
             model,
@@ -198,7 +88,7 @@ class PydanticAIContextRecommendationWriter:
             end_strategy="early",
             tools=(),
             capabilities=[
-                ContextRoleTracingCapability(_ROLE, settings, self._telemetry, tools=()),
+                ContextRoleTracingCapability(_ROLE, settings, self._telemetry),
                 ReviewRequestBudgetCapability(),
             ],
         )

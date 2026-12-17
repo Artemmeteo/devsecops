@@ -9,15 +9,23 @@ import httpx2
 import pytest
 
 from project_review import models as m
+from project_review.application.budget import (
+    InMemoryReviewBudgetLedger,
+    ReviewBudget,
+    ReviewBudgetLimits,
+)
+from project_review.application.context import ReviewContextPreparer
+from project_review.application.context_workflow import ContextReviewWorkflow
 from project_review.application.errors import (
     PermanentRoleError,
     ReviewWorkflowError,
     TransientRoleError,
 )
-from project_review.application.workflow import ReviewWorkflow
-from project_review.infrastructure.agents.evidence import PydanticAIEvidenceVerifier
+from project_review.infrastructure.agents.evidence import PydanticAIContextEvidenceVerifier
 from project_review.infrastructure.agents.providers import open_review_models
-from project_review.infrastructure.agents.recommendations import PydanticAIRecommendationWriter
+from project_review.infrastructure.agents.recommendations import (
+    PydanticAIContextRecommendationWriter,
+)
 from project_review.infrastructure.agents.settings import (
     ReviewModelSettings,
     RoleModelSettings,
@@ -28,7 +36,7 @@ _SYNTHETIC_CONTEXT = m.FindingContext(
 )
 
 
-def _synthetic_review() -> m.ReviewInput:
+def _synthetic_review() -> m.ReviewInputV2:
     execution_id, result_id = UUID(int=1), UUID(int=2)
     finding = m.ReviewFinding(
         ref=m.FindingRef(execution_id=execution_id, result_id=result_id, finding_id=UUID(int=3)),
@@ -49,9 +57,8 @@ def _synthetic_review() -> m.ReviewInput:
         findings=(finding,),
         coverage=m.Coverage(unit="component", expected=1, checked=1, skipped=0, failed=0),
     )
-    return m.ReviewInput(
+    return m.ReviewInputV2(
         review_id=UUID(int=5),
-        workflow_version=1,
         report=m.ReviewReport(
             scan=m.ScanRef(
                 project_id="synthetic",
@@ -73,16 +80,20 @@ _CREDENTIAL_TEXT = re.compile(
 )
 
 
-def _check_and_print_result(review: m.ReviewInput, result: m.ReviewResult, model_id: str) -> None:
+def _check_and_print_result(
+    review: m.ReviewInputV2, result: m.ReviewResultV2, model_id: str
+) -> None:
     finding = review.report.executions[0].findings[0]
     assert result.scan == review.report.scan
     assert result.review_id == review.review_id
-    assert len(result.verdicts) == 1
-    verdict = result.verdicts[0]
-    assert verdict.finding_refs == (finding.ref,)
-    assert not verdict.excerpt_refs
+    (batch,) = result.batches
+    (verdict,) = batch.assessments
+    assert isinstance(verdict, m.AssessedFinding)
+    assert verdict.finding_ref == finding.ref
+    assert verdict.excerpt_ref is None
     assert all(
-        role.requested_model_id == model_id and role.prompt_version == 1
+        role.requested_model_id == model_id
+        and role.prompt_version == (3 if role.role == "evidence_verifier" else 2)
         for role in result.role_provenance
     )
     roles = tuple(role.role for role in result.role_provenance)
@@ -93,8 +104,8 @@ def _check_and_print_result(review: m.ReviewInput, result: m.ReviewResult, model
         assert not result.recommendations
     for recommendation in result.recommendations:
         assert verdict.verdict == "supported"
-        assert recommendation.group_id == verdict.group_id
-        assert recommendation.finding_refs == verdict.finding_refs
+        assert recommendation.group_id == batch.group_id
+        assert recommendation.finding_refs == (verdict.finding_ref,)
         assert not recommendation.excerpt_refs
 
     projection = json.dumps(
@@ -124,27 +135,31 @@ def _check_and_print_result(review: m.ReviewInput, result: m.ReviewResult, model
     print(projection)
 
 
+class PackageContextOnly:
+    async def read_context(
+        self, scan: m.ScanRef, finding_ref: m.FindingRef, location: m.FileLocation
+    ) -> m.SourceExcerpt | m.SourceContextUnavailableReason:
+        raise AssertionError("unexpected_context_read")
+
+
+def _budget() -> ReviewBudget:
+    limits = ReviewBudgetLimits()
+    return ReviewBudget(InMemoryReviewBudgetLedger(UUID(int=5), limits), limits)
+
+
 class ProviderProbe(httpx2.AsyncHTTPTransport):
     def __init__(self) -> None:
         super().__init__(retries=0, trust_env=False, limits=httpx2.Limits(max_connections=2))
         self.last_status: int | None = None
         self.transport_error: str | None = None
-        self.observed_tool_result = False
+        self.observed_context = False
 
     async def handle_async_request(self, request: httpx2.Request) -> httpx2.Response:
         body = json.loads(await request.aread())
-        call_ids = {
-            call["id"]
-            for message in body["messages"]
-            if message["role"] == "assistant"
-            for call in message.get("tool_calls", [])
-            if call["function"]["name"] == "get_finding"
-        }
-        self.observed_tool_result |= any(
-            message["role"] == "tool"
-            and message["tool_call_id"] in call_ids
-            and json.loads(message["content"]).get("context")
-            == _SYNTHETIC_CONTEXT.model_dump(exclude_none=True)
+        names = {tool["function"]["name"] for tool in body["tools"]}
+        assert names in ({"submit_evidence_verdict"}, {"submit_recommendation"})
+        self.observed_context |= any(
+            message["role"] == "user" and _SYNTHETIC_CONTEXT.description in message["content"]
             for message in body["messages"]
         )
         try:
@@ -183,7 +198,7 @@ class GatewayProbe(ProviderProbe):
         ("medium", "PROJECT_REVIEW_TEST_EDUCATION_MEDIUM"),
     ],
 )
-async def test_real_gateway_tools_and_typed_review(
+async def test_real_gateway_context_and_typed_review(
     reasoning: Literal["medium"] | None, flag: str
 ) -> None:
     if os.getenv(flag) != "1":
@@ -193,10 +208,12 @@ async def test_real_gateway_tools_and_typed_review(
     evidence = RoleModelSettings(
         provider="education_gateway",
         model_id="bonsai2-27b",
-        prompt_version=1,
+        prompt_version=3,
         reasoning_effort=reasoning,
     )
-    config = ReviewModelSettings(evidence=evidence, recommendations=evidence)
+    config = ReviewModelSettings(
+        evidence=evidence, recommendations=evidence.model_copy(update={"prompt_version": 2})
+    )
     probe = GatewayProbe(reasoning)
     review = _synthetic_review()
     try:
@@ -204,18 +221,21 @@ async def test_real_gateway_tools_and_typed_review(
             asyncio.timeout(75),
             open_review_models(config, transports={"education_gateway": probe}) as models,
         ):
-            result = await ReviewWorkflow(
-                PydanticAIEvidenceVerifier(models.evidence, config.evidence),
-                PydanticAIRecommendationWriter(models.recommendations, config.recommendations),
+            result = await ContextReviewWorkflow(
+                ReviewContextPreparer(PackageContextOnly()),
+                PydanticAIContextEvidenceVerifier(models.evidence, config.evidence),
+                PydanticAIContextRecommendationWriter(
+                    models.recommendations, config.recommendations
+                ),
                 max_groups=1,
-            ).run(review)
+            ).run(review, budget=_budget())
     except (TimeoutError, PermanentRoleError, TransientRoleError, ReviewWorkflowError) as exc:
         pytest.fail(
             f"Gateway smoke failed ({type(exc).__name__}, HTTP={probe.last_status}, "
             f"transport={probe.transport_error})",
             pytrace=False,
         )
-    assert probe.observed_tool_result
+    assert probe.observed_context
     _check_and_print_result(review, result, evidence.model_id)
 
 
@@ -228,7 +248,7 @@ async def test_real_openrouter_deepseek_flash_typed_review() -> None:
         provider="openrouter",
         model_id="deepseek/deepseek-v4.1-flash",
         allowed_endpoints=(os.getenv("PROJECT_REVIEW_TEST_OPENROUTER_ENDPOINT", "deepinfra"),),
-        prompt_version=1,
+        prompt_version=3,
     )
     probe = ProviderProbe()
     review = _synthetic_review()
@@ -236,20 +256,25 @@ async def test_real_openrouter_deepseek_flash_typed_review() -> None:
         async with (
             asyncio.timeout(90),
             open_review_models(
-                ReviewModelSettings(evidence=model, recommendations=model),
+                ReviewModelSettings(
+                    evidence=model, recommendations=model.model_copy(update={"prompt_version": 2})
+                ),
                 transports={"openrouter": probe},
             ) as models,
         ):
-            result = await ReviewWorkflow(
-                PydanticAIEvidenceVerifier(models.evidence, model),
-                PydanticAIRecommendationWriter(models.recommendations, model),
+            result = await ContextReviewWorkflow(
+                ReviewContextPreparer(PackageContextOnly()),
+                PydanticAIContextEvidenceVerifier(models.evidence, model),
+                PydanticAIContextRecommendationWriter(
+                    models.recommendations, model.model_copy(update={"prompt_version": 2})
+                ),
                 max_groups=1,
-            ).run(review)
+            ).run(review, budget=_budget())
     except (TimeoutError, PermanentRoleError, TransientRoleError, ReviewWorkflowError) as exc:
         pytest.fail(
             f"OpenRouter smoke failed ({type(exc).__name__}, HTTP={probe.last_status}, "
             f"transport={probe.transport_error})",
             pytrace=False,
         )
-    assert probe.observed_tool_result
+    assert probe.observed_context
     _check_and_print_result(review, result, model.model_id)

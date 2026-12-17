@@ -19,7 +19,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.models import ModelRequestContext, ModelRequestParameters
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
-from test_pydantic_ai_roles import TracingTelemetry, request_parts
+from role_test_helpers import TelemetryStep, TracingTelemetry, request_parts
 
 from project_review import models as m
 from project_review.application.budget import (
@@ -31,10 +31,9 @@ from project_review.application.budget import (
 from project_review.application.context import PreparedFinding
 from project_review.application.errors import PermanentRoleError
 from project_review.application.ports import ContextEvidenceVerifier
-from project_review.application.role_inputs import build_evidence_input
+from project_review.application.role_inputs import MAX_INPUT_BYTES, build_evidence_input
 from project_review.infrastructure.agents.evidence import PydanticAIContextEvidenceVerifier
 from project_review.infrastructure.agents.request_budget import estimate_input_tokens
-from project_review.infrastructure.agents.role_support import MAX_INPUT_BYTES
 from project_review.infrastructure.agents.settings import RoleModelSettings
 
 SETTINGS = RoleModelSettings(provider="education_gateway", model_id="fixture", prompt_version=3)
@@ -214,7 +213,6 @@ async def test_first_request_has_allowlisted_context_and_maps_all_verdicts_in_in
     assert [item.excerpt_ref for item in assessments] == [
         item.excerpt.ref if item.excerpt is not None else None for item in findings
     ]
-    assert not telemetry.tool_executions
     assert telemetry.events == ["model_request", "validation", "processing"]
     assert MARKER not in repr((findings, evidence, assessments, provenance, vars(telemetry)))
     assert MARKER not in caplog.text
@@ -410,6 +408,26 @@ async def test_cancellation_after_reservation_propagates_and_keeps_charge(
         with pytest.raises(asyncio.CancelledError):
             await task
     assert reserved > 4096 and (ledger.requests_used, ledger.tokens_used) == (1, reserved)
+
+
+@pytest.mark.parametrize("fail_at", ["open", "enter", "record", "close"])
+async def test_observer_failure_preserves_context_verdicts(
+    findings: tuple[PreparedFinding, ...], budget: ReviewBudget, fail_at: TelemetryStep
+) -> None:
+    telemetry = TracingTelemetry(fail_at)
+
+    async def model(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        return output(info, valid_assessments())
+
+    verifier = PydanticAIContextEvidenceVerifier(
+        FunctionModel(model), SETTINGS, telemetry=telemetry
+    )
+    assessments, _ = await verifier.verify(findings, budget=budget)
+    assert [item.finding_ref for item in assessments] == [item.finding.ref for item in findings]
+    assert [item.verdict for item in assessments] == [
+        item["verdict"] for item in valid_assessments()
+    ]
+    assert fail_at in telemetry.steps
 
 
 @pytest.mark.parametrize("in_history", [False, True])

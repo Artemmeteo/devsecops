@@ -5,13 +5,18 @@ import logging
 from datetime import timedelta
 from typing import Literal
 
+from project_review.application.budget import (
+    ReviewBudget,
+    ReviewBudgetExhausted,
+    ReviewBudgetLimits,
+)
 from project_review.application.errors import (
     PermanentRoleError,
     ReviewWorkflowError,
     TransientRoleError,
 )
 from project_review.application.ports import ReviewReportReader, ReviewReportUnavailableError
-from project_review.models import ReviewInput, ReviewResult
+from project_review.models import ReviewInputV2, ReviewResultV2
 
 from agenticsec.application.ports.project_review import (
     ReviewExecutionClaim,
@@ -27,7 +32,6 @@ from agenticsec.application.ports.project_review_telemetry import (
     ProjectReviewTelemetry,
     track,
 )
-from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
 
 _LOG = logging.getLogger(__name__)
 
@@ -42,8 +46,8 @@ class ProjectReviewWorker:
         renew_interval: timedelta,
         execution_timeout: timedelta,
         retry_delay: timedelta,
-        allowed_metadata_projects: frozenset[str] | None = None,
-        allowed_excerpt_projects: frozenset[str] = frozenset(),
+        allowed_projects: frozenset[str],
+        budget_limits: ReviewBudgetLimits,
         telemetry: ProjectReviewTelemetry = NO_TELEMETRY,
         busy_wait: timedelta = timedelta(seconds=1),
         busy_poll_interval: timedelta = timedelta(milliseconds=200),
@@ -56,8 +60,8 @@ class ProjectReviewWorker:
         self._store = store
         self._reader = reader
         self._workflow = workflow
-        self._allowed_metadata_projects = allowed_metadata_projects
-        self._allowed_excerpt_projects = allowed_excerpt_projects
+        self._allowed_projects = allowed_projects
+        self._budget_limits = budget_limits
         self._renew_interval = renew_interval.total_seconds()
         self._timeout = execution_timeout.total_seconds()
         self._retry_delay = retry_delay
@@ -106,39 +110,35 @@ class ProjectReviewWorker:
             return "requeue"
         return "ack" if claim in ("superseded", "finished", "failed") else "reject"
 
-    async def _execute(self, claim: ReviewExecutionClaim) -> ReviewResult | str:
-        if claim.workflow_version != 1:
+    async def _execute(self, claim: ReviewExecutionClaim) -> ReviewResultV2 | str:
+        if claim.workflow_version != 2:
             return "review_unsupported_workflow_version"
-        data_mode = claim.data_mode
-        if data_mode is None:
-            return "review_invalid_data_mode"
         project = claim.scan.project_id
-        allowed = self._allowed_metadata_projects
-        if allowed is not None and project not in allowed:
-            return "review_metadata_denied"
-        if data_mode == "approved_excerpts" and (
-            claim.scan.profile_id == PROJECT_PILOT.profile_id
-            or project not in self._allowed_excerpt_projects
-        ):
-            return "review_excerpts_denied"
+        if project not in self._allowed_projects:
+            return "review_project_denied"
         async with asyncio.timeout(self._timeout) as deadline:
-            report = await self._reader.get_report(claim.scan.run_id, frozenset({project}))
+            opened = await self._store.open_budget(
+                claim.message, claim.lease_token, self._budget_limits
+            )
+            budget = ReviewBudget(
+                opened.ledger, opened.limits, remaining_seconds=opened.remaining_seconds
+            )
+            try:
+                async with budget.operation_timeout():
+                    report = await self._reader.get_report(claim.scan.run_id, frozenset({project}))
+            except ReviewBudgetExhausted as exc:
+                raise TimeoutError from exc
             if report is None:
                 return "review_report_missing"
             if report == "not_ready":
                 raise ReviewReportUnavailableError()
             if report.scan != claim.scan:
                 return "review_scan_mismatch"
-            review = ReviewInput(
-                review_id=claim.message.review_id,
-                report=report,
-                workflow_version=claim.workflow_version,
-                data_mode=data_mode,
-            )
-            result = await self._workflow.run(review)
+            review = ReviewInputV2(review_id=claim.message.review_id, report=report)
+            result = await self._workflow.run(review, budget=budget)
         if deadline.expired():
             raise TimeoutError
-        return result if isinstance(result, ReviewResult) else "invalid_review_result"
+        return result if isinstance(result, ReviewResultV2) else "invalid_review_result"
 
     async def _run_claim(
         self, claim: ReviewExecutionClaim, span: AttemptObservation
@@ -161,6 +161,8 @@ class ProjectReviewWorker:
         delay = self._retry_delay
         try:
             result = work.result()
+        except ReviewStoreError:
+            raise
         except TimeoutError:
             retry = "review_timeout"
         except ReviewReportUnavailableError:

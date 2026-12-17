@@ -8,9 +8,16 @@ from uuid import UUID, uuid4
 import aio_pika
 import asyncpg
 import pytest
+from project_review.application.context import ReviewContextPreparer
+from project_review.application.context_workflow import ContextReviewWorkflow
 from project_review.application.errors import TransientRoleError
-from project_review.application.workflow import ReviewWorkflow
-from project_review.models import EvidenceVerdict, Recommendation, ReviewResult, RoleProvenance
+from project_review.models import (
+    AssessedFinding,
+    ExcerptRef,
+    Recommendation,
+    RoleProvenance,
+    SourceExcerpt,
+)
 
 from agenticsec.application.ports.project_review import ReviewJobMessage
 from agenticsec.bootstrap.project_review import run_worker
@@ -59,7 +66,10 @@ def review_stack(tmp_path, review_config):
 
 def provenance(role):
     return RoleProvenance(
-        role=role, prompt_version=1, provider="openrouter", requested_model_id="synthetic"
+        role=role,
+        prompt_version=3 if role == "evidence_verifier" else 2,
+        provider="openrouter",
+        requested_model_id="synthetic",
     )
 
 
@@ -67,38 +77,61 @@ class Roles:
     def __init__(self):
         self.verifications = 0
 
-    async def verify(self, group, excerpts):
-        assert excerpts is None
+    async def read_context(self, scan, finding_ref, location):
+        return SourceExcerpt(
+            ref=ExcerptRef(finding_ref=finding_ref, path=location.path, start_line=1, end_line=1),
+            text="Synthetic",
+        )
+
+    async def verify(self, findings, *, budget):
+        await budget.reserve(10)
         self.verifications += 1
         if self.verifications == 1:
             raise TransientRoleError()
-        return EvidenceVerdict(
-            group_id=group.group_id,
-            verdict="supported",
-            rationale="Synthetic evidence",
-            finding_refs=group.source_refs,
+        (item,) = findings
+        return (
+            AssessedFinding(
+                finding_ref=item.finding.ref,
+                verdict="supported",
+                rationale="Synthetic evidence",
+                evidence_kind="source_excerpt",
+                excerpt_ref=item.excerpt.ref,
+            ),
         ), provenance("evidence_verifier")
 
-    async def recommend(self, verdict, findings, coverage):
-        return Recommendation(
-            group_id=verdict.group_id,
-            action="Review",
-            priority="low",
-            rationale="Synthetic",
-            finding_refs=verdict.finding_refs,
+    async def recommend(self, group_id, supported, coverage, *, budget):
+        await budget.reserve(10)
+        ((_, verdict),) = supported
+        return (
+            Recommendation(
+                group_id=group_id,
+                action="Review",
+                priority="low",
+                rationale="Synthetic",
+                finding_refs=(verdict.finding_ref,),
+                excerpt_refs=(verdict.excerpt_ref,),
+            ),
         ), provenance("recommendation_writer")
 
 
 async def seed_finished_scan(
-    pool: asyncpg.Pool, *, snapshot_id: str | None = None, location: FileLocation | None = None
+    pool: asyncpg.Pool,
+    *,
+    project: str = PROJECT,
+    snapshot_id: str | None = None,
+    profile_id: str | None = None,
+    location: FileLocation | None = None,
 ) -> UUID:
     window = timedelta(minutes=1)
-    request = make_submission(WorkerPool.code, project=PROJECT)
-    if snapshot_id is not None:
-        jobs = tuple(
-            job.model_copy(update={"snapshot_id": snapshot_id}) for job in request.plan.jobs
-        )
-        plan = request.plan.model_copy(update={"snapshot_id": snapshot_id, "jobs": jobs})
+    request = make_submission(WorkerPool.code, project=project)
+    identity = {
+        key: value
+        for key, value in {"snapshot_id": snapshot_id, "profile_id": profile_id}.items()
+        if value is not None
+    }
+    if identity:
+        jobs = tuple(job.model_copy(update=identity) for job in request.plan.jobs)
+        plan = request.plan.model_copy(update=identity | {"jobs": jobs})
         request = request.model_copy(update={"plan": plan})
     await PostgresRunSubmissionStore(pool, {WorkerPool.code: 1}, window).submit(request)
     store = PostgresExecutionStore(
@@ -110,7 +143,7 @@ async def seed_finished_scan(
         finding_id=uuid4(),
         rule_id="synthetic",
         severity="low",
-        location=location or FileLocation(path="src/demo.py"),
+        location=location or FileLocation(path="src/demo.py", start_line=1),
     )
     result = completed(claim).model_copy(update={"findings": (finding,)})
     assert await store.complete(execution_id, claim.lease_token, result) == "finished"
@@ -122,7 +155,12 @@ def worker_connections(compose):
     dsn = (
         f"postgresql://agenticsec:{password}@127.0.0.1:{compose.port('postgres', 5432)}/agenticsec"
     )
-    settings = Settings(database_dsn=dsn, project_review=ProjectReviewSettings(), _env_file=None)
+    settings = Settings(
+        database_dsn=dsn,
+        project_review=ProjectReviewSettings(),
+        snapshot_upload_grants=json.loads(compose.env["AGENTICSEC_SNAPSHOT_UPLOAD_GRANTS"]),
+        _env_file=None,
+    )
     broker_password = compose.env["PROJECT_SCAN_RABBITMQ_PASSWORD"]
     port = compose.port("rabbitmq", 5672)
     rabbit = RabbitSettings(
@@ -182,7 +220,9 @@ async def test_review_retry_and_duplicate_keep_one_result(review_stack, monkeypa
                     settings,
                     rabbit,
                     stop,
-                    workflow=ReviewWorkflow(roles, roles, 1, telemetry=telemetry),
+                    workflow=ContextReviewWorkflow(
+                        ReviewContextPreparer(roles), roles, roles, 1, telemetry=telemetry
+                    ),
                     telemetry=telemetry,
                 )
             )
@@ -212,9 +252,10 @@ async def test_review_retry_and_duplicate_keep_one_result(review_stack, monkeypa
         assert [s.parent.span_id for s in attempts] == [s.context.span_id for s in deliveries[:2]]
         assert await read() == final and roles.verifications == 2
         rows = await pool.fetch(
-            "SELECT review_id, attempt_count, dispatch_generation FROM project_reviews"
+            "SELECT review_id, attempt_count, dispatch_generation, model_requests_used "
+            "FROM project_reviews"
         )
-        assert [tuple(row) for row in rows] == [(review_id, 2, 2)]
+        assert [tuple(row) for row in rows] == [(review_id, 2, 2, 3)]
         assert await pool.fetchval("SELECT count(*) FROM project_review_outbox") == 0
 
 
@@ -255,121 +296,40 @@ def install_mock_router(monkeypatch, respond):
     import httpx2
     from project_review.infrastructure.agents import providers
 
+    from agenticsec.bootstrap.project_review_settings import ReviewWorkerEnv
+
+    monkeypatch.setitem(ReviewWorkerEnv.model_config, "env_file", None)
     original = providers.open_review_models
 
-    def open_mock(config):
-        return original(config, transports={"openrouter": httpx2.MockTransport(respond)})
+    def open_mock(config, *, api_keys):
+        return original(
+            config, api_keys=api_keys, transports={"openrouter": httpx2.MockTransport(respond)}
+        )
 
     monkeypatch.setattr(providers, "open_review_models", open_mock)
     monkeypatch.setenv("OPENROUTER_API_KEY", uuid4().hex)
 
 
-def role(model, endpoint):
-    return {
-        "provider": "openrouter",
-        "model_id": model,
-        "allowed_endpoints": [endpoint],
-        "prompt_version": 1,
-    }
-
-
-async def test_llm_worker_uses_both_configured_models_and_stores_provenance(
-    review_stack, monkeypatch
-):
-    pytest.importorskip("httpx2", reason="requires the project-review-llm extra")
-
-    from agenticsec.bootstrap.project_review import run_llm_worker
-
-    compose, owner, _ = review_stack
-    settings, rabbit = worker_connections(compose)
-    evidence, writer = "test/evidence", "test/writer"
-    calls = []
-
-    def respond(request):
-        assert str(request.url) == "https://openrouter.ai/api/v1/chat/completions"
-        body = json.loads(request.content)
-        model = body["model"]
-        calls.append(model)
-        endpoint = "evidence-host" if model == evidence else "writer-host"
-        assert body["provider"]["only"] == [endpoint]
-        assert body["provider"]["data_collection"] == "deny"
-        tools = {item["function"]["name"] for item in body["tools"]}
-        if model == evidence and not any(message["role"] == "tool" for message in body["messages"]):
-            assert tools == {"get_finding", "submit_evidence_verdict"}
-            tool, output = "get_finding", {"ref": "f1"}
-        elif model == evidence:
-            tool, output = (
-                "submit_evidence_verdict",
-                {
-                    "finding_refs": ["f1"],
-                    "verdict": "supported",
-                    "rationale": "Synthetic evidence",
+def worker_config():
+    return json.dumps(
+        {
+            "models": {
+                "evidence": {
+                    "provider": "openrouter",
+                    "model_id": "test/evidence",
+                    "allowed_endpoints": ["evidence-host"],
+                    "prompt_version": 3,
                 },
-            )
-        else:
-            assert model == writer and tools == {"submit_recommendation"}
-            tool, output = (
-                "submit_recommendation",
-                {
-                    "finding_refs": ["f1"],
-                    "priority": "low",
-                    "action": "Review configuration",
-                    "rationale": "Synthetic recommendation",
+                "recommendations": {
+                    "provider": "openrouter",
+                    "model_id": "test/writer",
+                    "allowed_endpoints": ["writer-host"],
+                    "prompt_version": 2,
                 },
-            )
-        return tool_reply(len(calls), model, endpoint, tool, output)
-
-    install_mock_router(monkeypatch, respond)
-    async with (
-        asyncpg.create_pool(settings.database_dsn.unicode_string(), min_size=1) as pool,
-        stack_api(compose, owner) as api,
-    ):
-        run_id = await seed_finished_scan(pool)
-        for allowed in ([], [PROJECT]):
-            monkeypatch.setenv(
-                "AGENTICSEC_PROJECT_REVIEW_WORKER",
-                json.dumps(
-                    {
-                        "models": {
-                            "evidence": role(evidence, "evidence-host"),
-                            "recommendations": role(writer, "writer-host"),
-                        },
-                        "allowed_projects": allowed,
-                        "max_groups": 1,
-                    }
-                ),
-            )
-            submitted = await api.post(
-                f"/api/v1/runs/{run_id}/reviews", headers={"Idempotency-Key": f"llm-{len(allowed)}"}
-            )
-            location = submitted.raise_for_status().headers["Location"]
-
-            async def read(location=location):
-                return (await api.get(location)).raise_for_status().json()
-
-            stop = asyncio.Event()
-            async with asyncio.timeout(45), asyncio.TaskGroup() as group:
-                group.create_task(run_llm_worker(settings, rabbit, stop))
-                final = await until(
-                    read, lambda row: row["status"] in ("finished", "failed"), "review"
-                )
-                stop.set()
-            if not allowed:
-                assert final["status"] == "failed"
-                assert final["error_code"] == "review_metadata_denied"
-                assert calls == []
-            else:
-                assert final["status"] == "finished"
-                result = ReviewResult.model_validate_json(json.dumps(final["result"]))
-                assert len(result.verdicts) == len(result.recommendations) == 1
-                assert [
-                    (p.role, p.requested_model_id, p.reported_model_id)
-                    for p in result.role_provenance
-                ] == [
-                    ("evidence_verifier", evidence, evidence),
-                    ("recommendation_writer", writer, writer),
-                ]
-                assert calls == [evidence, evidence, writer]
+            },
+            "max_groups": 1,
+        }
+    )
 
 
 def require(condition: bool, invariant: str) -> None:
@@ -377,18 +337,6 @@ def require(condition: bool, invariant: str) -> None:
         pytest.fail(invariant, pytrace=False)
 
 
-EXCERPT_CONFIG = ProjectReviewSettings.model_validate(
-    {
-        "excerpt_grants": [
-            {
-                "project_id": PROJECT,
-                "provider": "openrouter",
-                "model_id": "test/evidence",
-                "allowed_endpoints": ["evidence-host"],
-            }
-        ]
-    }
-)
 PUBLIC_REASON = "The cited evidence supports the finding."
 
 
@@ -417,82 +365,68 @@ class ExcerptRouter:
         require(str(request.url) == "https://openrouter.ai/api/v1/chat/completions", "router URL")
         raw = request.content.decode()
         require(self.outside not in raw, "out-of-range text reached a model")
-        require(
-            (self.inside in raw) == (self.calls == 3), "excerpt visible outside verifier tool reply"
-        )
+        require(self.inside in raw, "missing source in role request")
         body = json.loads(raw)
         model = body["model"]
-        verifier = self.calls <= 3
+        verifier = self.calls == 1
         endpoint = "evidence-host" if verifier else "writer-host"
         require(model == ("test/evidence" if verifier else "test/writer"), "role model")
-        route = body["provider"]
         require(
-            route.get("only") == [endpoint]
-            and route.get("allow_fallbacks") is False
-            and route.get("data_collection") == "deny",
+            body["provider"]
+            == {
+                "only": [endpoint],
+                "allow_fallbacks": False,
+                "data_collection": "deny",
+                "require_parameters": True,
+                "zdr": True,
+            },
             "role routing policy",
         )
-        tools = {item["function"]["name"] for item in body["tools"]}
-        messages = body["messages"]
+        metadata = json.loads(body["messages"][-1]["content"])
+        (finding,) = metadata["findings"]
+        require(
+            finding["source_excerpt"]["text"] == "before\ncontext\n" + self.inside,
+            "unexpected source window",
+        )
         if verifier:
-            require(route.get("zdr") is True, "excerpt verifier requires ZDR")
-            require(
-                tools == {"get_finding", "read_excerpt", "submit_evidence_verdict"},
-                "verifier tools",
-            )
-        if self.calls == 1:
-            tool, args = "get_finding", {"ref": "f1"}
-        elif self.calls == 2:
-            require(
-                messages[-1]["role"] == "tool" and "src/demo.py" in messages[-1]["content"],
-                "get_finding returned uploaded file metadata",
-            )
-            tool, args = "read_excerpt", {"ref": "f1", "start_line": 2, "end_line": 2}
-        elif self.calls == 3:
-            require(
-                messages[-1]["role"] == "tool"
-                and json.loads(messages[-1]["content"]) == {"ref": "e1", "text": self.inside},
-                "issued excerpt matches uploaded line",
-            )
-            tool, args = (
-                "submit_evidence_verdict",
-                {
-                    "finding_refs": ["f1"],
-                    "verdict": "supported",
-                    "rationale_code": "evidence_supports",
-                    "excerpt_refs": ["e1"],
-                },
-            )
+            tool = "submit_evidence_verdict"
+            args = {
+                "assessments": [
+                    {
+                        "ref": "f1",
+                        "verdict": "supported",
+                        "rationale": PUBLIC_REASON,
+                        "excerpt_id": "e1",
+                    }
+                ]
+            }
         else:
             require(
-                self.calls == 4 and tools == {"submit_recommendation"},
-                "writer tools and call count",
+                self.calls == 2 and finding["verdict"]["rationale"] == PUBLIC_REASON,
+                "writer needs verified finding",
             )
-            metadata = json.loads(messages[-1]["content"])
-            require(
-                metadata.get("verdict") == {"verdict": "supported", "rationale": PUBLIC_REASON}
-                and metadata["findings"][0]["location"]
-                == {"kind": "file", "path": "src/demo.py", "start_line": 2, "end_line": 2},
-                "writer received public verdict and finding metadata",
-            )
-            tool, args = (
-                "submit_recommendation",
-                {
-                    "finding_refs": ["f1"],
-                    "priority": "low",
-                    "action": "Review fixture",
-                    "rationale": "Verified",
-                },
-            )
+            tool = "submit_recommendation"
+            args = {
+                "recommendations": [
+                    {
+                        "finding_refs": ["f1"],
+                        "excerpt_ids": ["e1"],
+                        "priority": "low",
+                        "action": "Review fixture",
+                        "rationale": "Verified",
+                    }
+                ]
+            }
+        require([item["function"]["name"] for item in body["tools"]] == [tool], "role tools")
         return tool_reply(self.calls, model, endpoint, tool, args)
 
+    def source(self):
+        return f"{self.outside}\nbefore\ncontext\n{self.inside}\n".encode()
 
-@pytest.mark.parametrize("review_config", [EXCERPT_CONFIG], ids=["granted"])
-@pytest.mark.parametrize(
-    "mismatch", [None, "model", "route"], ids=["approved", "wrong-model", "wrong-route"]
-)
-async def test_review_approved_excerpts_uses_uploaded_snapshot(
-    review_stack, review_config, mismatch, tmp_path, monkeypatch, caplog
+
+@pytest.mark.parametrize("authorized", [True, False])
+async def test_review_uses_uploaded_snapshot(
+    review_stack, review_config, authorized, tmp_path, monkeypatch, caplog
 ):
     pytest.importorskip("httpx2", reason="requires the project-review-llm extra")
     from agenticsec.bootstrap.project_review import run_llm_worker
@@ -500,24 +434,10 @@ async def test_review_approved_excerpts_uses_uploaded_snapshot(
     compose, owner, other = review_stack
     router = ExcerptRouter()
     install_mock_router(monkeypatch, router.respond)
-    verifier = role(
-        "test/other" if mismatch == "model" else "test/evidence",
-        "other-host" if mismatch == "route" else "evidence-host",
-    )
-    monkeypatch.setenv(
-        "AGENTICSEC_PROJECT_REVIEW_WORKER",
-        json.dumps(
-            {
-                "models": {
-                    "evidence": verifier,
-                    "recommendations": role("test/writer", "writer-host"),
-                },
-                "allowed_projects": [PROJECT],
-                "max_groups": 1,
-            }
-        ),
-    )
+    monkeypatch.setenv("AGENTICSEC_PROJECT_REVIEW_WORKER", worker_config())
     settings, rabbit = worker_connections(compose)
+    if not authorized:
+        settings = settings.model_copy(update={"snapshot_upload_grants": ()})
     root = tmp_path / "host-snapshots"
     root.mkdir()
     settings = settings.model_copy(update={"snapshot_root": root, "project_review": review_config})
@@ -527,13 +447,17 @@ async def test_review_approved_excerpts_uses_uploaded_snapshot(
         asyncpg.create_pool(settings.database_dsn.unicode_string(), min_size=1) as pool,
         stack_api(compose, owner) as api,
     ):
-        source = f"{router.outside}\n{router.inside}\n".encode()
+        assert await pool.fetchval(
+            "SELECT array_agg(version ORDER BY version) FROM project_run_schema_migrations"
+        ) == [1, 2, 3, 4, 5, 6, 7]
+        source = router.source()
         snapshot = await upload_snapshot(api, {"src/demo.py": source})
         compose.run("cp", "--archive=false", "app:/var/lib/agenticsec/snapshots/.", str(root))
         run = await seed_finished_scan(
             pool,
             snapshot_id=snapshot.snapshot_id,
-            location=FileLocation(path="src/demo.py", start_line=2, end_line=2),
+            profile_id="project-pilot",
+            location=FileLocation(path="src/demo.py", start_line=4, end_line=4),
         )
         reviews = f"/api/v1/runs/{run}/reviews"
         headers = {"Idempotency-Key": "uploaded-review"}
@@ -547,10 +471,6 @@ async def test_review_approved_excerpts_uses_uploaded_snapshot(
             (await api.post(reviews, headers=headers | foreign)).status_code == 404,
             "foreign review POST",
         )
-        mode = await pool.fetchval(
-            "SELECT data_mode FROM project_reviews WHERE review_id=$1", review_id
-        )
-        require(mode == "approved_excerpts", "persisted excerpt data mode")
 
         async def read():
             if router.violation is not None:
@@ -574,19 +494,20 @@ async def test_review_approved_excerpts_uses_uploaded_snapshot(
                 read, lambda row: row["status"] in ("finished", "failed"), "excerpt review"
             )
             require(await consumed.get() == f"{review_id}:1", "initial delivery acknowledged")
-            if mismatch is not None:
+            if not authorized:
                 require(
                     final["status"] == "failed"
-                    and final["error_code"] == "review_excerpts_denied"
+                    and final["error_code"] == "review_project_denied"
                     and router.calls == 0,
-                    "mismatched excerpt grant must deny before model use",
+                    "foreign project must be denied before model use",
                 )
             else:
                 require(
-                    final["status"] == "finished" and router.calls == 4, "excerpt review finished"
+                    final["status"] == "finished" and router.calls == 2, "excerpt review finished"
                 )
                 result = await persisted()
                 require(result == final["result"], "HTTP and stored review agree")
+                require(result["scan"]["profile_id"] == "project-pilot", "pilot profile reviewed")
                 require(
                     result["scan"]["snapshot_id"] == snapshot.snapshot_id,
                     "uploaded snapshot identity",
@@ -599,21 +520,26 @@ async def test_review_approved_excerpts_uses_uploaded_snapshot(
                     "execution_id": execution["execution_id"],
                     "result_id": execution["result_id"],
                 }
-                require(len(result["verdicts"]) == 1, "one verdict for the uploaded finding")
-                verdict = result["verdicts"][0]
+                require(result["schema_version"] == 2 and result["outcome"] == "completed", "v2")
+                require(
+                    [p["requested_model_id"] for p in result["role_provenance"]]
+                    == ["test/evidence", "test/writer"],
+                    "both configured models",
+                )
+                (batch,) = result["batches"]
+                (verdict,) = batch["assessments"]
                 require(
                     verdict["verdict"] == "supported"
                     and verdict["rationale"] == PUBLIC_REASON
-                    and verdict["finding_refs"] == [expected_ref]
-                    and verdict["excerpt_refs"]
-                    == [
-                        {
-                            "finding_ref": expected_ref,
-                            "path": "src/demo.py",
-                            "start_line": 2,
-                            "end_line": 2,
-                        }
-                    ],
+                    and verdict["finding_ref"] == expected_ref
+                    and verdict["excerpt_ref"]
+                    == {
+                        "finding_ref": expected_ref,
+                        "path": "src/demo.py",
+                        "start_line": 2,
+                        "end_line": 4,
+                    }
+                    and result["recommendations"][0]["finding_refs"] == [expected_ref],
                     "saved public excerpt citation",
                 )
                 async with await aio_pika.connect(rabbit.url.unicode_string()) as connection:
@@ -626,7 +552,7 @@ async def test_review_approved_excerpts_uses_uploaded_snapshot(
                         )
                 require(await consumed.get() == f"{review_id}:1", "duplicate delivery acknowledged")
                 require(
-                    router.calls == 4 and await persisted() == result and await read() == final,
+                    router.calls == 2 and await persisted() == result and await read() == final,
                     "duplicate delivery changed finished review or called a model",
                 )
             stop.set()

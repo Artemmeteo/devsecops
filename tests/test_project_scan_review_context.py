@@ -276,27 +276,32 @@ async def test_stored_context_preserves_legacy_refs_coverage_and_groups(scan_pro
     ]
 
 
-async def test_demo_rule_text_and_pod_coordinates_reach_verifier(scan_projection):
+async def test_demo_rule_text_and_pod_coordinates_reach_verifier(
+    scan_projection, demo_files, tmp_path
+):
     pytest.importorskip("pydantic_ai", reason="requires project-review-llm")
-    from project_review.infrastructure.agents.evidence import PydanticAIEvidenceVerifier
+    from project_review.application.budget import (
+        InMemoryReviewBudgetLedger,
+        ReviewBudget,
+        ReviewBudgetLimits,
+    )
+    from project_review.infrastructure.agents.evidence import PydanticAIContextEvidenceVerifier
     from project_review.infrastructure.agents.settings import RoleModelSettings
-    from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
+    from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
     from pydantic_ai.models.function import FunctionModel
 
     seen = {}
 
     def model(messages, info):
-        returns = [
+        assert not info.function_tools
+        (prompt,) = (
             p
             for m in messages
             if isinstance(m, ModelRequest)
             for p in m.parts
-            if isinstance(p, ToolReturnPart)
-        ]
-        if not returns:
-            return ModelResponse(parts=[ToolCallPart("get_finding", {"ref": "f1"})])
-        (reply,) = returns
-        finding = reply.content
+            if isinstance(p, UserPromptPart)
+        )
+        (finding,) = json.loads(prompt.content)["findings"]
         location = finding["location"]
         seen[finding["rule_id"], location["path"], location["start_line"], location["end_line"]] = (
             finding["context"]
@@ -306,24 +311,42 @@ async def test_demo_rule_text_and_pod_coordinates_reach_verifier(scan_projection
                 ToolCallPart(
                     info.output_tools[0].name,
                     {
-                        "verdict": "supported",
-                        "rationale": "Fixture evidence",
-                        "finding_refs": ["f1"],
+                        "assessments": [
+                            {
+                                "ref": "f1",
+                                "verdict": "supported",
+                                "rationale": "Fixture evidence",
+                                "excerpt_id": finding["source_excerpt"]["excerpt_id"],
+                            }
+                        ],
                     },
                 )
             ]
         )
 
-    verifier = PydanticAIEvidenceVerifier(
+    verifier = PydanticAIContextEvidenceVerifier(
         FunctionModel(model),
-        RoleModelSettings(provider="education_gateway", model_id="fixture", prompt_version=1),
+        RoleModelSettings(provider="education_gateway", model_id="fixture", prompt_version=3),
     )
     expected = json.loads((DEMO / "expected.json").read_bytes())["findings"]
     rule_ids = {row["rule_id"] for row in expected}
-    for group in group_findings(await read_report(scan_projection)):
+    report = await read_report(scan_projection)
+    project = report.scan.project_id
+    store = project_snapshot_store(tmp_path, project)
+    assert (
+        store.build(project, [(path, BytesIO(data)) for path, data in demo_files.items()])
+        == report.scan.snapshot_id
+    )
+    preparer = ReviewContextPreparer(
+        SnapshotEvidenceReader(LocalSnapshotReader(tmp_path, {project}))
+    )
+    limits = ReviewBudgetLimits()
+    budget = ReviewBudget(InMemoryReviewBudgetLedger(uuid4(), limits), limits)
+    for group in group_findings(report):
         if group.findings[0].rule_id in rule_ids:
-            verdict, _ = await verifier.verify(group, None)
-            assert verdict.finding_refs == group.source_refs
+            prepared = await preparer.prepare(report.scan, group)
+            verdicts, _ = await verifier.verify(prepared.findings, budget=budget)
+            assert tuple(verdict.finding_ref for verdict in verdicts) == group.source_refs
     assert set(seen) == {
         (r["rule_id"], r["path"], r["start_line"], r["end_line"]) for r in expected
     }

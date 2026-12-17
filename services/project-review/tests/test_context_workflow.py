@@ -93,13 +93,11 @@ def review(*locations: Location) -> m.ReviewInputV2:
 
 class Telemetry(NoOpReviewTelemetry):
     def __init__(self) -> None:
-        self.modes: list[tuple[m.DataMode | None, int]] = []
+        self.versions: list[int] = []
         self.observations: list[WorkflowObservation] = []
 
-    def workflow(
-        self, *, data_mode: m.DataMode | None, workflow_version: m.Version
-    ) -> TelemetryScope[WorkflowObservation]:
-        self.modes.append((data_mode, workflow_version))
+    def workflow(self, *, workflow_version: m.Version) -> TelemetryScope[WorkflowObservation]:
+        self.versions.append(workflow_version)
         return nullcontext(self.observations.append)
 
 
@@ -244,7 +242,7 @@ async def test_only_selected_groups_are_prepared_in_priority_order(budget: Revie
     assert len(fakes.verifications) == len(fakes.writes) == len(result.batches) == 20
     assert {batch.batch_index for batch in result.batches} == {1}
     assert_order(request, result)
-    assert fakes.telemetry.modes == [(None, 2)]
+    assert fakes.telemetry.versions == [2]
     (observation,) = fakes.telemetry.observations
     assert (observation.outcome, observation.processed_groups, observation.deferred_groups) == (
         "partial",

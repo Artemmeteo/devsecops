@@ -16,6 +16,7 @@ _MIGRATIONS = (
     "0004_project_review_dispatch.sql",
     "0005_project_review_context_result.sql",
     "0006_project_review_budget.sql",
+    "0007_project_review_remove_data_mode.sql",
 )
 _LOCK_ID = 0x50726F6A52756E73
 

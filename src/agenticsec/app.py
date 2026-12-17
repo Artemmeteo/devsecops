@@ -103,8 +103,6 @@ def create_app(settings: Settings, pool_factory: DatabasePoolFactory) -> FastAPI
                             review_settings.max_pending_reviews,
                             timedelta(seconds=review_settings.dispatch_timeout_seconds),
                         ),
-                        review_settings.workflow_version,
-                        excerpt_projects=review_settings.excerpt_project_ids,
                     )
             limits = settings.snapshot_upload_limits
             with ThreadPoolExecutor(max_workers=limits.max_concurrent_uploads) as executor:

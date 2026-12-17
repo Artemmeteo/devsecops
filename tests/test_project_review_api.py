@@ -1,9 +1,13 @@
+import asyncio
 import os
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
+from io import BytesIO
 from unittest.mock import AsyncMock, create_autospec
 from uuid import UUID, uuid4
 
 import pytest
+from project_review.application.budget import ReviewBudgetLimits
 from project_review.application.ports import ReviewReportReader, ReviewReportUnavailableError
 from project_review.models import (
     ReviewCoverageSummary,
@@ -47,12 +51,6 @@ REVIEW_ID = UUID(int=2)
 CREATE = f"/api/v1/runs/{SCAN.run_id}/reviews"
 DETAIL = f"/api/v1/reviews/{REVIEW_ID}"
 REPORT_URL = f"/api/v1/runs/{SCAN.run_id}/report"
-EXCERPT_GRANT = {
-    "project_id": "demo",
-    "provider": "openrouter",
-    "model_id": "vendor/evidence",
-    "allowed_endpoints": ["host/fp8"],
-}
 
 
 def review_settings():
@@ -63,71 +61,47 @@ def test_review_settings_are_opt_in_and_support_env_overrides(monkeypatch):
     assert Settings(database_dsn=DATABASE_DSN).project_review is None
     monkeypatch.setenv("AGENTICSEC_PROJECT_REVIEW", "{}")
     assert Settings(database_dsn=DATABASE_DSN).project_review == ProjectReviewSettings(
-        workflow_version=1,
         max_pending_reviews=32,
         dispatch_timeout_seconds=60,
         outbox_lease_seconds=20,
         execution_lease_seconds=30,
         renew_interval_seconds=5,
-        execution_timeout_seconds=120,
+        execution_timeout_seconds=250,
         max_attempts=3,
     )
     monkeypatch.setenv("AGENTICSEC_PROJECT_REVIEW__MAX_PENDING_REVIEWS", "5")
     assert Settings(database_dsn=DATABASE_DSN).project_review == ProjectReviewSettings(
-        workflow_version=1, max_pending_reviews=5
+        max_pending_reviews=5
     )
-    monkeypatch.setenv(
-        "AGENTICSEC_PROJECT_REVIEW__EXCERPT_GRANTS",
-        '[{"project_id":"demo","provider":"openrouter","model_id":"vendor/evidence",'
-        '"allowed_endpoints":["host/fp8"]}]',
-    )
-    config = Settings(database_dsn=DATABASE_DSN).project_review
-    assert config is not None
-    assert config.excerpt_project_ids == {"demo"}
-    assert config.excerpt_grants[0].model_dump(mode="json") == EXCERPT_GRANT
-
-
-@pytest.mark.parametrize(
-    "changes",
-    [
-        {"project_id": ""},
-        {"project_id": " "},
-        {"provider": "education_gateway"},
-        {"model_id": "openrouter/auto"},
-        {"model_id": "vendor/model:online"},
-        {"model_id": "missing-vendor"},
-        {"allowed_endpoints": []},
-        {"allowed_endpoints": ["host/*"]},
-        {"allowed_endpoints": ["host/"]},
-        {"unexpected": True},
-    ],
-)
-def test_excerpt_policy_validates_project_provider_model_and_route_filters(changes):
-    with pytest.raises(ValidationError):
-        ProjectReviewSettings.model_validate({"excerpt_grants": [EXCERPT_GRANT | changes]})
-
-
-def test_excerpt_policy_rejects_duplicate_projects():
-    with pytest.raises(ValidationError, match="duplicate_review_excerpt_project"):
-        ProjectReviewSettings.model_validate({"excerpt_grants": [EXCERPT_GRANT, EXCERPT_GRANT]})
 
 
 @pytest.mark.parametrize(
     "field",
     [
-        "workflow_version",
         "max_pending_reviews",
         "dispatch_timeout_seconds",
         "outbox_lease_seconds",
         "execution_lease_seconds",
         "renew_interval_seconds",
         "execution_timeout_seconds",
+        "budget_deadline_seconds",
+        "network_timeout_seconds",
+        "budget_max_tokens",
+        "budget_max_requests",
         "max_attempts",
     ],
 )
 def test_review_settings_require_positive_values(field):
     with pytest.raises(ValidationError, match=field):
         ProjectReviewSettings.model_validate({field: 0})
+
+
+def test_review_deadline_reserves_ten_seconds_for_completion():
+    config = ProjectReviewSettings()
+    assert (config.budget_deadline_seconds, config.execution_timeout_seconds) == (240, 250)
+    with pytest.raises(ValidationError, match="ten_second_margin"):
+        ProjectReviewSettings(execution_timeout_seconds=249)
+    assert ProjectReviewSettings(budget_deadline_seconds=110, execution_timeout_seconds=120)
 
 
 @pytest.mark.parametrize("renew", [30, 31])
@@ -143,7 +117,7 @@ async def api():
     reader.get_report.return_value = REPORT
     store = create_autospec(ReviewStore, instance=True)
     async with serve_app(app) as client:
-        app.state.project_reviews = ProjectReviews(reader, store, 1)
+        app.state.project_reviews = ProjectReviews(reader, store)
         yield client, reader, store
 
 
@@ -196,6 +170,9 @@ async def test_post_rejects_any_nonempty_body_without_echo(api, body):
 
 async def test_post_and_replay_return_accepted_location_and_current_status(api):
     client, reader, store = api
+    reader.get_report.return_value = REPORT.model_copy(
+        update={"scan": SCAN.model_copy(update={"profile_id": "project-pilot"})}
+    )
     store.submit.side_effect = [
         ReviewReceipt(review_id=REVIEW_ID, replayed=False, status="pending_dispatch"),
         ReviewReceipt(review_id=REVIEW_ID, replayed=True, status="running"),
@@ -203,6 +180,9 @@ async def test_post_and_replay_return_accepted_location_and_current_status(api):
     for status in ("pending_dispatch", "running"):
         response = await client.post(CREATE, headers=HEADERS | {"Idempotency-Key": "!" * 128})
         assert response.status_code == 202
+        submission = store.submit.await_args.args[0]
+        assert submission.workflow_version == 2
+        assert submission.scan.profile_id == "project-pilot"
         assert response.headers["Location"] == DETAIL
         assert response.json() == {"review_id": str(REVIEW_ID), "status": status}
     assert reader.get_report.await_count == store.submit.await_count == 2
@@ -282,7 +262,6 @@ async def test_get_returns_only_public_status_and_terminal_data(api, status):
         scan=SCAN,
         status=status,
         workflow_version=1,
-        data_mode="metadata_only",
         dispatch_generation=1,
         created_at=now,
         finished_at=now if status != "pending_dispatch" else None,
@@ -324,7 +303,6 @@ async def test_get_returns_finished_v2_with_partial_result(api):
         scan=SCAN,
         status="finished",
         workflow_version=2,
-        data_mode=None,
         dispatch_generation=1,
         created_at=now,
         finished_at=now,
@@ -399,18 +377,13 @@ async def test_opt_in_and_review_store_availability_leave_scan_report_independen
 @pytest.mark.skipif(
     os.getenv("PROJECT_RUNS_TEST_POSTGRES") != "1", reason="requires a temporary PostgreSQL cluster"
 )
-@pytest.mark.parametrize("approve_first", [False, True])
 @pytest.mark.parametrize("profile_id", ["project-analysis", "project-pilot"])
-async def test_http_admission_and_replay_with_postgres(
-    pool, approve_first, profile_id, monkeypatch
-):
+async def test_http_admission_and_replay_with_postgres(pool, profile_id, monkeypatch):
     async def pool_factory(settings):
         return pool
 
-    def app(approved):
-        config = ProjectReviewSettings.model_validate(
-            {"dispatch_timeout_seconds": 17, "excerpt_grants": [EXCERPT_GRANT] if approved else []}
-        )
+    def app():
+        config = ProjectReviewSettings(dispatch_timeout_seconds=17)
         return create_app(
             run_settings(None).model_copy(update={"project_review": config}), pool_factory
         )
@@ -425,11 +398,11 @@ async def test_http_admission_and_replay_with_postgres(
         SCAN.snapshot_id,
         profile_id,
     )
-    async with serve_app(app(approve_first)) as client:
+    async with serve_app(app()) as client:
         denied = await client.post(CREATE, headers=OTHER | {"Idempotency-Key": "key"})
         assert denied.status_code == 404 and denied.json() == {"code": "run_not_found"}
         first = await client.post(CREATE, headers=HEADERS)
-    async with serve_app(app(not approve_first)) as client:
+    async with serve_app(app()) as client:
         repeat = await client.post(CREATE, headers=HEADERS)
         assert first.status_code == repeat.status_code == 202 and first.json() == repeat.json()
         assert first.json()["status"] == "pending_dispatch"
@@ -443,38 +416,139 @@ async def test_http_admission_and_replay_with_postgres(
         foreign = await client.get(detail, headers=OTHER)
         assert foreign.status_code == 404 and foreign.json() == {"code": "review_not_found"}
         assert await pool.fetchval("SELECT count(*) FROM project_reviews") == 1
-        approved = approve_first and profile_id == "project-analysis"
-        assert await pool.fetchval("SELECT data_mode FROM project_reviews") == (
-            "approved_excerpts" if approved else "metadata_only"
-        )
+        assert response.json()["workflow_version"] == 2
         rows = await pool.fetch("SELECT review_id, dispatch_generation FROM project_review_outbox")
         assert [tuple(row) for row in rows] == [(UUID(first.json()["review_id"]), 1)]
         assert await pool.fetchval(
             "SELECT dispatch_deadline - available_at FROM project_review_outbox"
         ) == timedelta(seconds=17)
-        if approved:
-            reader, workflow = AsyncMock(), AsyncMock()
-            worker = ProjectReviewWorker(
-                PostgresReviewExecutionStore(
-                    pool,
-                    lease_duration=timedelta(seconds=30),
-                    dispatch_timeout=timedelta(seconds=17),
-                    max_attempts=3,
-                ),
-                reader,
-                workflow,
-                renew_interval=timedelta(seconds=5),
-                execution_timeout=timedelta(seconds=120),
-                retry_delay=timedelta(seconds=1),
-                allowed_metadata_projects=frozenset({"demo"}),
+        reader, workflow = AsyncMock(), AsyncMock()
+        worker = ProjectReviewWorker(
+            PostgresReviewExecutionStore(
+                pool,
+                lease_duration=timedelta(seconds=30),
+                dispatch_timeout=timedelta(seconds=17),
+                max_attempts=3,
+            ),
+            reader,
+            workflow,
+            renew_interval=timedelta(seconds=5),
+            execution_timeout=timedelta(seconds=250),
+            retry_delay=timedelta(seconds=1),
+            allowed_projects=frozenset({"other"}),
+            budget_limits=ReviewBudgetLimits(),
+        )
+        message = ReviewJobMessage(
+            schema_version=1,
+            review_id=UUID(first.json()["review_id"]),
+            dispatch_generation=1,
+        )
+        assert await worker.handle(message) == "ack"
+        reader.get_report.assert_not_awaited()
+        workflow.run.assert_not_awaited()
+        final = (await client.get(detail, headers=AUTH)).json()
+        assert (final["status"], final["error_code"]) == ("failed", "review_project_denied")
+
+
+@pytest.mark.skipif(
+    os.getenv("PROJECT_RUNS_TEST_POSTGRES") != "1", reason="requires a temporary PostgreSQL cluster"
+)
+@pytest.mark.parametrize("requests", [1, 2])
+async def test_bootstrapped_review_commits_before_ack(pool, tmp_path, monkeypatch, requests):
+    pytest.importorskip("httpx2", reason="requires project-review-llm")
+    from agenticsec.bootstrap import project_review as bootstrap
+    from agenticsec.config import RabbitSettings
+    from agenticsec.infrastructure.rabbitmq import project_review as amqp
+    from agenticsec.project_inputs.local_reader import project_snapshot_store
+    from agenticsec.project_runs.results import FileLocation
+    from tests.test_project_review_pipeline_live import (
+        ExcerptRouter,
+        install_mock_router,
+        seed_finished_scan,
+        worker_config,
+    )
+
+    router = ExcerptRouter()
+    install_mock_router(monkeypatch, router.respond)
+    monkeypatch.setenv("AGENTICSEC_PROJECT_REVIEW_WORKER", worker_config())
+    settings = run_settings(tmp_path).model_copy(
+        update={
+            "project_review": ProjectReviewSettings(budget_max_requests=requests),
+        }
+    )
+    snapshot = project_snapshot_store(tmp_path, "demo").build(
+        "demo", [("src/demo.py", BytesIO(router.source()))]
+    )
+    run_id = await seed_finished_scan(
+        pool,
+        project="demo",
+        snapshot_id=snapshot,
+        location=FileLocation(path="src/demo.py", start_line=4),
+    )
+
+    async def pool_factory(settings):
+        return pool
+
+    monkeypatch.setattr("agenticsec.app.close_database_pool", AsyncMock())
+    monkeypatch.setattr(bootstrap, "_database", lambda settings: nullcontext(pool))
+    monkeypatch.setattr(bootstrap, "_broker", lambda *args: nullcontext(None))
+    async with serve_app(create_app(settings, pool_factory)) as client:
+        response = await client.post(f"/api/v1/runs/{run_id}/reviews", headers=HEADERS)
+        assert response.status_code == 202
+        location = response.headers["Location"]
+        message = ReviewJobMessage(
+            schema_version=1, review_id=UUID(response.json()["review_id"]), dispatch_generation=1
+        )
+        delivery = AsyncMock()
+        delivery.body = message.model_dump_json().encode()
+        delivery.content_type = "application/json"
+        delivery.message_id = amqp.message_id(message)
+        delivery.redelivered = False
+        delivery.headers = {}
+
+        async def ack():
+            assert router.violation is None
+            final = (await client.get(location, headers=AUTH)).raise_for_status()
+            router.check_private(final.text, "source in response")
+            assert final.json()["status"] == "finished"
+            result = ReviewResultV2.model_validate_json(
+                await pool.fetchval(
+                    "SELECT result::text FROM project_reviews WHERE review_id=$1", message.review_id
+                )
             )
-            message = ReviewJobMessage(
-                schema_version=1,
-                review_id=UUID(first.json()["review_id"]),
-                dispatch_generation=1,
+            assert final.json()["result"] == result.model_dump(mode="json")
+            (assessment,) = result.batches[0].assessments
+            assert assessment.verdict == "supported"
+            assert result.outcome == ("partial" if requests == 1 else "completed")
+            if requests == 1:
+                (gap,) = result.recommendation_gaps
+                assert gap.finding_ref == assessment.finding_ref
+                assert gap.reason == "review_request_budget_exhausted"
+                assert not result.recommendations
+            else:
+                (recommendation,) = result.recommendations
+                assert recommendation.finding_refs == (assessment.finding_ref,)
+                assert recommendation.excerpt_refs == (assessment.excerpt_ref,)
+            assert [p.prompt_version for p in result.role_provenance] == [3, 2][:requests]
+            assert [p.reported_model_id for p in result.role_provenance] == [
+                "test/evidence",
+                "test/writer",
+            ][:requests]
+            counters = await pool.fetchrow(
+                "SELECT model_requests_used, model_tokens_charged "
+                "FROM project_reviews WHERE review_id=$1",
+                message.review_id,
             )
-            assert await worker.handle(message) == "ack"
-            reader.get_report.assert_not_awaited()
-            workflow.run.assert_not_awaited()
-            final = (await client.get(detail, headers=AUTH)).json()
-            assert (final["status"], final["error_code"]) == ("failed", "review_excerpts_denied")
+            assert tuple(counters) == (requests, requests * 160)
+
+        delivery.ack.side_effect = ack
+
+        async def consume(connection, rabbit, worker, **kwargs):
+            await amqp.consume_delivery(delivery, worker.handle, rabbit)
+
+        monkeypatch.setattr(bootstrap, "consume_worker", consume)
+        await bootstrap.run_llm_worker(
+            settings, RabbitSettings(url="amqp://localhost/", _env_file=None), asyncio.Event()
+        )
+        delivery.ack.assert_awaited_once()
+        assert router.calls == requests

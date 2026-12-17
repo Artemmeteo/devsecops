@@ -17,7 +17,6 @@ from agenticsec.application.ports.project_review import (
     ReviewExecutionClaim,
     ReviewJobMessage,
     ReviewStoreError,
-    ReviewSubmission,
 )
 from agenticsec.infrastructure.project_review.postgres import PostgresReviewStore
 from tests.test_project_review_dispatch_postgres import expire_execution
@@ -34,11 +33,7 @@ pytestmark = pytest.mark.skipif(
 
 @pytest.fixture
 async def job_v2(pool: asyncpg.Pool) -> ReviewJobMessage:
-    original = await submission(pool)
-    review = ReviewSubmission.model_validate(
-        original.model_dump()
-        | {"workflow_version": 2, "data_mode": None, "idempotency_key": "budget"}
-    )
+    review = await submission(pool)
     await PostgresReviewStore(pool, 5).submit(review)
     return ReviewJobMessage(schema_version=1, review_id=review.review_id, dispatch_generation=1)
 
@@ -54,11 +49,14 @@ async def budget_state(pool: asyncpg.Pool, message: ReviewJobMessage) -> asyncpg
     return row
 
 
-async def test_budget_opens_only_for_v2_under_a_claim_and_uses_db_time(pool, worker, job_v2, job):
+async def test_budget_opens_only_for_v2_under_a_claim_and_uses_db_time(pool, worker, job_v2):
     with pytest.raises(ReviewBudgetLeaseLostError, match=r"^lease_lost$"):
         await worker.open_budget(job_v2, uuid4(), ReviewBudgetLimits())
     assert tuple(await budget_state(pool, job_v2)) == (None, None, None, 0, 0, 0)
 
+    historical = await submission(pool, project="historical", workflow_version=1)
+    await PostgresReviewStore(pool, 5).submit(historical)
+    job = ReviewJobMessage(schema_version=1, review_id=historical.review_id, dispatch_generation=1)
     claim_v1 = await worker.claim(job)
     assert isinstance(claim_v1, ReviewExecutionClaim)
     with pytest.raises(ReviewStoreError, match=r"^review_budget_requires_workflow_v2$"):
@@ -179,10 +177,8 @@ async def test_takeover_fences_stale_lease_and_noncurrent_reservations(pool, wor
 
 
 async def test_reservation_cannot_be_reconciled_for_another_review(pool, worker, job_v2):
-    original = await submission(pool, project="other")
-    receipt = await PostgresReviewStore(pool, 5).submit(
-        original.model_copy(update={"workflow_version": 2, "data_mode": None})
-    )
+    other_review = await submission(pool, project="other")
+    receipt = await PostgresReviewStore(pool, 5).submit(other_review)
     other_job = ReviewJobMessage(
         schema_version=1, review_id=receipt.review_id, dispatch_generation=1
     )

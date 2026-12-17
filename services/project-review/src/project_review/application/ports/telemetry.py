@@ -1,12 +1,11 @@
 from collections.abc import Callable, Generator
 from contextlib import AbstractContextManager, contextmanager, nullcontext, suppress
-from typing import Annotated, Literal, NewType, Protocol
+from typing import Annotated, Literal, Protocol
 
 from pydantic import Field
 
 from project_review.application.errors import WorkflowErrorCode
 from project_review.models import (
-    DataMode,
     ModelId,
     ReviewModel,
     ReviewNotProcessedReason,
@@ -15,9 +14,6 @@ from project_review.models import (
 )
 
 type TelemetryProvider = Literal["openrouter", "education_gateway"]
-ToolName = NewType("ToolName", str)
-type ToolExecutionOutcome = Literal["ok", "unavailable", "retry_requested", "error", "cancelled"]
-type ToolValidationOutcome = Literal["invalid_arguments"]
 type OutputStage = Literal["validation", "processing"]
 type ScopeOutcome = Literal["completed", "failed", "cancelled"]
 type WorkflowOutcome = ScopeOutcome | Literal["partial"]
@@ -58,18 +54,12 @@ class ModelRequestObservation(_Observation[RetryableScopeOutcome]):
     error_code: ModelRequestErrorCode | None = None
 
 
-class ToolExecutionObservation(_Observation[ToolExecutionOutcome]):
-    """The result of one call that reached the execution hook."""
-
-
 class OutputObservation(_Observation[RetryableScopeOutcome]):
     """The result of one output stage."""
 
 
 class ReviewTelemetry(Protocol):
-    def workflow(
-        self, *, data_mode: DataMode | None, workflow_version: Version
-    ) -> TelemetryScope[WorkflowObservation]: ...
+    def workflow(self, *, workflow_version: Version) -> TelemetryScope[WorkflowObservation]: ...
 
     def role(
         self, *, role: Role, provider: TelemetryProvider, model_id: ModelId, prompt_version: Version
@@ -79,21 +69,11 @@ class ReviewTelemetry(Protocol):
         self, *, role: Role, provider: TelemetryProvider, model_id: ModelId
     ) -> TelemetryScope[ModelRequestObservation]: ...
 
-    def tool_execution(
-        self, *, role: Role, tool: ToolName
-    ) -> TelemetryScope[ToolExecutionObservation]: ...
-
-    def tool_validation_error(
-        self, *, role: Role, tool: ToolName, outcome: ToolValidationOutcome
-    ) -> None: ...
-
     def output(self, *, stage: OutputStage) -> TelemetryScope[OutputObservation]: ...
 
 
 class NoOpReviewTelemetry:
-    def workflow(
-        self, *, data_mode: DataMode | None, workflow_version: Version
-    ) -> TelemetryScope[WorkflowObservation]:
+    def workflow(self, *, workflow_version: Version) -> TelemetryScope[WorkflowObservation]:
         return nullcontext()
 
     def role(
@@ -105,16 +85,6 @@ class NoOpReviewTelemetry:
         self, *, role: Role, provider: TelemetryProvider, model_id: ModelId
     ) -> TelemetryScope[ModelRequestObservation]:
         return nullcontext()
-
-    def tool_execution(
-        self, *, role: Role, tool: ToolName
-    ) -> TelemetryScope[ToolExecutionObservation]:
-        return nullcontext()
-
-    def tool_validation_error(
-        self, *, role: Role, tool: ToolName, outcome: ToolValidationOutcome
-    ) -> None:
-        pass
 
     def output(self, *, stage: OutputStage) -> TelemetryScope[OutputObservation]:
         return nullcontext()

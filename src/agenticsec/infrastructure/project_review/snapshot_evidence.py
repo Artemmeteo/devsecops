@@ -20,19 +20,6 @@ class SnapshotEvidenceReader:
     def __init__(self, snapshots: LocalSnapshotReader) -> None:
         self._snapshots = snapshots
 
-    async def read_excerpt(self, scan: ScanRef, ref: ExcerptRef) -> SourceExcerpt | None:
-        line_count = ref.end_line - ref.start_line + 1
-        if ref.start_line < 1 or not 1 <= line_count <= _MAX_EXCERPT_LINES:
-            return None
-
-        lines = await self._read_source_lines(scan, ref.path)
-        if isinstance(lines, str) or ref.end_line > len(lines):
-            return None
-        text = "\n".join(lines[ref.start_line - 1 : ref.end_line])
-        if len(text.encode("utf-8")) > _MAX_EXCERPT_BYTES:
-            return None
-        return SourceExcerpt(ref=ref, text=text)
-
     async def read_context(
         self, scan: ScanRef, finding_ref: FindingRef, location: FileLocation
     ) -> SourceExcerpt | SourceContextUnavailableReason:

@@ -292,7 +292,7 @@ def test_migration_command_upgrades_v1_history_and_parallel_replay_keeps_it(clus
         async with asyncpg.create_pool(dsn, min_size=1) as pool:
             assert await pool.fetchval(
                 "SELECT array_agg(version ORDER BY version) FROM project_run_schema_migrations"
-            ) == [1, 2, 3, 4, 5, 6]
+            ) == [1, 2, 3, 4, 5, 6, 7]
             store: ProjectRunStore = PostgresRunStore(pool)
             assert await store.register_execution(run, "scan") == execution
             assert not await store.finish_attempt(
@@ -339,7 +339,7 @@ async def test_parallel_upgrade_from_v2_preserves_existing_run(cluster):
         assert await pool.fetchrow("SELECT * FROM project_runs WHERE id=$1", run) == previous
         assert await pool.fetchval(
             "SELECT array_agg(version ORDER BY version) FROM project_run_schema_migrations"
-        ) == [1, 2, 3, 4, 5, 6]
+        ) == [1, 2, 3, 4, 5, 6, 7]
         assert await pool.fetchval("SELECT count(*) FROM project_reviews") == 0
         assert await pool.fetchval("SELECT count(*) FROM project_review_outbox") == 0
 

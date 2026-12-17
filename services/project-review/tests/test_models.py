@@ -60,18 +60,10 @@ def report() -> m.ReviewReport:
     )
 
 
-def test_config_partial_and_metadata_only_input_round_trip(report: m.ReviewReport) -> None:
-    restored = m.ReviewReport.model_validate_json(report.model_dump_json())
-    assert restored == report
-    (config,) = restored.executions
-    assert (config.outcome, config.reason_code) == ("partial", LIMITATION)
-    assert config.coverage.has_full_counts and config.coverage.limitations == (LIMITATION,)
-    review = m.ReviewInput(review_id=UUID(int=6), report=restored, workflow_version=1)
-    assert review.data_mode == "metadata_only"
-    approved = m.ReviewInput.model_validate(
-        review.model_dump() | {"data_mode": "approved_excerpts"}
-    )
-    assert approved.data_mode == "approved_excerpts"
+def test_config_partial_and_context_input_round_trip(report: m.ReviewReport) -> None:
+    review = m.ReviewInputV2(review_id=UUID(int=4), report=report)
+    assert m.ReviewInputV2.model_validate_json(review.model_dump_json()) == review
+    assert review.report.executions[0].outcome == "partial"
 
 
 @pytest.mark.parametrize(

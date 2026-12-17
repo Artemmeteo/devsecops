@@ -1,14 +1,16 @@
 import asyncio
 import json
+import logging
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from uuid import UUID
 
 import httpx2
 import pytest
 from pydantic import JsonValue
+from role_test_helpers import TracingTelemetry
 from test_context_evidence_role import file_finding
 from test_model_providers import GATEWAY, ROUTER, ask, response
-from test_pydantic_ai_roles import TracingTelemetry
 
 from project_review.application.budget import (
     InMemoryReviewBudgetLedger,
@@ -16,7 +18,7 @@ from project_review.application.budget import (
     ReviewBudgetExhausted,
     ReviewBudgetLimits,
 )
-from project_review.application.errors import TransientRoleError
+from project_review.application.errors import PermanentRoleError, TransientRoleError
 from project_review.infrastructure.agents.evidence import PydanticAIContextEvidenceVerifier
 from project_review.infrastructure.agents.providers import open_review_models
 from project_review.infrastructure.agents.settings import ProviderName, ReviewModelSettings
@@ -210,3 +212,70 @@ async def test_explicit_cap_matches_http_and_usage_replaces_reservation(
     assert request.charged_tokens == ledger.tokens_used == (120 if measured else initial_charge)
     assert request.input_tokens == (102 if measured else None)
     assert request.output_tokens == (18 if measured else None)
+
+
+@pytest.mark.parametrize(
+    "status,header,expected,delay",
+    [
+        (429, "31", TransientRoleError, 31),
+        (429, "1000", TransientRoleError, 300),
+        (429, "invalid", TransientRoleError, None),
+        (503, None, TransientRoleError, None),
+        (401, None, PermanentRoleError, None),
+        (403, None, PermanentRoleError, None),
+        (200, None, PermanentRoleError, None),
+        (0, None, TransientRoleError, None),
+    ],
+)
+async def test_transport_failure_is_typed_and_does_not_log_raw_data(
+    budget: ReviewBudget,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    status: int,
+    header: str | None,
+    expected: type[TransientRoleError | PermanentRoleError],
+    delay: int | None,
+) -> None:
+    marker = "synthetic-provider-error"
+    monkeypatch.setenv("EDUCATION_GATEWAY_API_KEY", "synthetic-key")
+    role = GATEWAY.model_copy(update={"prompt_version": 3})
+    caplog.set_level(logging.DEBUG)
+    calls = 0
+    telemetry = TracingTelemetry()
+
+    def send(request: httpx2.Request) -> httpx2.Response:
+        nonlocal calls
+        calls += 1
+        assert request.url.path == "/v1/chat/completions"
+        if status == 0:
+            raise httpx2.ReadTimeout(marker)
+        headers = {"Retry-After": header} if header is not None else {}
+        return httpx2.Response(status, json={"error": {"message": marker}}, headers=headers)
+
+    async with open_review_models(
+        ReviewModelSettings(evidence=role, recommendations=role),
+        transports={"education_gateway": httpx2.MockTransport(send)},
+    ) as models:
+        verifier = PydanticAIContextEvidenceVerifier(models.evidence, role, telemetry=telemetry)
+        with pytest.raises(expected) as caught:
+            await verifier.verify((FINDING,), budget=budget)
+    assert calls == len(telemetry.model_observations) == 1
+    assert telemetry.events == ["model_request"]
+    assert telemetry.model_requests == [("evidence_verifier", role.provider, role.model_id)]
+    (request,) = telemetry.model_observations
+    assert request.outcome == "failed"
+    assert request.input_tokens is request.output_tokens is None
+    assert marker not in request.model_dump_json()
+    assert marker not in caplog.text and marker not in str(caught.value)
+    assert caught.value.__cause__ is caught.value.__context__ is None
+    (observation,) = telemetry.role_observations
+    assert observation.outcome == "failed"
+    assert observation.requests is observation.tool_calls is None
+    assert marker not in observation.model_dump_json()
+    if isinstance(caught.value, TransientRoleError):
+        assert caught.value.retry_after == (timedelta(seconds=delay) if delay is not None else None)
+        assert observation.error_code == "review_role_unavailable"
+        assert request.error_code == "model_unavailable"
+    else:
+        assert observation.error_code == "review_role_failed"
+        assert request.error_code == "model_request_failed"

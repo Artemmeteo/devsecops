@@ -28,7 +28,6 @@ from project_review.application.ports.telemetry import (
     observe,
 )
 from project_review.application.role_inputs import SupportedFinding
-from project_review.application.workflow import RunProvenance
 from project_review.models import (
     AssessedFinding,
     ExcerptRef,
@@ -40,6 +39,7 @@ from project_review.models import (
     ReviewInputV2,
     ReviewNotProcessedReason,
     ReviewResultV2,
+    Role,
     RoleProvenance,
     UnprocessedFinding,
     UnprocessedRecommendation,
@@ -94,9 +94,22 @@ def _recommended(
     return recommendations, provenance
 
 
+class _RunProvenance:
+    def __init__(self) -> None:
+        self.entries: dict[RoleProvenance, None] = {}
+        self.configurations: dict[Role, tuple[str, str, int]] = {}
+
+    def record(self, role: Role, entry: RoleProvenance) -> None:
+        if entry.role != role or (
+            self.configurations.setdefault(role, entry.configuration) != entry.configuration
+        ):
+            raise ReviewWorkflowError("invalid_role_provenance")
+        self.entries[entry] = None
+
+
 @dataclass
 class _Progress:
-    provenance: RunProvenance = field(default_factory=RunProvenance)
+    provenance: _RunProvenance = field(default_factory=_RunProvenance)
     batches: list[ReviewBatchResult] = field(default_factory=list)
     recommendations: list[Recommendation] = field(default_factory=list)
     gaps: list[UnprocessedRecommendation] = field(default_factory=list)
@@ -148,9 +161,7 @@ class ContextReviewWorkflow:
 
     async def run(self, review: ReviewInputV2, *, budget: ReviewBudget) -> ReviewResultV2:
         with observe(
-            lambda: self._telemetry.workflow(
-                data_mode=None, workflow_version=review.workflow_version
-            )
+            lambda: self._telemetry.workflow(workflow_version=review.workflow_version)
         ) as record:
             started = monotonic()
             progress = _Progress()

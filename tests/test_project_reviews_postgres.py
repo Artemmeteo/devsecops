@@ -6,7 +6,6 @@ from uuid import uuid4
 import asyncpg
 import pytest
 from project_review.models import ReviewCoverageSummary, ReviewResult, ReviewResultV2, ScanRef
-from pydantic import ValidationError
 
 from agenticsec.application.ports.project_review import (
     ReviewAdmissionFullError,
@@ -25,7 +24,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-async def submission(pool, project="demo"):
+async def submission(pool, project="demo", *, workflow_version=2):
     scan = ScanRef(
         run_id=uuid4(),
         project_id=project,
@@ -44,12 +43,14 @@ async def submission(pool, project="demo"):
         scan.profile_version,
         str(scan.run_id),
     )
-    return ReviewSubmission(review_id=uuid4(), scan=scan, workflow_version=1, idempotency_key="key")
+    return ReviewSubmission(
+        review_id=uuid4(), scan=scan, workflow_version=workflow_version, idempotency_key="key"
+    )
 
 
 async def test_concurrent_replays_preserve_status_settings_and_single_outbox(pool):
     store: ReviewStore = PostgresReviewStore(pool, 1)
-    request = await submission(pool)
+    request = await submission(pool, workflow_version=1)
     requests = [request.model_copy(update={"review_id": uuid4()}) for _ in range(10)]
     receipts = await asyncio.gather(*(store.submit(attempt) for attempt in requests))
     (review_id,) = {r.review_id for r in receipts}
@@ -70,17 +71,11 @@ async def test_concurrent_replays_preserve_status_settings_and_single_outbox(poo
         review_id,
     )
     replay = await store.submit(
-        ReviewSubmission.model_validate(
-            request.model_dump() | {"workflow_version": 2, "data_mode": None}
-        )
+        ReviewSubmission.model_validate(request.model_dump() | {"workflow_version": 2})
     )
     assert replay == ReviewReceipt(review_id=review_id, replayed=True, status="running")
     stored = await store.get_review(review_id, frozenset({"demo"}))
-    assert (stored.workflow_version, stored.data_mode, stored.status) == (
-        1,
-        "metadata_only",
-        "running",
-    )
+    assert (stored.workflow_version, stored.status) == (1, "running")
     assert stored.scan == request.scan and stored.dispatch_generation == 1
     with pytest.raises(ReviewAdmissionFullError):
         await store.submit(request.model_copy(update={"idempotency_key": "another-key"}))
@@ -88,62 +83,18 @@ async def test_concurrent_replays_preserve_status_settings_and_single_outbox(poo
         await store.submit(await submission(pool))
 
 
-async def test_submit_and_read_unfinished_v2_without_data_mode(pool):
+async def test_submit_and_read_unfinished_v2(pool):
     store = PostgresReviewStore(pool, 1)
-    original = await submission(pool)
-    payload = original.model_dump(exclude={"data_mode"}) | {"workflow_version": 2}
-    with pytest.raises(ValidationError, match="review_invalid_data_mode"):
-        ReviewSubmission.model_validate(payload)
-
-    request = ReviewSubmission.model_validate(payload | {"data_mode": None})
+    request = await submission(pool)
     receipt = await store.submit(request)
     assert receipt == ReviewReceipt(
         review_id=request.review_id, replayed=False, status="pending_dispatch"
     )
     saved = await store.get_review(receipt.review_id, frozenset({"demo"}))
     assert saved is not None
-    assert (saved.workflow_version, saved.data_mode, saved.status) == (2, None, "pending_dispatch")
+    assert (saved.workflow_version, saved.status) == (2, "pending_dispatch")
     assert saved.scan == request.scan
     assert saved.result is saved.finished_at is saved.error_code is None
-
-    for version, mode in ((1, None), (2, "metadata_only"), (2, "approved_excerpts"), (3, None)):
-        changes = {"workflow_version": version, "data_mode": mode}
-        with pytest.raises(ValidationError, match="review_invalid_data_mode"):
-            ReviewSubmission.model_validate(request.model_dump() | changes)
-        with pytest.raises(ValidationError, match="review_invalid_data_mode"):
-            type(saved).model_validate(saved.model_dump() | changes)
-
-
-async def test_workflow_data_mode_check_applies_to_direct_inserts_and_updates(pool):
-    request = await submission(pool)
-    receipt = await PostgresReviewStore(pool, 1).submit(request)
-    for version, mode, constraint in (
-        (1, None, "project_reviews_workflow_data_mode_check"),
-        (2, "metadata_only", "project_reviews_workflow_data_mode_check"),
-        (2, "approved_excerpts", "project_reviews_workflow_data_mode_check"),
-        (3, None, "project_reviews_workflow_data_mode_check"),
-        (1, "unknown_mode", "project_reviews_data_mode_check"),
-    ):
-        with pytest.raises(asyncpg.CheckViolationError) as inserted:
-            await pool.execute(
-                """INSERT INTO project_reviews (run_id, project_id, snapshot_id, idempotency_key,
-                                                workflow_version, data_mode)
-                   VALUES ($1,$2,$3,'direct-insert',$4,$5)""",
-                request.scan.run_id,
-                request.scan.project_id,
-                request.scan.snapshot_id,
-                version,
-                mode,
-            )
-        assert inserted.value.constraint_name == constraint
-        with pytest.raises(asyncpg.CheckViolationError) as updated:
-            await pool.execute(
-                "UPDATE project_reviews SET workflow_version=$2, data_mode=$3 WHERE review_id=$1",
-                receipt.review_id,
-                version,
-                mode,
-            )
-        assert updated.value.constraint_name == constraint
 
 
 async def test_capacity_is_global_and_terminal_reviews_release_it(pool):
@@ -199,9 +150,9 @@ async def test_insert_requires_matching_scan(pool, field, value):
     assert await pool.fetchval("SELECT count(*) FROM project_review_outbox") == 0
 
 
-async def test_finished_result_is_scoped_and_checked_against_row_and_scan(pool):
+async def test_finished_historical_result_is_scoped_and_checked_against_row_and_scan(pool):
     store = PostgresReviewStore(pool, 1)
-    request = await submission(pool)
+    request = await submission(pool, workflow_version=1)
     receipt = await store.submit(request)
     allowed = frozenset({"demo"})
     result = ReviewResult(
@@ -243,10 +194,7 @@ async def test_finished_result_is_scoped_and_checked_against_row_and_scan(pool):
 
 async def test_read_rejects_invalid_v2_result_with_safe_storage_error(pool):
     store = PostgresReviewStore(pool, 1)
-    original = await submission(pool)
-    request = ReviewSubmission.model_validate(
-        original.model_dump() | {"workflow_version": 2, "data_mode": None}
-    )
+    request = await submission(pool)
     receipt = await store.submit(request)
     result = ReviewResultV2(
         schema_version=2,

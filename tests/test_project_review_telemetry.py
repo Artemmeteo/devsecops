@@ -5,7 +5,6 @@ import sys
 from collections import Counter
 from dataclasses import dataclass
 from datetime import timedelta
-from functools import wraps
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from textwrap import dedent
 from threading import Event, Thread
@@ -29,8 +28,6 @@ from project_review.application.ports.telemetry import (
     ModelRequestObservation,
     OutputObservation,
     RoleObservation,
-    ToolExecutionObservation,
-    ToolName,
     WorkflowObservation,
 )
 
@@ -84,18 +81,14 @@ async def test_trace_follows_review_across_process_providers_attempts_and_tasks(
     fields = dict(review_id=review_id, dispatch_generation=1)
 
     async def workflow():
-        with worker.workflow(data_mode="metadata_only", workflow_version=1) as record:
+        with worker.workflow(workflow_version=2) as record:
             with worker.role(**ROLE, prompt_version=2) as role:
                 with worker.model_request(**ROLE) as request:
                     request(ModelRequestObservation(**OK, input_tokens=12, output_tokens=7))
-                tool_fields = dict(role="evidence_verifier", tool=ToolName("get_finding"))
-                with worker.tool_execution(**tool_fields) as tool:
-                    tool(ToolExecutionObservation(outcome="ok", duration_seconds=0.01))
-                worker.tool_validation_error(**tool_fields, outcome="invalid_arguments")
                 for stage in ("validation", "processing"):
                     with worker.output(stage=stage) as output:
                         output(OutputObservation(**OK))
-                role(RoleObservation(**OK, requests=1, tool_calls=1))
+                role(RoleObservation(**OK, requests=1, tool_calls=0))
             record(WorkflowObservation(**OK, processed_groups=1, deferred_groups=0))
 
     try:
@@ -122,7 +115,7 @@ async def test_trace_follows_review_across_process_providers_attempts_and_tasks(
     first, other = sinks[0].get_finished_spans()
     assert first.context.trace_id not in {foreign.trace_id, other.context.trace_id}
     spans = (first, *sinks[1].get_finished_spans(), *sinks[2].get_finished_spans())
-    assert len(spans) == 20
+    assert len(spans) == 16
     assert {s.context.trace_id for s in spans} == {first.context.trace_id}
     names = {s.context.span_id: s.name for s in spans}
     assert len(names) == len(spans)
@@ -130,8 +123,6 @@ async def test_trace_follows_review_across_process_providers_attempts_and_tasks(
         "review.attempt": "review.delivery",
         "review.workflow": "review.attempt",
         "review.role": "review.workflow",
-        "review.tool": "review.role",
-        "review.tool_validation": "review.role",
         "review.model_request": "review.role",
         "review.output": "review.role",
     }
@@ -144,9 +135,6 @@ async def test_trace_follows_review_across_process_providers_attempts_and_tasks(
             assert span.attributes["gen_ai.usage.output_tokens"] == 7
         else:
             assert not set(wire.TOKEN_KEYS.values()) & span.attributes.keys()
-        if span.name == "review.tool":
-            assert span.attributes[wire.OBSERVATION_TYPE] == "tool"
-            assert span.attributes["review.tool"] == "get_finding"
 
 
 async def test_export_filter_rejects_unexpected_fields_and_metadata_in_a_mixed_batch():
@@ -170,6 +158,18 @@ async def test_export_filter_rejects_unexpected_fields_and_metadata_in_a_mixed_b
     )
     valid = ReadableSpan(**defaults)
     changes = [
+        {
+            "name": "review.workflow",
+            "attributes": {
+                wire.OBSERVATION_TYPE: "span",
+                "review.workflow_version": 2,
+                "review.data_mode": "metadata_only",
+                "review.duration_seconds": 0.1,
+                "review.outcome": "completed",
+                "review.processed_groups": 1,
+                "review.deferred_groups": 0,
+            },
+        },
         {"name": MARKER},
         {"instrumentation_scope": InstrumentationScope(MARKER, "1")},
         {"instrumentation_scope": InstrumentationScope(wire.SCOPE, "1", attributes={"x": MARKER})},
@@ -407,7 +407,6 @@ _WIRE_ATTRS = {
     "review.dlq": _TIMING | {"review.finalization"},
     "review.workflow": _RESULT
     | {
-        "review.data_mode",
         "review.workflow_version",
         "review.processed_groups",
         "review.deferred_groups",
@@ -418,12 +417,16 @@ _WIRE_ATTRS = {
     | {"review.requests", "review.tool_calls", "review.prompt_version", "review.error_code"},
     "review.model_request": _RESULT
     | _ROLE
-    | {"gen_ai.usage.input_tokens", "gen_ai.usage.output_tokens", "review.error_code"},
-    "review.tool": _RESULT | {"review.role", "review.tool"},
-    "review.tool_validation": {"review.role", "review.tool", "review.outcome"},
+    | {
+        "gen_ai.usage.input_tokens",
+        "gen_ai.usage.output_tokens",
+        "review.error_code",
+        "review.charged_tokens",
+    },
     "review.output": _RESULT | {"review.stage"},
 }
 _OPTIONAL_ATTRS = {
+    "review.charged_tokens",
     "review.outbox_wait_ms",
     "review.confirm_wait_ms",
     "review.publish_outcome",
@@ -442,6 +445,7 @@ _OPTIONAL_ATTRS = {
     "gen_ai.usage.output_tokens",
 }
 _INTEGER_ATTRS = {
+    "review.charged_tokens",
     "review.dispatch_generation",
     "review.outbox_wait_ms",
     "review.publish_to_receive_ms",
@@ -540,11 +544,11 @@ class RecordingHTTPExporter(InMemorySpanExporter):
         return self.http.export(spans)
 
 
-async def deliver_report(workflow, report, mode, telemetry):
+async def deliver_report(workflow, report, telemetry):
     from agenticsec.application.ports.project_review import ReviewExecutionClaim, ReviewJobMessage
     from agenticsec.config import RabbitSettings
     from agenticsec.infrastructure.rabbitmq import project_review as amqp
-    from tests.test_project_review_worker import worker
+    from tests.test_project_review_worker import opened_budget, worker
 
     message = ReviewJobMessage(schema_version=1, review_id=uuid4(), dispatch_generation=1)
     claim = ReviewExecutionClaim(
@@ -552,10 +556,10 @@ async def deliver_report(workflow, report, mode, telemetry):
         lease_token=uuid4(),
         attempt_count=1,
         scan=report.scan,
-        workflow_version=1,
-        data_mode=mode,
+        workflow_version=2,
     )
     store, reader, delivery = AsyncMock(), AsyncMock(), AsyncMock()
+    store.open_budget.return_value = opened_budget(message)
     store.claim.return_value = claim
     store.renew.return_value = "renewed"
     store.complete.return_value = "finished"
@@ -581,7 +585,7 @@ async def deliver_report(workflow, report, mode, telemetry):
         (store, reader, workflow),
         telemetry=telemetry,
         timeout=timedelta(seconds=5),
-        allowed_excerpt_projects=frozenset({report.scan.project_id}),
+        allowed_projects=frozenset({report.scan.project_id}),
     )
     await amqp.consume_delivery(
         delivery,
@@ -594,17 +598,16 @@ async def deliver_report(workflow, report, mode, telemetry):
     return saved
 
 
-@pytest.mark.parametrize(
-    "scenario", ["metadata_only", "approved_excerpts", "invalid_arguments", "exception"]
-)
+@pytest.mark.parametrize("scenario", ["package", "source", "invalid_arguments", "exception"])
 async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, scenario):
     httpx2 = pytest.importorskip("httpx2", reason="requires project-review-llm")
     from project_review import models as m
-    from project_review.application.workflow import ReviewWorkflow
+    from project_review.application.context import ReviewContextPreparer
+    from project_review.application.context_workflow import ContextReviewWorkflow
     from project_review.infrastructure.agents import evidence
     from project_review.infrastructure.agents.providers import open_review_models
     from project_review.infrastructure.agents.recommendations import (
-        PydanticAIRecommendationWriter,
+        PydanticAIContextRecommendationWriter,
     )
     from project_review.infrastructure.agents.settings import (
         ReviewModelSettings,
@@ -618,21 +621,22 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
     # Keep potential privacy-regression diagnostics out of pytest's captured-log report.
     monkeypatch.setattr(logging.getLogger(), "handlers", [caplog.handler])
     caplog.set_level(logging.DEBUG)
-    mode = "metadata_only" if scenario == "metadata_only" else "approved_excerpts"
     verifier = RoleModelSettings(
         provider="openrouter",
         model_id="test/evidence",
-        prompt_version=1,
+        prompt_version=3,
         allowed_endpoints=("test-host",),
     )
-    writer = verifier.model_copy(update={"model_id": "test/writer"})
+    writer = verifier.model_copy(update={"model_id": "test/writer", "prompt_version": 2})
     execution_id, result_id = uuid4(), uuid4()
     finding = m.ReviewFinding(
         ref=m.FindingRef(execution_id=execution_id, result_id=result_id, finding_id=uuid4()),
         rule_id="synthetic",
         context=m.FindingContext(origin="scanner_rule", description=_PRIVATE["finding_context"]),
         severity="low",
-        location=m.FileLocation(path=_PRIVATE["path"], start_line=3),
+        location=m.PackageLocation(name="demo", version="1")
+        if scenario == "package"
+        else m.FileLocation(path=_PRIVATE["path"], start_line=3),
     )
     execution = m.ReviewExecution(
         execution_id=execution_id,
@@ -647,62 +651,50 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
     )
     report = REPORT.model_copy(update={"executions": (execution,)})
     requests = []
-    executions = []
-    get_finding = evidence._get_finding
-
-    @wraps(get_finding)
-    def count_finding(*args, **kwargs):
-        executions.append("get_finding")
-        return get_finding(*args, **kwargs)
-
-    monkeypatch.setattr(evidence, "_get_finding", count_finding)
 
     class Reader:
-        async def read_excerpt(self, scan, ref):
-            executions.append("read_excerpt")
+        async def read_context(self, scan, finding_ref, location):
             if scenario == "exception":
                 raise RuntimeError(f"{_PRIVATE['exception']} {_PRIVATE['finding_context']}")
             return m.SourceExcerpt(
-                ref=ref, text=_PRIVATE["excerpt"] + " " + _PRIVATE["fingerprint"]
+                ref=m.ExcerptRef(
+                    finding_ref=finding_ref, path=location.path, start_line=3, end_line=3
+                ),
+                text=_PRIVATE["excerpt"] + " " + _PRIVATE["fingerprint"],
             )
 
     def respond(request):
         body = json.loads(request.content)
         model = body["model"]
         requests.append(model)
+        assert _PRIVATE["finding_context"].encode() in request.content
+        if scenario != "package" and _PRIVATE["excerpt"].encode() not in request.content:
+            pytest.fail("missing excerpt in role input", pytrace=False)
         if model == writer.model_id:
-            assert _PRIVATE["finding_context"].encode() in request.content
             name = "submit_recommendation"
             args = {
-                "priority": "low",
-                "action": _PRIVATE["response"],
-                "rationale": "synthetic",
-                "finding_refs": ["f1"],
-            }
-        elif len(requests) == 1:
-            if mode == "metadata_only":
-                name, args = "get_finding", {"ref": "f1"}
-            else:
-                name, args = (
-                    "read_excerpt",
+                "recommendations": [
                     {
-                        "ref": "f1",
-                        "start_line": _PRIVATE["arguments"]
-                        if scenario == "invalid_arguments"
-                        else 3,
-                        "end_line": 3,
-                    },
-                )
+                        "priority": "low",
+                        "action": _PRIVATE["response"],
+                        "rationale": "synthetic",
+                        "finding_refs": ["f1"],
+                        "excerpt_ids": [] if scenario == "package" else ["e1"],
+                    }
+                ]
+            }
         else:
             name = "submit_evidence_verdict"
-            args = {"verdict": "supported", "finding_refs": ["f1"]}
-            if mode == "metadata_only":
-                assert _PRIVATE["finding_context"].encode() in request.content
-                args["rationale"] = _PRIVATE["response"]
-            else:
-                if _PRIVATE["excerpt"].encode() not in request.content:
-                    pytest.fail("missing excerpt in verifier input", pytrace=False)
-                args.update(rationale_code="evidence_supports", excerpt_refs=["e1"])
+            args = {
+                "assessments": [
+                    {
+                        "ref": _PRIVATE["arguments"] if scenario == "invalid_arguments" else "f1",
+                        "verdict": "supported",
+                        "rationale": _PRIVATE["response"],
+                        "excerpt_id": None if scenario == "package" else "e1",
+                    }
+                ]
+            }
         return tool_reply(len(requests), model, "test-host", name, args)
 
     sink = RecordingHTTPExporter(receiver)
@@ -720,23 +712,22 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
             ReviewModelSettings(evidence=verifier, recommendations=writer),
             transports={"openrouter": httpx2.MockTransport(respond)},
         ) as models:
-            workflow = ReviewWorkflow(
-                evidence.PydanticAIEvidenceVerifier(
-                    models.evidence,
-                    verifier,
-                    excerpt_model=models.excerpt_evidence,
-                    telemetry=telemetry,
+            workflow = ContextReviewWorkflow(
+                ReviewContextPreparer(Reader()),
+                evidence.PydanticAIContextEvidenceVerifier(
+                    models.evidence, verifier, telemetry=telemetry
                 ),
-                PydanticAIRecommendationWriter(models.recommendations, writer, telemetry=telemetry),
+                PydanticAIContextRecommendationWriter(
+                    models.recommendations, writer, telemetry=telemetry
+                ),
                 1,
-                Reader(),
                 telemetry=telemetry,
             )
-            saved = await deliver_report(workflow, report, mode, telemetry)
+            saved = await deliver_report(workflow, report, telemetry)
     finally:
         await telemetry.close()
     check_private(caplog.text.encode())
-    success = scenario in {"metadata_only", "approved_excerpts"}
+    success = scenario in {"package", "source"}
     assert len(saved) == int(success)
     if success:
         assert len(saved[0].recommendations) == 1
@@ -765,15 +756,12 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
         "review.role": "review.workflow",
         "review.model_request": "review.role",
         "review.output": "review.role",
-        "review.tool": "review.role",
-        "review.tool_validation": "review.role",
     }
     for span in spans:
         assert span.name in parents
         parent = in_memory[span.parent.span_id] if span.parent else None
         assert (parent.name if parent else None) == parents[span.name]
         assert span.attributes[wire.OBSERVATION_TYPE] == {
-            "review.tool": "tool",
             "review.model_request": "generation",
         }.get(span.name, "span")
         if span.name != "review.model_request":
@@ -789,20 +777,16 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
             assert span.attributes["review.role"] == parent.attributes["review.role"]
     counts = Counter(s.name for s in spans)
     assert counts["review.delivery"] == counts["review.attempt"] == counts["review.workflow"] == 1
-    assert counts["review.role"] == (2 if success else 1)
-    assert counts["review.tool_validation"] == int(scenario == "invalid_arguments")
-    assert [s.attributes["review.tool"] for s in spans if s.name == "review.tool"] == executions
-    assert len(executions) == int(scenario != "invalid_arguments")
-    for s in spans:
-        if s.name == "review.tool_validation":
-            assert s.attributes["review.outcome"] == "invalid_arguments"
-        if s.name == "review.tool":
-            assert s.attributes["review.outcome"] == ("error" if scenario == "exception" else "ok")
-        if s.name == "review.workflow":
-            assert s.attributes["review.data_mode"] == mode
+    assert counts["review.role"] == (2 if success else int(scenario != "exception"))
+    assert counts["review.tool_validation"] == counts["review.tool"] == 0
+    workflow_span = next(s for s in spans if s.name == "review.workflow")
+    assert workflow_span.attributes["review.workflow_version"] == 2
+    assert "review.data_mode" not in workflow_span.attributes
+    assert len(requests) == (0 if scenario == "exception" else 2)
     generations = [s for s in spans if s.name == "review.model_request"]
     assert [s.attributes[wire.MODEL] for s in generations] == requests
     for span in generations:
+        assert span.attributes["review.charged_tokens"] == 160
         assert span.attributes["gen_ai.usage.input_tokens"] == 128
         assert span.attributes["gen_ai.usage.output_tokens"] == 32
     if success:
@@ -818,7 +802,7 @@ async def test_real_agent_trace_and_otlp_privacy(receiver, monkeypatch, caplog, 
 async def test_http_outage_during_review_preserves_durable_write_and_ack(
     receiver, monkeypatch, caplog, response
 ):
-    from project_review.application.workflow import ReviewWorkflow
+    from project_review.application.context_workflow import ContextReviewWorkflow
 
     from tests.test_project_review_api import REPORT
 
@@ -832,13 +816,13 @@ async def test_http_outage_during_review_preserves_durable_write_and_ack(
             pass
 
         class Workflow:
-            async def run(self, review):
+            async def run(self, review, *, budget):
                 assert await asyncio.to_thread(receiver.received.wait, 4)
-                return await ReviewWorkflow(AsyncMock(), AsyncMock(), 1, telemetry=telemetry).run(
-                    review
-                )
+                return await ContextReviewWorkflow(
+                    AsyncMock(), AsyncMock(), AsyncMock(), 1, telemetry=telemetry
+                ).run(review, budget=budget)
 
-        saved = await deliver_report(Workflow(), REPORT, "metadata_only", telemetry)
+        saved = await deliver_report(Workflow(), REPORT, telemetry)
         assert len(saved) == 1 and saved[0].coverage_summary.outcome == "partial"
         assert not receiver.release.is_set()
         closing_at = asyncio.get_running_loop().time()

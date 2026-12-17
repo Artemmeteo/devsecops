@@ -5,6 +5,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
 
 import httpx2
+from pydantic import SecretStr
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.openrouter import (
     OpenRouterModel,
@@ -17,18 +18,18 @@ from pydantic_ai.settings import ModelSettings
 
 from .education_limits import EducationTransport
 from .exchange_timeout import ReviewExchangeTimeoutTransport
-from .settings import ProviderName, ReviewModelSettings, RoleModelSettings
+from .settings import ProviderName, ReviewModelSettings, RoleModelSettings, require_provider_api_key
 
 
 @dataclass(frozen=True)
 class ReviewModels:
     evidence: OpenAIChatModel
     recommendations: OpenAIChatModel
-    excerpt_evidence: OpenRouterModel | None = None
 
 
 def _routing(role: RoleModelSettings) -> OpenRouterProviderConfig:
     return {
+        "zdr": True,
         "require_parameters": True,
         "data_collection": "deny",
         "allow_fallbacks": False,
@@ -57,13 +58,19 @@ def _model(
 async def open_review_models(
     settings: ReviewModelSettings,
     *,
+    api_keys: Mapping[ProviderName, SecretStr] | None = None,
     transports: Mapping[ProviderName, httpx2.AsyncBaseTransport] | None = None,
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
 ) -> AsyncGenerator[ReviewModels]:
+    if api_keys is None:
+        keys = settings.api_keys()
+    else:
+        names = dict.fromkeys((settings.evidence.provider, settings.recommendations.provider))
+        keys = {name: require_provider_api_key(name, api_keys.get(name)) for name in names}
     providers: dict[ProviderName, OpenRouterProvider | OpenAICompatibleProvider] = {}
     async with AsyncExitStack() as stack:
-        for name, key in settings.api_keys().items():
+        for name, key in keys.items():
             transport: httpx2.AsyncBaseTransport = (
                 transports[name]
                 if transports is not None
@@ -96,21 +103,10 @@ async def open_review_models(
             provider.client.max_retries = 0
             providers[name] = provider
         evidence = settings.evidence
-        evidence_provider = providers[evidence.provider]
-        excerpt_evidence = None
-        if isinstance(evidence_provider, OpenRouterProvider):
-            excerpt_evidence = OpenRouterModel(
-                evidence.model_id,
-                provider=evidence_provider,
-                settings=OpenRouterModelSettings(
-                    max_tokens=evidence.max_output_tokens,
-                    openrouter_provider={**_routing(evidence), "zdr": True},
-                ),
-            )
+        evidence_model = _model(evidence, providers[evidence.provider])
         yield ReviewModels(
-            evidence=_model(evidence, evidence_provider),
+            evidence=evidence_model,
             recommendations=_model(
                 settings.recommendations, providers[settings.recommendations.provider]
             ),
-            excerpt_evidence=excerpt_evidence,
         )

@@ -1,7 +1,7 @@
 from datetime import timedelta
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated, Self
 from urllib.parse import urlsplit
 
 from pydantic import (
@@ -280,65 +280,27 @@ class SupplyChainImageSettings(BaseModel):
     )
 
 
-ReviewRouteFilter = Annotated[
-    str, Field(pattern=r"^[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)*$")
-]
-
-
-class ProjectReviewExcerptGrant(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
-
-    project_id: str = Field(min_length=1, max_length=256)
-    provider: Literal["openrouter"]
-    model_id: str = Field(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*/[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
-    allowed_endpoints: tuple[ReviewRouteFilter, ...] = Field(min_length=1)
-
-    @model_validator(mode="after")
-    def validate_grant(self) -> Self:
-        if not self.project_id.strip():
-            raise ValueError("review_excerpt_project_required")
-        if self.model_id.partition("/")[0].lower() == "openrouter":
-            raise ValueError("review_excerpt_requires_explicit_model")
-        return self
-
-    def permits(self, provider: str, model_id: str, endpoints: tuple[str, ...]) -> bool:
-        # A filter covers itself and eligible descendants, never its parent.
-        return (
-            bool(endpoints)
-            and (provider, model_id) == (self.provider, self.model_id)
-            and all(
-                any(
-                    endpoint == allowed or endpoint.startswith(allowed + "/")
-                    for allowed in self.allowed_endpoints
-                )
-                for endpoint in endpoints
-            )
-        )
-
-
 class ProjectReviewSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
-    workflow_version: int = Field(default=1, gt=0)
     max_pending_reviews: int = Field(default=32, gt=0)
     dispatch_timeout_seconds: IntervalSeconds = 60
     outbox_lease_seconds: IntervalSeconds = 20
     execution_lease_seconds: IntervalSeconds = 30
     renew_interval_seconds: IntervalSeconds = 5
-    execution_timeout_seconds: IntervalSeconds = 120
+    execution_timeout_seconds: IntervalSeconds = 250
+    budget_deadline_seconds: IntervalSeconds = 240
+    budget_max_requests: int = Field(default=48, gt=0, le=2**31 - 1)
+    budget_max_tokens: int = Field(default=240_000, gt=0, le=2**63 - 1)
+    network_timeout_seconds: IntervalSeconds = 45
     max_attempts: int = Field(default=3, ge=1, le=2**31 - 1)
-    excerpt_grants: tuple[ProjectReviewExcerptGrant, ...] = ()
-
-    @property
-    def excerpt_project_ids(self) -> frozenset[str]:
-        return frozenset(grant.project_id for grant in self.excerpt_grants)
 
     @model_validator(mode="after")
     def validate_review_settings(self) -> Self:
         if self.renew_interval_seconds >= self.execution_lease_seconds:
             raise ValueError("renewal_interval_must_be_shorter_than_execution_lease")
-        if len(self.excerpt_project_ids) != len(self.excerpt_grants):
-            raise ValueError("duplicate_review_excerpt_project")
+        if self.execution_timeout_seconds < self.budget_deadline_seconds + 10:
+            raise ValueError("review_execution_timeout_requires_ten_second_margin")
         return self
 
 

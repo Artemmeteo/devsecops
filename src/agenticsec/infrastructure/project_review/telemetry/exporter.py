@@ -23,7 +23,6 @@ from project_review.application.ports.telemetry import (
     ModelRequestObservation,
     OutputObservation,
     RoleObservation,
-    ToolExecutionObservation,
     WorkflowObservation,
 )
 
@@ -41,7 +40,7 @@ _PATH = "/api/public/otel/v1/traces"
 # Start fields and completion contracts are deliberately specific to each span.
 _TIMING = {"status", "duration_ms"}
 _RESULT = {"outcome", "duration_seconds"}
-_SCHEMAS: dict[str, tuple[set[str], set[str], type[BaseModel] | None]] = {
+_SCHEMAS: dict[str, tuple[set[str], set[str], type[BaseModel]]] = {
     "review.dispatch": (
         {"dispatch_generation", "outbox_wait_ms"},
         _TIMING | {"publish_outcome", "confirm_wait_ms", "settlement"},
@@ -59,7 +58,7 @@ _SCHEMAS: dict[str, tuple[set[str], set[str], type[BaseModel] | None]] = {
     ),
     "review.dlq": ({"dispatch_generation"}, _TIMING | {"finalization"}, DeadLetterObservation),
     "review.workflow": (
-        {"data_mode", "workflow_version"},
+        {"workflow_version"},
         _RESULT | {"processed_groups", "deferred_groups", "error_code"},
         WorkflowObservation,
     ),
@@ -73,19 +72,15 @@ _SCHEMAS: dict[str, tuple[set[str], set[str], type[BaseModel] | None]] = {
         _RESULT | {"input_tokens", "output_tokens", "charged_tokens", "error_code"},
         ModelRequestObservation,
     ),
-    "review.tool": ({"role", "tool"}, _RESULT, ToolExecutionObservation),
-    "review.tool_validation": ({"role", "tool", "outcome"}, set(), None),
     "review.output": ({"stage"}, _RESULT, OutputObservation),
 }
 _VALUES = {
     "role": {"evidence_verifier", "recommendation_writer"},
     "provider": {"openrouter", "education_gateway"},
     "stage": {"validation", "processing"},
-    "data_mode": {"metadata_only", "approved_excerpts"},
-    "outcome": {"invalid_arguments"},
 }
 _OPTIONAL_WAITS = {"outbox_wait_ms", "publish_to_receive_ms"}
-_LANGFUSE_TYPES = {"review.model_request": "generation", "review.tool": "tool"}
+_LANGFUSE_TYPES = {"review.model_request": "generation"}
 
 
 def attribute_name(field: str) -> str:
@@ -98,8 +93,6 @@ class ReviewSpanExporter(SpanExporter):
     def __init__(self, sink: SpanExporter, models: frozenset[str]) -> None:
         self._sink = sink
         self._models = models
-        # Only ToolName values supplied by the registered-tool hook enter this set.
-        self.trusted_tools: set[str] = set()
 
     def _allowed(self, span: ReadableSpan) -> bool:
         scope = span.instrumentation_scope
@@ -137,8 +130,6 @@ class ReviewSpanExporter(SpanExporter):
             value = attrs.pop(key, None)
             if field == "model_id":
                 valid = type(value) is str and value in self._models
-            elif field == "tool":
-                valid = type(value) is str and value in self.trusted_tools
             elif field in _VALUES:
                 valid = type(value) is str and value in _VALUES[field]
             else:
@@ -146,8 +137,6 @@ class ReviewSpanExporter(SpanExporter):
                 valid = type(value) is int and minimum <= value < 2**63
             if not valid:
                 return False
-        if observation is None:
-            return not attrs
         # Validate the wire fields against the same strict, extra-forbidden completion
         # model that the workflow writes. Raw SDK objects never reach the observer.
         fields = {}

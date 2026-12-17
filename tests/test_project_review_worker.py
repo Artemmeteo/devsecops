@@ -1,6 +1,6 @@
 import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from datetime import timedelta
 from io import BytesIO
 from types import SimpleNamespace
@@ -9,16 +9,24 @@ from uuid import uuid4
 
 import pytest
 from project_review import models as review
+from project_review.application.budget import (
+    InMemoryReviewBudgetLedger,
+    ReviewBudget,
+    ReviewBudgetLimits,
+    ReviewBudgetReservation,
+)
+from project_review.application.context_workflow import ContextReviewWorkflow
 from project_review.application.errors import (
     PermanentRoleError,
     ReviewWorkflowError,
     TransientRoleError,
 )
 from project_review.application.ports import ReviewReportReader, ReviewReportUnavailableError
-from project_review.application.workflow import ReviewWorkflow
-from project_review.models import ReviewInput
+from project_review.models import ReviewInputV2
 
 from agenticsec.application.ports.project_review import (
+    OpenedReviewBudget,
+    ReviewBudgetLeaseLostError,
     ReviewExecutionClaim,
     ReviewExecutionStore,
     ReviewJobMessage,
@@ -28,17 +36,17 @@ from agenticsec.application.ports.project_review import (
 from agenticsec.bootstrap import project_review as bootstrap
 from agenticsec.bootstrap.project_review import run_sender
 from agenticsec.config import (
-    ProjectReviewExcerptGrant,
     ProjectReviewSettings,
     RabbitSettings,
     Settings,
 )
 from agenticsec.infrastructure.rabbitmq import project_review as amqp
 from agenticsec.project_inputs.local_reader import LocalSnapshotReader, project_snapshot_store
+from agenticsec.services.project_access import ProjectUploadGrant
 from agenticsec.services.project_review_worker import ProjectReviewWorker
 from tests.fakes import DATABASE_DSN
 from tests.project_review_telemetry import RecordingTelemetry
-from tests.test_project_review_api import EXCERPT_GRANT, REPORT
+from tests.test_project_review_api import REPORT
 
 TICK = timedelta(milliseconds=5)
 DELAY = timedelta(seconds=1)
@@ -51,8 +59,14 @@ def claim():
         lease_token=uuid4(),
         attempt_count=2,
         scan=REPORT.scan,
-        workflow_version=1,
-        data_mode="metadata_only",
+        workflow_version=2,
+    )
+
+
+def opened_budget(message, remaining=120):
+    limits = ReviewBudgetLimits()
+    return OpenedReviewBudget(
+        InMemoryReviewBudgetLedger(message.review_id, limits), limits, remaining
     )
 
 
@@ -62,12 +76,13 @@ def ports(claim):
     reader = AsyncMock(spec=ReviewReportReader)
     runner = AsyncMock(spec=ReviewRunner)
     store.claim.return_value = claim
+    store.open_budget.return_value = opened_budget(claim.message)
     store.complete.return_value = "finished"
     store.fail.return_value = "failed"
     store.schedule_retry.return_value = "retry_scheduled"
     store.renew.return_value = "renewed"
     reader.get_report.return_value = REPORT
-    runner.run.side_effect = ReviewWorkflow(AsyncMock(), AsyncMock(), 1).run
+    runner.run.side_effect = ContextReviewWorkflow(AsyncMock(), AsyncMock(), AsyncMock(), 1).run
     return store, reader, runner
 
 
@@ -79,6 +94,8 @@ def worker(ports, timeout=DELAY, **policy):
         retry_delay=DELAY,
         busy_wait=TICK,
         busy_poll_interval=TICK,
+        budget_limits=ReviewBudgetLimits(),
+        allowed_projects=policy.pop("allowed_projects", frozenset({"demo"})),
         **policy,
     )
 
@@ -89,14 +106,15 @@ async def test_worker_reads_saved_scope_and_preserves_partial(claim, ports):
     reader.get_report.assert_awaited_once_with(
         claim.scan.run_id, frozenset({claim.scan.project_id})
     )
-    runner.run.assert_awaited_once_with(
-        ReviewInput(
-            review_id=claim.message.review_id,
-            report=REPORT,
-            workflow_version=1,
-            data_mode="metadata_only",
-        )
+    store.open_budget.assert_awaited_once_with(
+        claim.message, claim.lease_token, ReviewBudgetLimits()
     )
+    budget = runner.run.await_args.kwargs["budget"]
+    assert isinstance(budget, ReviewBudget) and 0 < budget.remaining_seconds <= 120
+    runner.run.assert_awaited_once_with(
+        ReviewInputV2(review_id=claim.message.review_id, report=REPORT), budget=budget
+    )
+    assert budget.limits is store.open_budget.return_value.limits
     message, token, result = store.complete.await_args.args
     assert (message, token, result.coverage_summary.outcome) == (
         claim.message,
@@ -126,7 +144,6 @@ async def test_busy_rechecks_before_settlement(claim, ports, state, expected):
 @pytest.mark.parametrize(
     "change,report,code",
     [
-        ({"data_mode": "approved_excerpts"}, REPORT, "review_excerpts_denied"),
         ({}, None, "review_report_missing"),
         (
             {"scan": REPORT.scan.model_copy(update={"profile_version": 2})},
@@ -144,51 +161,69 @@ async def test_invalid_saved_request_fails_before_roles(claim, ports, change, re
     runner.run.assert_not_called()
 
 
-async def test_worker_rejects_v2_before_reading_report(claim, ports):
+async def test_worker_rejects_v1_before_reading_report(claim, ports):
     store, reader, runner = ports
     store.claim.return_value = ReviewExecutionClaim.model_validate(
-        claim.model_dump() | {"workflow_version": 2, "data_mode": None}
+        claim.model_dump() | {"workflow_version": 1}
     )
     assert await worker(ports).handle(claim.message) == "ack"
     store.fail.assert_awaited_once_with(
         claim.message, claim.lease_token, "review_unsupported_workflow_version"
     )
+    store.open_budget.assert_not_awaited()
     reader.get_report.assert_not_awaited()
     runner.run.assert_not_awaited()
 
 
-async def test_worker_rejects_invalid_v1_claim_without_data_mode(claim, ports):
+async def test_foreign_project_is_denied_before_budget_and_report(claim, ports):
     store, reader, runner = ports
-    store.claim.return_value = claim.model_copy(update={"data_mode": None})
+    assert await worker(ports, allowed_projects=frozenset({"other"})).handle(claim.message) == "ack"
+    store.fail.assert_awaited_once_with(claim.message, claim.lease_token, "review_project_denied")
+    store.open_budget.assert_not_awaited()
+    reader.get_report.assert_not_awaited()
+    runner.run.assert_not_awaited()
+
+
+@pytest.mark.parametrize("stage", ["open", "reserve", "reconcile"])
+async def test_budget_lease_loss_requeues_without_writing(claim, ports, stage):
+    store, reader, runner = ports
+    ledger = AsyncMock()
+    if stage == "open":
+        store.open_budget.side_effect = ReviewBudgetLeaseLostError()
+    else:
+        store.open_budget.return_value = OpenedReviewBudget(ledger, ReviewBudgetLimits(), 10)
+        ledger.reserve.return_value = ReviewBudgetReservation(claim.message.review_id, 1, 10)
+        getattr(ledger, stage).side_effect = ReviewBudgetLeaseLostError()
+
+        async def run(review, *, budget):
+            reservation = await budget.reserve(10)
+            await budget.reconcile(reservation, 5)
+
+        runner.run.side_effect = run
+    assert await worker(ports).handle(claim.message) == "requeue"
+    if stage == "open":
+        reader.get_report.assert_not_awaited()
+    store.complete.assert_not_called()
+    store.fail.assert_not_called()
+    store.schedule_retry.assert_not_called()
+
+
+@pytest.mark.parametrize("remaining", [0, 0.02])
+async def test_report_uses_remaining_budget_before_workflow(claim, ports, remaining):
+    store, reader, runner = ports
+    store.open_budget.return_value = opened_budget(claim.message, remaining)
+
+    async def stall(*args):
+        store.open_budget.assert_awaited_once()
+        await asyncio.Event().wait()
+
+    reader.get_report.side_effect = stall
     assert await worker(ports).handle(claim.message) == "ack"
-    store.fail.assert_awaited_once_with(
-        claim.message, claim.lease_token, "review_invalid_data_mode"
+    assert reader.get_report.await_count == int(remaining > 0)
+    runner.run.assert_not_called()
+    store.schedule_retry.assert_awaited_once_with(
+        claim.message, claim.lease_token, "review_timeout", DELAY
     )
-    reader.get_report.assert_not_awaited()
-    runner.run.assert_not_awaited()
-
-
-async def test_saved_pilot_excerpt_mode_is_denied_even_with_current_grant(claim, ports):
-    store, reader, runner = ports
-    saved = claim.model_copy(
-        update={
-            "scan": claim.scan.model_copy(update={"profile_id": "project-pilot"}),
-            "data_mode": "approved_excerpts",
-        }
-    )
-    store.claim.return_value = saved
-    allowed = frozenset({saved.scan.project_id})
-    assert (
-        await worker(
-            ports, allowed_metadata_projects=allowed, allowed_excerpt_projects=allowed
-        ).handle(saved.message)
-        == "ack"
-    )
-    store.fail.assert_awaited_once_with(saved.message, saved.lease_token, "review_excerpts_denied")
-    reader.get_report.assert_not_awaited()
-    runner.run.assert_not_awaited()
-    store.complete.assert_not_awaited()
-    store.schedule_retry.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -201,55 +236,34 @@ async def test_saved_pilot_excerpt_mode_is_denied_even_with_current_grant(claim,
         {"profile_version": 2},
     ],
 )
-async def test_authorized_excerpt_review_requires_full_saved_scan_identity(claim, ports, change):
+async def test_authorized_review_requires_full_saved_scan_identity(claim, ports, change):
     store, reader, runner = ports
-    store.claim.return_value = claim.model_copy(update={"data_mode": "approved_excerpts"})
     reader.get_report.return_value = REPORT.model_copy(
         update={"scan": REPORT.scan.model_copy(update=change)}
     )
     who = frozenset({claim.scan.project_id})
-    assert (
-        await worker(ports, allowed_metadata_projects=who, allowed_excerpt_projects=who).handle(
-            claim.message
-        )
-        == "ack"
-    )
+    assert await worker(ports, allowed_projects=who).handle(claim.message) == "ack"
     store.fail.assert_awaited_once_with(claim.message, claim.lease_token, "review_scan_mismatch")
     runner.run.assert_not_awaited()
 
 
-@pytest.mark.parametrize(
-    ("routes", "permitted"),
-    [
-        (("host/fp8",), True),
-        (("host/fp8/us", "host/fp8/eu"), True),
-        (("host",), False),
-        (("host/fp8", "host/turbo"), False),
-        (("host/fp8-extra",), False),
-        ((), False),
-    ],
-)
-def test_excerpt_policy_must_cover_all_effective_routes(routes, permitted):
-    grant = ProjectReviewExcerptGrant.model_validate(EXCERPT_GRANT)
-    assert grant.permits("openrouter", grant.model_id, routes) is permitted
-    assert not grant.permits("education_gateway", grant.model_id, routes)
-    assert not grant.permits("openrouter", "vendor/other", routes)
+async def test_worker_requires_snapshot_root():
+    pytest.importorskip("pydantic_ai")
+    settings = Settings(
+        database_dsn=DATABASE_DSN,
+        project_review=ProjectReviewSettings(),
+        snapshot_root=None,
+        _env_file=None,
+    )
+    with pytest.raises(ValueError, match="review_snapshot_root_required"):
+        await bootstrap.run_llm_worker(
+            settings, RabbitSettings(url="amqp://localhost/", _env_file=None), asyncio.Event()
+        )
 
 
-@pytest.mark.parametrize(
-    ("scenario", "error"),
-    [
-        ("approved", None),
-        ("saved_metadata", None),
-        ("revoked", "review_excerpts_denied"),
-        ("broader_route", "review_excerpts_denied"),
-        ("different_model", "review_excerpts_denied"),
-        ("missing_snapshot_root", "review_excerpts_denied"),
-        ("metadata_denied", "review_metadata_denied"),
-    ],
-)
-async def test_worker_bootstrap_applies_current_policy_to_saved_mode(
-    claim, ports, monkeypatch, tmp_path, scenario, error
+@pytest.mark.parametrize("authorized", [True, False])
+async def test_worker_bootstrap_scopes_both_roles_to_snapshot_projects(
+    claim, ports, monkeypatch, tmp_path, authorized
 ):
     models = pytest.importorskip(
         "pydantic_ai.models.function", reason="requires project-review-llm"
@@ -267,12 +281,9 @@ async def test_worker_bootstrap_applies_current_policy_to_saved_mode(
             "scan": claim.scan.model_copy(
                 update={
                     "snapshot_id": snapshot_id,
-                    "profile_id": "project-pilot"
-                    if scenario == "saved_metadata"
-                    else "project-analysis",
+                    "profile_id": "project-pilot",
                 }
             ),
-            "data_mode": "metadata_only" if scenario == "saved_metadata" else "approved_excerpts",
         }
     )
     result_id, execution_id = uuid4(), uuid4()
@@ -300,26 +311,26 @@ async def test_worker_bootstrap_applies_current_policy_to_saved_mode(
     )
     settings = Settings(
         database_dsn=DATABASE_DSN,
-        project_review=ProjectReviewSettings.model_validate(
-            {"excerpt_grants": [] if scenario == "revoked" else [EXCERPT_GRANT]}
+        project_review=ProjectReviewSettings(),
+        snapshot_upload_grants=(
+            ProjectUploadGrant(
+                project_id=project if authorized else "other", token_sha256="1" * 64
+            ),
         ),
-        snapshot_root=None if scenario == "missing_snapshot_root" else tmp_path,
+        snapshot_root=tmp_path,
         _env_file=None,
     )
     role = {
         "provider": "openrouter",
-        "model_id": "vendor/different" if scenario == "different_model" else "vendor/evidence",
-        "allowed_endpoints": ["host"] if scenario == "broader_route" else ["host/fp8/us"],
-        "prompt_version": 1,
+        "model_id": "vendor/evidence",
+        "allowed_endpoints": ["host"],
+        "prompt_version": 3,
     }
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OPENROUTER_API_KEY", "synthetic-router")
     monkeypatch.setenv(
         "AGENTICSEC_PROJECT_REVIEW_WORKER",
-        json.dumps(
-            {
-                "models": {"evidence": role, "recommendations": role},
-                "allowed_projects": [] if scenario == "metadata_denied" else [project],
-            }
-        ),
+        json.dumps({"models": {"evidence": role, "recommendations": role | {"prompt_version": 2}}}),
     )
 
     opened = []
@@ -332,56 +343,66 @@ async def test_worker_bootstrap_applies_current_policy_to_saved_mode(
     calls = []
 
     async def respond(history, info):
-        calls.append({tool.name for tool in info.function_tools})
-        if scenario == "approved":
-            assert calls[-1] == {"get_finding", "read_excerpt"}
-            if len(calls) == 1:
-                return messages.ModelResponse(
-                    parts=[
-                        messages.ToolCallPart(
-                            "read_excerpt", {"ref": "f1", "start_line": 1, "end_line": 1}
-                        )
-                    ]
-                )
-            assert text in repr(history)
-            rationale = {"rationale_code": "evidence_inconclusive", "excerpt_refs": ["e1"]}
+        assert not info.function_tools
+        assert text in repr(history)
+        name = info.output_tools[0].name
+        calls.append(name)
+        if name == "submit_evidence_verdict":
+            output = {
+                "assessments": [
+                    {"ref": "f1", "verdict": "supported", "rationale": "Да", "excerpt_id": "e1"}
+                ]
+            }
         else:
-            assert scenario == "saved_metadata" and calls[-1] == {"get_finding"}
-            rationale = {"rationale": "Synthetic metadata"}
-        return messages.ModelResponse(
-            parts=[
-                messages.ToolCallPart(
-                    info.output_tools[0].name,
-                    {"verdict": "insufficient_evidence", "finding_refs": ["f1"], **rationale},
-                )
-            ]
-        )
+            output = {
+                "recommendations": [
+                    {
+                        "action": "Проверить",
+                        "priority": "high",
+                        "rationale": "Причина",
+                        "finding_refs": ["f1"],
+                        "excerpt_ids": ["e1"],
+                    }
+                ]
+            }
+        return messages.ModelResponse(parts=[messages.ToolCallPart(name, output)])
 
     @asynccontextmanager
-    async def open_models(config):
+    async def open_models(config, *, api_keys):
         model = models.FunctionModel(respond)
-        yield SimpleNamespace(evidence=model, recommendations=model, excerpt_evidence=model)
+        yield SimpleNamespace(evidence=model, recommendations=model)
 
-    async def handle(settings, rabbit, stop, *, workflow, **policy):
-        assert await worker((store, reader, workflow), **policy).handle(saved.message) == "ack"
+    async def consume(connection, rabbit, instance, **kwargs):
+        assert await instance.handle(saved.message) == "ack"
 
     monkeypatch.setattr(LocalSnapshotReader, "open", open_snapshot)
     monkeypatch.setattr(providers, "open_review_models", open_models)
-    monkeypatch.setattr(bootstrap, "run_worker", handle)
+    monkeypatch.setattr(bootstrap, "_database", lambda settings: nullcontext(None))
+    monkeypatch.setattr(bootstrap, "_broker", lambda *args: nullcontext(None))
+    monkeypatch.setattr(bootstrap, "_store", lambda *args: store)
+    monkeypatch.setattr(bootstrap, "ProjectScanReportReader", lambda queries: reader)
+    monkeypatch.setattr(bootstrap, "consume_worker", consume)
     await bootstrap.run_llm_worker(
         settings,
         RabbitSettings(url="amqp://guest:guest@localhost/", _env_file=None),
         asyncio.Event(),
     )
-    if error is not None:
-        store.fail.assert_awaited_once_with(saved.message, saved.lease_token, error)
+    if not authorized:
+        store.fail.assert_awaited_once_with(
+            saved.message, saved.lease_token, "review_project_denied"
+        )
         reader.get_report.assert_not_awaited()
         assert calls == opened == []
     else:
+        store.open_budget.assert_awaited_once_with(
+            saved.message, saved.lease_token, ReviewBudgetLimits()
+        )
         store.complete.assert_awaited_once()
         result = store.complete.await_args.args[-1]
-        assert result.role_provenance[0].prompt_version == (2 if scenario == "approved" else 1)
-        assert opened == ([(project, snapshot_id)] if scenario == "approved" else [])
+        assert [p.prompt_version for p in result.role_provenance] == [3, 2]
+        assert calls == ["submit_evidence_verdict", "submit_recommendation"]
+        assert opened == [(project, snapshot_id)]
+        assert store.open_budget.return_value.ledger.requests_used == 2
         assert text not in result.model_dump_json()
 
 
@@ -446,7 +467,7 @@ async def test_renewal_loss_or_shutdown_cancels_work_without_writes(claim, ports
     store, _, runner = ports
     started, ended = asyncio.Event(), asyncio.Event()
 
-    async def stall(review):
+    async def stall(review, *, budget):
         started.set()
         try:
             await asyncio.Event().wait()
@@ -531,7 +552,7 @@ async def test_sender_requires_time_for_confirmation_and_settlement():
         await run_sender(settings, rabbit, asyncio.Event())
 
 
-async def test_attempt_context_reaches_work_and_durable_write_before_ack(claim, ports):
+async def test_attempt_context_reaches_work_and_partial_write_before_ack(claim, ports):
     store, _, runner = ports
     telemetry = RecordingTelemetry()
     packet = AsyncMock()
@@ -545,11 +566,14 @@ async def test_attempt_context_reaches_work_and_durable_write_before_ack(claim, 
     writes = []
     workflow = runner.run.side_effect
 
-    async def run(review):
+    async def run(review, *, budget):
         assert telemetry.active.get() == ("delivery", "attempt")
-        return await workflow(review)
+        result = await workflow(review, budget=budget)
+        return result.model_copy(update={"outcome": "partial", "over_budget_groups": ("deferred",)})
 
-    async def complete(*args):
+    async def complete(message, lease_token, result):
+        assert result.outcome == "partial"
+        assert message == saved.message and lease_token == saved.lease_token
         assert telemetry.active.get() == ("delivery", "attempt")
         writes.append("complete")
         return "finished"
@@ -566,6 +590,7 @@ async def test_attempt_context_reaches_work_and_durable_write_before_ack(claim, 
     for _ in range(2):
         await amqp.consume_delivery(packet, instance.handle, settings, telemetry=telemetry)
     assert writes == ["complete", "ack", "ack"]
+    store.open_budget.assert_awaited_once()
     assert [name for name, _, _ in telemetry.observations] == ["attempt", "delivery", "delivery"]
     _, fields, result = telemetry.observations[0]
     assert fields == dict(review_id=claim.message.review_id, dispatch_generation=2, attempt_count=5)
@@ -592,7 +617,7 @@ async def test_otlp_outage_preserves_durable_result_and_ack(claim, ports, caplog
 
     telemetry = OpenTelemetryReviewTelemetry(Unavailable())
     store, _, runner = ports
-    workflow = ReviewWorkflow(AsyncMock(), AsyncMock(), 1, telemetry=telemetry)
+    workflow = ContextReviewWorkflow(AsyncMock(), AsyncMock(), AsyncMock(), 1, telemetry=telemetry)
     lease_renewed = asyncio.Event()
 
     async def renew(message, lease_token):
@@ -601,9 +626,9 @@ async def test_otlp_outage_preserves_durable_result_and_ack(claim, ports, caplog
 
     store.renew.side_effect = renew
 
-    async def run(review):
+    async def run(review, *, budget):
         await asyncio.wait_for(asyncio.gather(export_attempted.wait(), lease_renewed.wait()), 4)
-        return await workflow.run(review)
+        return await workflow.run(review, budget=budget)
 
     runner.run.side_effect = run
     packet = AsyncMock()

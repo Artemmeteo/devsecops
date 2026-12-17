@@ -80,18 +80,15 @@ async def test_ready_report_uses_only_reader_and_store(reader, store, outcome):
         )
 
     store.submit.side_effect = accept
-    receipt = await ProjectReviews(reader, store, workflow_version=3).create(
-        SCAN.run_id, ALLOWED_PROJECTS, KEY
-    )
+    receipt = await ProjectReviews(reader, store).create(SCAN.run_id, ALLOWED_PROJECTS, KEY)
 
     reader.get_report.assert_awaited_once_with(SCAN.run_id, ALLOWED_PROJECTS)
     store.submit.assert_awaited_once_with(
         ReviewSubmission(
             review_id=receipt.review_id,
             scan=SCAN,
-            workflow_version=3,
+            workflow_version=2,
             idempotency_key=KEY,
-            data_mode="metadata_only",
         )
     )
     assert receipt.review_id.version == 4
@@ -120,9 +117,7 @@ async def test_unavailable_or_mismatched_report_never_submits(reader, store, rep
     reader.get_report.return_value = report
 
     with pytest.raises(error) as caught:
-        await ProjectReviews(reader, store, 1, excerpt_projects=ALLOWED_PROJECTS).create(
-            SCAN.run_id, ALLOWED_PROJECTS, KEY
-        )
+        await ProjectReviews(reader, store).create(SCAN.run_id, ALLOWED_PROJECTS, KEY)
 
     assert str(caught.value) == code
     store.submit.assert_not_awaited()
@@ -132,7 +127,7 @@ async def test_report_reader_failure_propagates_without_submission(reader, store
     reader.get_report.side_effect = ReviewReportUnavailableError()
 
     with pytest.raises(ReviewReportUnavailableError, match=r"^review_report_unavailable$"):
-        await ProjectReviews(reader, store, 1).create(SCAN.run_id, ALLOWED_PROJECTS, KEY)
+        await ProjectReviews(reader, store).create(SCAN.run_id, ALLOWED_PROJECTS, KEY)
 
     store.submit.assert_not_awaited()
 
@@ -141,30 +136,21 @@ async def test_replay_returns_original_id_and_current_status_from_store(reader, 
     reader.get_report.return_value = REPORT
     replay = ReviewReceipt(review_id=REVIEW_ID, status="running", replayed=True)
     store.submit.return_value = replay
-    service = ProjectReviews(reader, store, 1)
+    service = ProjectReviews(reader, store)
 
     assert await service.create(SCAN.run_id, ALLOWED_PROJECTS, KEY) is replay
     assert store.submit.await_args.args[0].review_id != replay.review_id
     store.submit.assert_awaited_once()
 
 
-@pytest.mark.parametrize(
-    ("profile_id", "projects", "mode"),
-    [
-        ("project-analysis", frozenset({"other"}), "metadata_only"),
-        ("project-analysis", ALLOWED_PROJECTS, "approved_excerpts"),
-        ("project-pilot", ALLOWED_PROJECTS, "metadata_only"),
-        ("pilot", ALLOWED_PROJECTS, "approved_excerpts"),
-    ],
-)
-async def test_ready_report_project_selects_saved_mode(reader, store, profile_id, projects, mode):
+@pytest.mark.parametrize("profile_id", ["project-analysis", "project-pilot", "pilot"])
+async def test_all_profiles_submit_v2_without_mode(reader, store, profile_id):
     scan = SCAN.model_copy(update={"profile_id": profile_id})
     reader.get_report.return_value = REPORT.model_copy(update={"scan": scan})
-    await ProjectReviews(reader, store, 1, excerpt_projects=projects).create(
-        SCAN.run_id, ALLOWED_PROJECTS, KEY
-    )
+    await ProjectReviews(reader, store).create(SCAN.run_id, ALLOWED_PROJECTS, KEY)
     (submission,) = store.submit.await_args.args
-    assert submission.scan == scan and submission.data_mode == mode
+    assert submission.scan == scan
+    assert submission.workflow_version == 2
 
 
 @pytest.mark.parametrize(
@@ -179,7 +165,7 @@ async def test_store_resolves_admission_and_idempotency(reader, store, error, co
     store.submit.side_effect = error(code)
 
     with pytest.raises(error) as caught:
-        await ProjectReviews(reader, store, 1).create(SCAN.run_id, ALLOWED_PROJECTS, KEY)
+        await ProjectReviews(reader, store).create(SCAN.run_id, ALLOWED_PROJECTS, KEY)
 
     assert str(caught.value) == code
     store.submit.assert_awaited_once()
@@ -190,7 +176,6 @@ async def test_get_returns_existing_review_without_result(reader, store):
         review_id=REVIEW_ID,
         scan=SCAN,
         workflow_version=1,
-        data_mode="metadata_only",
         status="pending_dispatch",
         dispatch_generation=1,
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -199,7 +184,7 @@ async def test_get_returns_existing_review_without_result(reader, store):
         error_code=None,
     )
     store.get_review.return_value = pending
-    service = ProjectReviews(reader, store, 1)
+    service = ProjectReviews(reader, store)
 
     assert await service.get(REVIEW_ID, ALLOWED_PROJECTS) is pending
     store.get_review.assert_awaited_once_with(REVIEW_ID, ALLOWED_PROJECTS)
@@ -212,12 +197,6 @@ async def test_get_missing_or_inaccessible_review_raises_not_found(reader, store
     scope = frozenset({"other"})
 
     with pytest.raises(ReviewNotFoundError, match=r"^review_not_found$"):
-        await ProjectReviews(reader, store, 1).get(REVIEW_ID, scope)
+        await ProjectReviews(reader, store).get(REVIEW_ID, scope)
 
     store.get_review.assert_awaited_once_with(REVIEW_ID, scope)
-
-
-@pytest.mark.parametrize("version", [0, -1, True])
-def test_workflow_version_must_be_a_positive_integer(reader, store, version):
-    with pytest.raises(ValueError, match=r"^invalid_workflow_version$"):
-        ProjectReviews(reader, store, version)

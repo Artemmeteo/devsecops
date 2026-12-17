@@ -6,12 +6,18 @@ from uuid import UUID
 
 import pytest
 from project_review import models as review
+from project_review.application.budget import (
+    InMemoryReviewBudgetLedger,
+    ReviewBudget,
+    ReviewBudgetLimits,
+)
+from project_review.application.context import ReviewContextPreparer
+from project_review.application.context_workflow import ContextReviewWorkflow
 from project_review.application.ports import (
-    EvidenceReader,
     ReviewReportReader,
     ReviewReportUnavailableError,
+    SourceContextReader,
 )
-from project_review.application.workflow import ReviewWorkflow
 from pydantic import ValidationError
 
 from agenticsec.infrastructure.project_review.project_scan import ProjectScanReportReader
@@ -493,49 +499,71 @@ async def test_marks_native_findings_from_result_identity(projection, outcome, c
             assert mapped.location.model_dump() == finding.location.model_dump()
     assert review.ReviewReport.model_validate_json(report.model_dump_json()) == report
 
-    def verify(group, excerpts):
-        assert excerpts is None
+    def read_context(scan_ref, finding_ref, location):
+        assert scan_ref == report.scan
+        assert location.start_line is not None
+        return review.SourceExcerpt(
+            ref=review.ExcerptRef(
+                finding_ref=finding_ref,
+                path=location.path,
+                start_line=location.start_line,
+                end_line=location.end_line or location.start_line,
+            ),
+            text="synthetic source",
+        )
+
+    def verify(findings, *, budget):
         return (
-            review.EvidenceVerdict(
-                group_id=group.group_id,
-                verdict="supported",
-                rationale="Synthetic evidence",
-                finding_refs=group.source_refs,
+            tuple(
+                review.AssessedFinding(
+                    finding_ref=item.finding.ref,
+                    verdict="supported",
+                    rationale="Synthetic evidence",
+                    evidence_kind="source_excerpt",
+                    excerpt_ref=item.excerpt.ref,
+                )
+                for item in findings
             ),
             review.RoleProvenance(
                 role="evidence_verifier",
                 provider="openrouter",
-                prompt_version=1,
+                prompt_version=3,
                 requested_model_id="vendor/verifier",
             ),
         )
 
-    def recommend(verdict, findings, summary):
+    def recommend(group_id, supported, summary, *, budget):
         return (
-            review.Recommendation(
-                group_id=verdict.group_id,
-                priority="low",
-                action="Inspect the rule match",
-                rationale="Synthetic recommendation",
-                finding_refs=tuple(finding.ref for finding in findings),
+            (
+                review.Recommendation(
+                    group_id=group_id,
+                    priority="low",
+                    action="Inspect the rule match",
+                    rationale="Synthetic recommendation",
+                    finding_refs=tuple(verdict.finding_ref for _, verdict in supported),
+                    excerpt_refs=tuple(verdict.excerpt_ref for _, verdict in supported),
+                ),
             ),
             review.RoleProvenance(
                 role="recommendation_writer",
                 provider="openrouter",
-                prompt_version=1,
+                prompt_version=2,
                 requested_model_id="vendor/writer",
             ),
         )
 
-    source_reader = AsyncMock(spec=EvidenceReader)
+    source_reader = AsyncMock(spec=SourceContextReader)
+    source_reader.read_context.side_effect = read_context
     verifier = AsyncMock()
     verifier.verify.side_effect = verify
     writer = AsyncMock()
     writer.recommend.side_effect = recommend
-    result = await ReviewWorkflow(verifier, writer, 2, source_reader).run(
-        review.ReviewInput(
-            review_id=UUID(int=99), report=report, workflow_version=1, data_mode="metadata_only"
-        )
+    limits = ReviewBudgetLimits()
+    result = await ContextReviewWorkflow(
+        ReviewContextPreparer(source_reader), verifier, writer, 2
+    ).run(
+        review.ReviewInputV2(review_id=UUID(int=99), report=report),
+        budget=ReviewBudget(InMemoryReviewBudgetLedger(UUID(int=99), limits), limits),
     )
     ordinary_report_refs = {
         review.FindingRef(
@@ -549,7 +577,7 @@ async def test_marks_native_findings_from_result_identity(projection, outcome, c
     assert {
         ref for item in result.recommendations for ref in item.finding_refs
     } == ordinary_report_refs
-    source_reader.read_excerpt.assert_not_awaited()
+    assert source_reader.read_context.await_count == len(ordinary_report_refs)
     if any(
         value in surface
         for value in (PRIVATE, fingerprint)

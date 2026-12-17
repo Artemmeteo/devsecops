@@ -10,7 +10,6 @@ from agenticsec.application.ports.project_review import (
     ReviewSubmission,
     StoredReview,
 )
-from agenticsec.project_runs.project_pilot_profile import PROJECT_PILOT
 
 
 class ReviewRunNotFoundError(LookupError):
@@ -35,20 +34,9 @@ class ReviewNotFoundError(LookupError):
 
 
 class ProjectReviews:
-    def __init__(
-        self,
-        reader: ReviewReportReader,
-        store: ReviewStore,
-        workflow_version: int,
-        *,
-        excerpt_projects: frozenset[str] = frozenset(),
-    ) -> None:
-        if type(workflow_version) is not int or workflow_version < 1:
-            raise ValueError("invalid_workflow_version")
+    def __init__(self, reader: ReviewReportReader, store: ReviewStore) -> None:
         self._reader = reader
         self._store = store
-        self._workflow_version = workflow_version
-        self._excerpt_projects = excerpt_projects
 
     async def create(
         self, run_id: UUID, allowed_projects: frozenset[str], idempotency_key: str
@@ -67,13 +55,7 @@ class ProjectReviews:
                 review_id=uuid4(),
                 scan=report.scan,
                 idempotency_key=idempotency_key,
-                workflow_version=self._workflow_version,
-                data_mode=(
-                    "approved_excerpts"
-                    if report.scan.profile_id != PROJECT_PILOT.profile_id
-                    and report.scan.project_id in self._excerpt_projects
-                    else "metadata_only"
-                ),
+                workflow_version=2,
             )
         )
 

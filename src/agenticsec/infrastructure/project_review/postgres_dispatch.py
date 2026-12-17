@@ -1,4 +1,4 @@
-"""Transactional dispatch and execution of metadata-only review jobs."""
+"""Transactional dispatch and execution of review jobs."""
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -27,9 +27,9 @@ from agenticsec.application.ports.project_review import (
     ReviewStoreError,
 )
 from project_review.application.budget import ReviewBudgetLimits, ReviewBudgetReservation
-from project_review.models import ErrorCode, ReviewNotProcessedReason, ReviewResultPayload
+from project_review.models import ErrorCode, ReviewNotProcessedReason, ReviewResultV2
 
-from .postgres import _RESULT_PAYLOAD, _result_matches_row, _scan_ref, _storage_errors
+from .postgres import _result_matches_row, _scan_ref, _storage_errors
 
 _REASON = TypeAdapter(ErrorCode, config=ConfigDict(strict=True, hide_input_in_errors=True))
 _CLAIM_OUTBOX = """
@@ -62,7 +62,7 @@ async def _locked_review(
         async with pool.acquire() as conn, conn.transaction(isolation="read_committed"):
             row = await conn.fetchrow(
                 """WITH locked AS MATERIALIZED (
-                       SELECT run_id, project_id, snapshot_id, workflow_version, data_mode, status,
+                       SELECT run_id, project_id, snapshot_id, workflow_version, status,
                               dispatch_generation, attempt_count, execution_lease_token,
                               execution_lease_expires_at, review_budget_expires_at,
                               review_budget_max_requests, review_budget_max_tokens,
@@ -321,7 +321,6 @@ class PostgresReviewExecutionStore:
                 attempt_count=count,
                 scan=_scan_ref(row),
                 workflow_version=row["workflow_version"],
-                data_mode=row["data_mode"],
             )
 
     async def renew(self, message: ReviewJobMessage, lease_token: UUID) -> ReviewRenewResult:
@@ -383,13 +382,15 @@ class PostgresReviewExecutionStore:
             )
 
     async def complete(
-        self, message: ReviewJobMessage, lease_token: UUID, result: ReviewResultPayload
+        self, message: ReviewJobMessage, lease_token: UUID, result: ReviewResultV2
     ) -> ReviewCompleteResult:
         async with _locked_review(self._pool, message.review_id) as (conn, row):
             if not _owns(row, message, lease_token):
                 return "lease_lost"
+            if not isinstance(result, ReviewResultV2):
+                return "invalid_result"
             try:
-                result = _RESULT_PAYLOAD.validate_python(
+                result = ReviewResultV2.model_validate(
                     result.model_dump(warnings=False), strict=True
                 )
             except ValidationError:

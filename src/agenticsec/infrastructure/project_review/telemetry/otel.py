@@ -2,9 +2,8 @@
 
 import asyncio
 import logging
-import re
 from collections.abc import Callable, Generator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import Thread
 from uuid import UUID, uuid5
@@ -32,12 +31,9 @@ from project_review.application.ports.telemetry import (
     RoleObservation,
     TelemetryProvider,
     TelemetryScope,
-    ToolExecutionObservation,
-    ToolName,
-    ToolValidationOutcome,
     WorkflowObservation,
 )
-from project_review.models import DataMode, ModelId, Role, Version
+from project_review.models import ModelId, Role, Version
 
 from .exporter import OBSERVATION_TYPE, RESOURCE, SCOPE, ReviewSpanExporter, attribute_name
 
@@ -177,10 +173,8 @@ class OpenTelemetryReviewTelemetry(ProjectReviewTelemetry, ReviewTelemetry):
     ) -> TelemetryScope[DeadLetterObservation]:
         return self._span("review.dlq", root=review_id, dispatch_generation=dispatch_generation)
 
-    def workflow(
-        self, *, data_mode: DataMode | None, workflow_version: Version
-    ) -> TelemetryScope[WorkflowObservation]:
-        return self._span("review.workflow", data_mode=data_mode, workflow_version=workflow_version)
+    def workflow(self, *, workflow_version: Version) -> TelemetryScope[WorkflowObservation]:
+        return self._span("review.workflow", workflow_version=workflow_version)
 
     def role(
         self, *, role: Role, provider: TelemetryProvider, model_id: ModelId, prompt_version: Version
@@ -203,26 +197,6 @@ class OpenTelemetryReviewTelemetry(ProjectReviewTelemetry, ReviewTelemetry):
             provider=provider,
             model_id=model_id,
         )
-
-    def _trusted_tool(self, tool: ToolName) -> bool:
-        if not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_-]{0,63}", tool):
-            return False
-        self._exporter.trusted_tools.add(tool)
-        return True
-
-    def tool_execution(
-        self, *, role: Role, tool: ToolName
-    ) -> TelemetryScope[ToolExecutionObservation]:
-        if not self._trusted_tool(tool):
-            return nullcontext()
-        return self._span("review.tool", observation_type="tool", role=role, tool=tool)
-
-    def tool_validation_error(
-        self, *, role: Role, tool: ToolName, outcome: ToolValidationOutcome
-    ) -> None:
-        if self._trusted_tool(tool):
-            with self._span("review.tool_validation", role=role, tool=tool, outcome=outcome):
-                pass
 
     def output(self, *, stage: OutputStage) -> TelemetryScope[OutputObservation]:
         return self._span("review.output", stage=stage)

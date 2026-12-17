@@ -22,13 +22,13 @@ _RESULT_PAYLOAD = TypeAdapter(ReviewResultPayload, config=ConfigDict(hide_input_
 _ADMISSION_LOCK = 0x526576696577
 _INSERT_REVIEW = """
 INSERT INTO project_reviews (review_id, run_id, project_id, snapshot_id, idempotency_key,
-                             workflow_version, data_mode)
-SELECT $1, id, project_id, snapshot_id, $7, $8, $9 FROM project_runs
+                             workflow_version)
+SELECT $1, id, project_id, snapshot_id, $7, $8 FROM project_runs
 WHERE id=$2 AND project_id=$3 AND snapshot_id=$4 AND profile_id=$5 AND profile_version=$6
 RETURNING review_id, status, dispatch_generation
 """
 _READ_REVIEW = """
-SELECT v.review_id, v.run_id, v.project_id, v.snapshot_id, v.workflow_version, v.data_mode,
+SELECT v.review_id, v.run_id, v.project_id, v.snapshot_id, v.workflow_version,
        v.status, v.dispatch_generation, v.created_at, v.finished_at, v.result::text, v.error_code,
        r.project_id AS run_project, r.snapshot_id AS run_snapshot, r.profile_id, r.profile_version
 FROM project_reviews v JOIN project_runs r ON r.id=v.run_id
@@ -117,7 +117,6 @@ class PostgresReviewStore:
                     scan.profile_version,
                     submission.idempotency_key,
                     submission.workflow_version,
-                    submission.data_mode,
                 )
                 if row is None:
                     raise ReviewStoreError("review_scan_mismatch")
@@ -151,7 +150,6 @@ class PostgresReviewStore:
                 review_id=review_id,
                 scan=scan,
                 workflow_version=row["workflow_version"],
-                data_mode=row["data_mode"],
                 status=row["status"],
                 dispatch_generation=row["dispatch_generation"],
                 created_at=row["created_at"],

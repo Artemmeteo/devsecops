@@ -2,28 +2,22 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Literal, Protocol, Self
+from typing import Literal, Protocol
 from uuid import UUID
 
-from project_review.application.budget import ReviewBudgetLedger, ReviewBudgetLimits
+from project_review.application.budget import ReviewBudget, ReviewBudgetLedger, ReviewBudgetLimits
 from project_review.models import (
-    DataMode,
     ErrorCode,
-    ReviewInput,
+    ReviewInputV2,
     ReviewModel,
-    ReviewResult,
     ReviewResultPayload,
+    ReviewResultV2,
     ScanRef,
     Version,
 )
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, field_validator
 
 type ReviewStatus = Literal["pending_dispatch", "queued", "running", "finished", "failed"]
-
-
-def _check_data_mode(workflow_version: int, data_mode: DataMode | None) -> None:
-    if (workflow_version == 2) != (data_mode is None):
-        raise ValueError("review_invalid_data_mode")
 
 
 class ReviewSubmission(ReviewModel):
@@ -31,12 +25,6 @@ class ReviewSubmission(ReviewModel):
     scan: ScanRef
     idempotency_key: str = Field(min_length=1, repr=False)
     workflow_version: Version
-    data_mode: DataMode | None = "metadata_only"
-
-    @model_validator(mode="after")
-    def check_data_mode(self) -> Self:
-        _check_data_mode(self.workflow_version, self.data_mode)
-        return self
 
 
 class ReviewReceipt(ReviewModel):
@@ -49,18 +37,12 @@ class StoredReview(ReviewModel):
     review_id: UUID
     scan: ScanRef
     workflow_version: Version
-    data_mode: DataMode | None
     status: ReviewStatus
     dispatch_generation: int = Field(gt=0)
     created_at: datetime
     finished_at: datetime | None
     result: ReviewResultPayload | None
     error_code: ErrorCode | None
-
-    @model_validator(mode="after")
-    def check_data_mode(self) -> Self:
-        _check_data_mode(self.workflow_version, self.data_mode)
-        return self
 
 
 class ReviewStoreError(Exception):
@@ -136,12 +118,6 @@ class ReviewExecutionClaim(ReviewModel):
     attempt_count: Version
     scan: ScanRef
     workflow_version: Version
-    data_mode: DataMode | None
-
-    @model_validator(mode="after")
-    def check_data_mode(self) -> Self:
-        _check_data_mode(self.workflow_version, self.data_mode)
-        return self
 
 
 type ReviewDeliveryOutcome = Literal["finished", "failed", "superseded", "busy", "invalid_delivery"]
@@ -173,7 +149,7 @@ class ReviewExecutionStore(Protocol):
     async def renew(self, message: ReviewJobMessage, lease_token: UUID) -> ReviewRenewResult: ...
 
     async def complete(
-        self, message: ReviewJobMessage, lease_token: UUID, result: ReviewResultPayload
+        self, message: ReviewJobMessage, lease_token: UUID, result: ReviewResultV2
     ) -> ReviewCompleteResult: ...
 
     async def fail(
@@ -188,4 +164,4 @@ class ReviewExecutionStore(Protocol):
 
 
 class ReviewRunner(Protocol):
-    async def run(self, review: ReviewInput) -> ReviewResult: ...
+    async def run(self, review: ReviewInputV2, *, budget: ReviewBudget) -> ReviewResultV2: ...

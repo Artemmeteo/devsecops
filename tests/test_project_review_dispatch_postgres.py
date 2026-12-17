@@ -15,7 +15,6 @@ from project_review.models import (
     ReviewResultV2,
     UnprocessedFinding,
 )
-from pydantic import ValidationError
 
 from agenticsec.application.ports.project_review import (
     ReviewExecutionClaim,
@@ -23,7 +22,6 @@ from agenticsec.application.ports.project_review import (
     ReviewJobMessage,
     ReviewOutboxStore,
     ReviewStoreError,
-    ReviewSubmission,
 )
 from agenticsec.infrastructure.project_review.postgres import PostgresReviewStore
 from agenticsec.infrastructure.project_review.postgres_dispatch import (
@@ -60,20 +58,6 @@ async def job(pool):
     request = await submission(pool)
     await PostgresReviewStore(pool, 5, WINDOW).submit(request)
     return ReviewJobMessage(schema_version=1, review_id=request.review_id, dispatch_generation=1)
-
-
-def result_for(claim):
-    return ReviewResult(
-        review_id=claim.message.review_id,
-        scan=claim.scan,
-        workflow_version=claim.workflow_version,
-        coverage_summary=ReviewCoverageSummary(outcome="completed", omissions=(), executions=()),
-        verdicts=(),
-        recommendations=(),
-        processed_groups=(),
-        over_budget_groups=(),
-        role_provenance=(),
-    )
 
 
 def partial_result_for(claim: ReviewExecutionClaim) -> ReviewResultV2:
@@ -152,35 +136,61 @@ async def test_upgrade_v3_refreshes_delivery_window_and_recovers_running_lease(c
             """INSERT INTO project_review_outbox VALUES ($1,7,now()-interval '10 days')""",
             request.review_id,
         )
-        legacy_review_id = uuid4()
-        legacy_result = '{"schema_version": 1, "workflow_version": 2}'
-        await pool.execute(
-            """INSERT INTO project_reviews (review_id, run_id, project_id, snapshot_id,
-                       idempotency_key, workflow_version, data_mode, status, finished_at, result)
-               VALUES ($1,$2,'demo',$3,'legacy-v2',2,'approved_excerpts','finished',
-                       clock_timestamp(),$4::jsonb)""",
-            legacy_review_id,
-            request.scan.run_id,
-            request.scan.snapshot_id,
-            legacy_result,
+        common = dict(
+            scan=request.scan,
+            coverage_summary=ReviewCoverageSummary(
+                outcome="completed", omissions=(), executions=()
+            ),
+            recommendations=(),
+            over_budget_groups=(),
+            role_provenance=(),
         )
-        previous_result = await pool.fetchval(
-            "SELECT result FROM project_reviews WHERE review_id=$1", legacy_review_id
+        legacy_result = ReviewResult(
+            review_id=uuid4(), workflow_version=1, verdicts=(), processed_groups=(), **common
         )
+        context_result = ReviewResultV2(
+            review_id=uuid4(),
+            schema_version=2,
+            workflow_version=2,
+            outcome="completed",
+            batches=(),
+            recommendation_gaps=(),
+            **common,
+        )
+        results = (legacy_result, context_result)
+        previous = {}
+        for result, mode in zip(results, ("metadata_only", "approved_excerpts"), strict=True):
+            previous[result.review_id] = await pool.fetchval(
+                """INSERT INTO project_reviews (review_id, run_id, project_id, snapshot_id,
+                        idempotency_key, workflow_version, data_mode, status, finished_at, result)
+                   VALUES ($1,$2,'demo',$3,$4,$5,$6,'finished',clock_timestamp(),$7::jsonb)
+                   RETURNING result::text""",
+                result.review_id,
+                request.scan.run_id,
+                request.scan.snapshot_id,
+                f"finished-{result.workflow_version}",
+                result.workflow_version,
+                mode,
+                result.model_dump_json(),
+            )
         before = await pool.fetchval("SELECT clock_timestamp()")
         await asyncio.gather(migrate(dsn), migrate(dsn))
         assert await pool.fetchval(
             "SELECT array_agg(version ORDER BY version) FROM project_run_schema_migrations"
-        ) == [1, 2, 3, 4, 5, 6]
-        legacy = await pool.fetchrow(
-            "SELECT data_mode, result FROM project_reviews WHERE review_id=$1", legacy_review_id
-        )
-        assert tuple(legacy) == (None, previous_result)
-        assert (
-            await pool.fetchval(
-                "SELECT data_mode FROM project_reviews WHERE review_id=$1", request.review_id
+        ) == [1, 2, 3, 4, 5, 6, 7]
+        review_store = PostgresReviewStore(pool, 5)
+        for result in results:
+            assert (
+                await pool.fetchval(
+                    "SELECT result::text FROM project_reviews WHERE review_id=$1", result.review_id
+                )
+                == previous[result.review_id]
             )
-            == "metadata_only"
+            saved = await review_store.get_review(result.review_id, frozenset({"demo"}))
+            assert saved is not None and saved.result == result
+        assert not await pool.fetchval(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_name='project_reviews' AND column_name='data_mode')"
         )
         row = await pool.fetchrow("SELECT * FROM project_review_outbox")
         assert (row["review_id"], row["dispatch_generation"], row["publish_count"]) == (
@@ -294,10 +304,7 @@ async def test_worker_before_confirm_and_repeat_deliveries_preserve_completed_re
     previous = await pool.fetchval("SELECT execution_lease_expires_at FROM project_reviews")
     assert await worker.renew(job, owner.lease_token) == "renewed"
     assert await pool.fetchval("SELECT execution_lease_expires_at FROM project_reviews") > previous
-    result = result_for(owner)
-    assert (
-        await worker.complete(job, owner.lease_token, partial_result_for(owner)) == "invalid_result"
-    )
+    result = partial_result_for(owner)
     for wrong in (
         {"review_id": uuid4()},
         {"scan": owner.scan.model_copy(update={"profile_version": 2})},
@@ -320,26 +327,27 @@ async def test_worker_before_confirm_and_repeat_deliveries_preserve_completed_re
 
 
 async def test_claim_and_complete_v2_with_partial_result(pool, worker):
-    original = await submission(pool)
-    request = ReviewSubmission.model_validate(
-        original.model_dump() | {"workflow_version": 2, "data_mode": None}
-    )
+    request = await submission(pool)
     receipt = await PostgresReviewStore(pool, 5, WINDOW).submit(request)
     message = ReviewJobMessage(schema_version=1, review_id=receipt.review_id, dispatch_generation=1)
     claim = await worker.claim(message)
     assert isinstance(claim, ReviewExecutionClaim)
-    assert (claim.workflow_version, claim.data_mode, claim.scan) == (2, None, request.scan)
-    for version, mode in ((1, None), (2, "metadata_only"), (3, None)):
-        with pytest.raises(ValidationError, match="review_invalid_data_mode"):
-            ReviewExecutionClaim.model_validate(
-                claim.model_dump() | {"workflow_version": version, "data_mode": mode}
-            )
-
-    before = await stored(pool, message)
-    assert before.status == "running" and before.result is None
+    assert (claim.workflow_version, claim.scan) == (2, request.scan)
     result = partial_result_for(claim)
     assert await worker.complete(message, uuid4(), result) == "lease_lost"
-    assert await worker.complete(message, claim.lease_token, result_for(claim)) == "invalid_result"
+    historical = ReviewResult(
+        review_id=message.review_id,
+        scan=claim.scan,
+        workflow_version=2,
+        coverage_summary=result.coverage_summary,
+        verdicts=(),
+        recommendations=(),
+        processed_groups=(),
+        over_budget_groups=(),
+        role_provenance=(),
+    )
+    assert await worker.complete(message, claim.lease_token, historical) == "invalid_result"
+    before = await stored(pool, message)
     for wrong in (
         {"review_id": uuid4()},
         {"scan": claim.scan.model_copy(update={"profile_version": 2})},
@@ -361,7 +369,6 @@ async def test_claim_and_complete_v2_with_partial_result(pool, worker):
 
     finished = await stored(pool, message)
     assert finished.status == "finished" and finished.finished_at is not None
-    assert finished.data_mode is None
     assert isinstance(finished.result, ReviewResultV2)
     assert finished.result == result and finished.result.outcome == "partial"
     assessed, unprocessed = finished.result.batches[0].assessments
@@ -377,7 +384,7 @@ async def test_expired_execution_fences_all_writes_and_allows_budgeted_takeover(
     assert await sender.settle(await sender.claim_next(), "confirmed", NOW) == "confirmed"
     first = await worker.claim(job)
     await expire_execution(pool, job)
-    result = result_for(first)
+    result = partial_result_for(first)
     assert await worker.renew(job, first.lease_token) == "lease_lost"
     assert await worker.complete(job, first.lease_token, result) == "lease_lost"
     assert await worker.fail(job, first.lease_token, "late_failure") == "lease_lost"
@@ -425,7 +432,9 @@ async def test_retry_insert_failure_rolls_back_then_new_generation_fences_old_de
         job.dispatch_generation + 1,
         first.attempt_count + 1,
     )
-    assert await worker.complete(job, second.lease_token, result_for(second)) == "lease_lost"
+    assert (
+        await worker.complete(job, second.lease_token, partial_result_for(second)) == "lease_lost"
+    )
     assert (
         await worker.schedule_retry(next_job, second.lease_token, "review_timeout", NOW) == "failed"
     )

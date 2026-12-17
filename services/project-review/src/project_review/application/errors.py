@@ -2,7 +2,6 @@ from datetime import timedelta
 from typing import Literal
 
 type WorkflowErrorCode = Literal[
-    "approved_excerpts_unavailable",
     "invalid_evidence_verdict",
     "invalid_recommendation",
     "invalid_role_provenance",
