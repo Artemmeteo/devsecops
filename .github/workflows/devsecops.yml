@@ -21,7 +21,7 @@ concurrency:
 jobs:
   scan:
     name: Scan
-    uses: shlaapnik/devsecops/.github/workflows/scan.yml@1da0c1f7c85ac4b4d24acc312f8efb6ec6ad89e8 # v0.4.2
+    uses: shlaapnik/devsecops/.github/workflows/scan.yml@28eef0fc6f65cbc3376924cb5596be40a5243167 # v0.4.3
     permissions:
       actions: read # upload-sarif reads the run on private repositories
       contents: read # check out the code
@@ -54,7 +54,7 @@ jobs:
           - name: mlflow
             dockerfile: infra/mlflow/Dockerfile
             context: infra/mlflow
-    uses: shlaapnik/devsecops/.github/workflows/scan.yml@1da0c1f7c85ac4b4d24acc312f8efb6ec6ad89e8 # v0.4.2
+    uses: shlaapnik/devsecops/.github/workflows/scan.yml@28eef0fc6f65cbc3376924cb5596be40a5243167 # v0.4.3
     permissions:
       actions: read
       contents: read

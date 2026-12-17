@@ -1,0 +1,3 @@
+# Dockerfiles that hadolint skips: test inputs of the analyzers. Some of them are wrong on purpose.
+services/config-analyzer/tests/fixtures/
+tests/fixtures/
