@@ -39,6 +39,12 @@
 `epoch`, `os`, `type`. [OCI Content Descriptors](https://github.com/opencontainers/image-spec/blob/main/descriptor.md#digests),
 [PURL qualifiers](https://www.packageurl.org/docs/purl/common-qualifiers.html)
 
+Trivy передаёт заголовок и описание advisory, Grype — описание. Парсеры
+нормализуют переносы строк и пробелы, независимо пропуская недопустимые поля.
+При объединении дублей каждое поле сохраняется, если у него ровно один
+непустой вариант. Проектный адаптер передаёт имеющийся текст в
+`Finding.context` с `origin="scanner_advisory"`.
+
 ## Сканирование lockfiles
 
 Пилот подтверждён статическими прогонами Trivy v0.77.0 с базой уязвимостей
