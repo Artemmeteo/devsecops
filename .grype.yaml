@@ -4,6 +4,10 @@
 #   - vulnerability: GHSA-xxxx-xxxx-xxxx
 #     reason: The project does not call the vulnerable code. Review by 2027-06-30.
 ignore:
+  - vulnerability: CVE-2026-150246
+    reason: >-
+      shadow-utils of the python:3.14-slim-trixie base image. The fix is in Debian security updates, but the
+      base image is not rebuilt yet. The images run no account tools. Review by 2027-01-15.
   - vulnerability: GHSA-qx49-fqc8-xw99
     package: {name: mcp}
     reason: >-
