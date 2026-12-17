@@ -1,0 +1,18 @@
+# Fingerprints of false secrets and of secrets that you replaced. Add one fingerprint on each line.
+# The pipeline ignores inline gitleaks:allow comments, so this file is the place for exceptions.
+# Copy the fingerprint from the Betterleaks report, for example:
+# 58b94a7e6228a419b9f3f02c3968a034ca31b89e:tests/test_config.py:generic-api-key:12
+
+# Reviewed 2026-12-17: example passwords of the local stack (.env.example, Compose defaults).
+1d416cf2c5520f3eeb6fd9ba495a05d2788e560c:.env.example:generic-password:3
+66e99d253510143e9c5c5a6c1ebfecae1e9c0255:compose.project-scan-supply-chain.yml:generic-password:10
+7646b20342e60443ce840594e71fefd34f573615:.env.example:generic-password:11
+7646b20342e60443ce840594e71fefd34f573615:compose.project-scan.yml:generic-password:20
+7646b20342e60443ce840594e71fefd34f573615:compose.project-scan.yml:generic-password:78
+# Reviewed 2026-12-17: synthetic tokens of the rule tests and an example in the vendored Betterleaks config.
+58b94a7e6228a419b9f3f02c3968a034ca31b89e:services/secret-scanner/tests/test_public_rules.py:1password-secret-key:101
+58b94a7e6228a419b9f3f02c3968a034ca31b89e:services/secret-scanner/tests/test_public_rules.py:generic-api-key:27
+58b94a7e6228a419b9f3f02c3968a034ca31b89e:services/secret-scanner/tests/test_public_rules.py:generic-api-key:31
+58b94a7e6228a419b9f3f02c3968a034ca31b89e:services/secret-scanner/tests/test_public_rules.py:slack-app-token:29
+58b94a7e6228a419b9f3f02c3968a034ca31b89e:services/secret-scanner/tests/test_public_rules.py:slack-bot-token:30
+e8f5482d77936896fe86dfd63efb8c42ffba9ff9:services/secret-scanner/scanners/betterleaks.toml:aws-amazon-bedrock-api-key-short-lived:902

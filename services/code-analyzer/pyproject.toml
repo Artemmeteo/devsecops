@@ -27,6 +27,7 @@ packages = ["src/code_analyzer"]
 "rules/semgrep" = "code_analyzer/rules/semgrep"
 
 [tool.uv]
+exclude-newer = "7 days"
 cache-keys = [
     { file = "pyproject.toml" },
     { file = "README.md" },

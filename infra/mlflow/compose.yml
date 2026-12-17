@@ -55,7 +55,7 @@ services:
 
   bucket-init:
     pull_policy: never
-    image: agenticsec-mlflow:3.16.1
+    image: agenticsec-mlflow:3.18.0
     command: ["python", "init_bucket.py"]
     environment: *s3-env
     depends_on:
@@ -67,7 +67,7 @@ services:
   mlflow:
     build: .
     networks: [default, service-access]
-    image: agenticsec-mlflow:3.16.1
+    image: agenticsec-mlflow:3.18.0
     environment:
       <<: *s3-env
       MLFLOW_HOST_PORT: ${MLFLOW_HOST_PORT:-5001}
@@ -89,7 +89,7 @@ services:
     restart: unless-stopped
 
   smoke-client:
-    image: agenticsec-mlflow:3.16.1
+    image: agenticsec-mlflow:3.18.0
     profiles: ["smoke"]
     command: ["python", "smoke.py", "--tracking-uri", "http://mlflow:5000"]
     environment:
