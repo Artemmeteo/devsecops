@@ -1,8 +1,9 @@
 import pytest
 
 from agenticsec.app import create_app
-from agenticsec.config import Environment, ProjectReviewSettings, Settings
+from agenticsec.config import Environment, ProjectPipelineSettings, ProjectReviewSettings, Settings
 from agenticsec.project_inputs.limits import SnapshotUploadLimits
+from agenticsec.project_runs.profiles import ProfileRef
 from agenticsec.services.project_access import ProjectUploadGrant
 from tests.conftest import serve_app
 from tests.fakes import DATABASE_DSN, create_healthy_pool
@@ -73,20 +74,40 @@ async def test_enabled_demo_serves_page_and_assets(environment: Environment) -> 
 
 
 @pytest.mark.parametrize("review_enabled", [False, True])
-async def test_demo_config_exposes_only_upload_limits_and_review_flag(
+@pytest.mark.parametrize(
+    ("enabled_profiles", "expected_profile"),
+    [
+        ((), None),
+        (("project-analysis",), None),
+        (
+            ("project-analysis", "project-pilot"),
+            {"profile_id": "project-pilot", "profile_version": 1},
+        ),
+    ],
+)
+async def test_demo_config_exposes_upload_limits_review_flag_and_pilot(
     review_enabled: bool,
+    enabled_profiles: tuple[str, ...],
+    expected_profile: dict[str, str | int] | None,
 ) -> None:
     settings = Settings(
         _env_file=None,
         environment=Environment.test,
         database_dsn=DATABASE_DSN,
         project_demo_enabled=True,
-        project_review=ProjectReviewSettings(workflow_version=17) if review_enabled else None,
+        project_review=ProjectReviewSettings() if review_enabled else None,
+        enabled_project_profiles=tuple(
+            ProfileRef(profile_id=profile_id, profile_version=1) for profile_id in enabled_profiles
+        ),
+        project_pipeline=ProjectPipelineSettings(
+            secret_capacity=1, dependencies_capacity=1, image_capacity=1
+        ),
         snapshot_upload_grants=(ProjectUploadGrant(project_id="fixture", token_sha256="1" * 64),),
         snapshot_upload_limits=SnapshotUploadLimits(
             max_archive_bytes=12_000,
             max_body_bytes=20_000_000,
             max_metadata_bytes=4_000,
+            max_sbom_bytes=2_000,
             max_tar_bytes=16_000_000,
             max_snapshot_bytes=12_000_000,
             max_file_bytes=5_000_000,
@@ -99,9 +120,11 @@ async def test_demo_config_exposes_only_upload_limits_and_review_flag(
         assert config.status_code == 200
         assert config.json() == {
             "review_enabled": review_enabled,
+            "scan_profile": expected_profile,
             "max_archive_bytes": 12_000,
             "max_body_bytes": 20_000_000,
             "max_metadata_bytes": 4_000,
+            "max_sbom_bytes": 2_000,
             "max_tar_bytes": 16_000_000,
             "max_snapshot_bytes": 12_000_000,
             "max_file_bytes": 5_000_000,

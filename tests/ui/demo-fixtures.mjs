@@ -5,6 +5,7 @@ export const PROJECT = "demo:scan";
 export const REVISION = "a".repeat(40);
 export const SNAPSHOT_ID = "b".repeat(64);
 export const RUN_ID = "00000000-0000-4000-8000-000000000001";
+export const SCAN_PROFILE = { profile_id: "project-pilot", profile_version: 1 };
 const TOKEN = "synthetic-ui-token";
 export const ARCHIVE = gzipSync(Buffer.alloc(1024)); // Empty tar end blocks.
 export const PROJECT_URL = `/api/v1/projects/${encodeURIComponent(PROJECT)}`;
@@ -65,7 +66,6 @@ export function accepted(route, status = "pending_dispatch") {
 
 export function progress(route, status) {
   return route.fulfill({
-    json: { run_id: RUN_ID, snapshot_id: SNAPSHOT_ID, profile_id: "project-analysis",
-      profile_version: 1, status, executions: [] },
+    json: { run_id: RUN_ID, snapshot_id: SNAPSHOT_ID, ...SCAN_PROFILE, status, executions: [] },
   });
 }

@@ -14,6 +14,14 @@ const repositoryInput = document.querySelector("#repository-id");
 const revisionInput = document.querySelector("#revision");
 const tokenInput = document.querySelector("#token");
 const archiveHint = document.querySelector("#archive-hint");
+const additionalInputs = document.querySelector("#additional-inputs");
+const sbomInput = document.querySelector("#sbom");
+const sbomFormatInput = document.querySelector("#sbom-format");
+const sbomHint = document.querySelector("#sbom-hint");
+const imageInput = document.querySelector("#image-reference");
+const imageOsInput = document.querySelector("#image-os");
+const imageArchitectureInput = document.querySelector("#image-architecture");
+const imageVariantInput = document.querySelector("#image-variant");
 const submitButton = document.querySelector("#scan-submit");
 const stopButton = document.querySelector("#poll-stop");
 const resumeButton = document.querySelector("#poll-resume");
@@ -29,6 +37,7 @@ const reviewContent = document.querySelector("#review-content");
 
 const REQUEST_TIMEOUT_MS = 20_000;
 const POLLING_TIMEOUT_MS = 120_000;
+const REVIEW_POLLING_TIMEOUT_MS = 300_000;
 const STATUS_LABELS = new Map([
   ["pending_dispatch", "Ожидает отправки"],
   ["queued", "В очереди"],
@@ -77,10 +86,11 @@ function resetReport() {
 }
 
 function updateControls() {
-  submitButton.disabled = !snapshotInput.archive || Boolean(active);
+  submitButton.disabled = !limits?.scan_profile || !snapshotInput.archive || Boolean(active);
   submitButton.textContent = pendingSubmission ? "Повторить запуск" : "Запустить анализ";
   resumeButton.hidden = !canResume || Boolean(active);
   for (const input of [repositoryInput, revisionInput]) input.disabled = Boolean(active);
+  additionalInputs.disabled = !limits?.scan_profile || Boolean(active);
   snapshotInput.setDisabled(Boolean(active));
 }
 
@@ -100,9 +110,12 @@ function describeError(error) {
 async function loadConfig() {
   try {
     const config = await requestJson("/demo/config", { signal: AbortSignal.timeout(10_000) });
-    const keys = [...ARCHIVE_LIMIT_KEYS, "max_body_bytes", "max_metadata_bytes"];
+    const keys = [...ARCHIVE_LIMIT_KEYS, "max_body_bytes", "max_metadata_bytes", "max_sbom_bytes"];
     if (!keys.every((key) => Number.isSafeInteger(config[key]) && config[key] > 0)) throw new Error();
-    archiveHint.textContent = `Максимальный размер — ${numberFormat.format(config.max_archive_bytes)} байт.`;
+    archiveHint.textContent = config.scan_profile
+      ? `Максимальный размер — ${numberFormat.format(config.max_archive_bytes)} байт.`
+      : "Профиль project-pilot v1 не включён";
+    sbomHint.textContent = `Максимальный размер — ${numberFormat.format(config.max_sbom_bytes)} байт.`;
     reviewStatus.textContent = config.review_enabled
       ? REVIEW_BEFORE_REPORT
       : "Review выключен в настройках.";
@@ -201,6 +214,8 @@ async function trackRun(token, signal) {
 }
 
 async function submitScan(token, signal) {
+  const profile = limits?.scan_profile;
+  if (!profile) return;
   canResume = false;
   runId = undefined;
   resetReport();
@@ -211,6 +226,13 @@ async function submitScan(token, signal) {
         repositoryId: repositoryInput.value,
         revision: revisionInput.value,
         archive: snapshotInput.archive,
+        sbom: { file: sbomInput.files[0], mediaType: sbomFormatInput.value },
+        image: {
+          reference: imageInput.value.trim(),
+          os: imageOsInput.value.trim(),
+          architecture: imageArchitectureInput.value.trim(),
+          variant: imageVariantInput.value.trim(),
+        },
       };
       const key = crypto.randomUUID();
       const ciRunId = crypto.randomUUID();
@@ -221,7 +243,8 @@ async function submitScan(token, signal) {
         projectId: input.projectId,
         key,
         body: JSON.stringify({
-          snapshot_id, profile_id: "project-analysis", profile_version: 1, ci_run_id: ciRunId,
+          snapshot_id, profile_id: profile.profile_id, profile_version: profile.profile_version,
+          ci_run_id: ciRunId,
         }),
       };
     }
@@ -299,7 +322,7 @@ async function runReview() {
 
     reviewStatus.textContent = "Проверяем статус Review.";
     const state = await pollUntil((pollSignal) => getReviewStatus(request.id, token, pollSignal), {
-      signal, timeoutMs: POLLING_TIMEOUT_MS,
+      signal, timeoutMs: REVIEW_POLLING_TIMEOUT_MS,
       done: (status) => {
         if (status.review_id !== request.id || status.run_id !== source.runId ||
             status.snapshot_id !== source.snapshotId) {
@@ -378,7 +401,7 @@ projectInput.addEventListener("input", () => {
   showStage("Подготовка снимка", "Проверьте выбранный архив или папку для нового запуска.");
   updateControls();
 });
-for (const input of [repositoryInput, revisionInput]) {
+for (const input of [repositoryInput, revisionInput, additionalInputs]) {
   input.addEventListener("input", () => {
     pendingSubmission = undefined;
     updateControls();

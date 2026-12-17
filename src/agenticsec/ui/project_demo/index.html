@@ -11,7 +11,7 @@
   <main>
     <header class="page-header">
       <h1>Анализ проекта</h1>
-      <p>Профиль <code>project-analysis</code> v1</p>
+      <p>Профиль <code>project-pilot</code> v1</p>
     </header>
 
     <div class="workspace">
@@ -62,6 +62,43 @@
             <p class="field-error" id="archive-error" aria-live="polite"></p>
             <button type="button" id="source-cancel" hidden>Отменить подготовку</button>
           </div>
+          <details class="additional-inputs">
+            <summary id="additional-inputs-title">SBOM и OCI-образ (необязательно)</summary>
+            <fieldset id="additional-inputs" aria-labelledby="additional-inputs-title" disabled>
+              <div class="form-field">
+                <label for="sbom">Файл SBOM</label>
+                <input id="sbom" type="file" accept=".json,application/json,application/vnd.cyclonedx+json,application/spdx+json"
+                       aria-describedby="sbom-hint">
+                <p class="hint" id="sbom-hint"></p>
+              </div>
+              <div class="form-field">
+                <label for="sbom-format">Формат SBOM</label>
+                <select id="sbom-format">
+                  <option value="application/vnd.cyclonedx+json">CycloneDX JSON</option>
+                  <option value="application/spdx+json">SPDX JSON</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="image-reference">Ссылка на OCI-образ</label>
+                <input id="image-reference" type="text" spellcheck="false" aria-describedby="image-hint">
+                <p class="hint" id="image-hint">Укажите ссылку с @sha256 и заполните ОС и архитектуру.</p>
+              </div>
+              <div class="platform-fields">
+                <div class="form-field">
+                  <label for="image-os">ОС</label>
+                  <input id="image-os" type="text" spellcheck="false" placeholder="linux">
+                </div>
+                <div class="form-field">
+                  <label for="image-architecture">Архитектура</label>
+                  <input id="image-architecture" type="text" spellcheck="false" placeholder="amd64">
+                </div>
+                <div class="form-field">
+                  <label for="image-variant">Вариант (необязательно)</label>
+                  <input id="image-variant" type="text" spellcheck="false" placeholder="v8">
+                </div>
+              </div>
+            </fieldset>
+          </details>
           <button id="scan-submit" type="submit" disabled aria-describedby="stage-status">Запустить анализ</button>
         </form>
       </section>

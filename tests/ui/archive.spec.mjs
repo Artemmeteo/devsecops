@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "@playwright/test";
 import {
-  ARCHIVE, PROJECT_URL, REVISION, RUN_ID, RUN_URL, SNAPSHOT_ID,
+  ARCHIVE, PROJECT_URL, REVISION, RUN_ID, RUN_URL, SCAN_PROFILE, SNAPSHOT_ID,
   accepted, fillProjectFields, openDemo, progress, snapshot,
 } from "./demo-fixtures.mjs";
 
@@ -30,7 +30,7 @@ async function openArchiveDemo(page, baseURL) {
     [`POST ${PROJECT_URL}/runs`]: (route) => accepted(route),
     [`GET ${RUN_URL}`]: (route) => progress(route, "finished"),
     [`GET ${RUN_URL}/report`]: (route) => route.fulfill({ json: {
-      run_id: RUN_ID, snapshot_id: SNAPSHOT_ID, profile_id: "project-analysis", profile_version: 1,
+      run_id: RUN_ID, snapshot_id: SNAPSHOT_ID, ...SCAN_PROFILE,
       outcome: "completed", results: [], omissions: [],
     } }),
     [`GET ${RUN_URL}/report/coverage`]: (route) => route.fulfill({ json: {

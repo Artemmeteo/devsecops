@@ -177,6 +177,7 @@ label {
 }
 
 input,
+select,
 button {
   padding: 0.55rem 0.75rem;
   border: 1px solid #81949e;
@@ -186,13 +187,42 @@ button {
   font: inherit;
 }
 
-input {
+input,
+select {
   width: 100%;
   min-width: 0;
 }
 
 .form-field {
   min-width: 0;
+}
+
+.additional-inputs {
+  padding: 0.65rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 0.4rem;
+}
+
+.additional-inputs summary {
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.additional-inputs fieldset {
+  display: grid;
+  gap: 0.75rem;
+  min-width: 0;
+  margin: 0.65rem 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.platform-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+  align-items: end;
+  gap: 0.5rem;
 }
 
 :focus-visible {

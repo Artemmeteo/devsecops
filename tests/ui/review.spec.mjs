@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import {
-  PROJECT, PROJECT_URL, RUN_ID, RUN_URL, SNAPSHOT_ID,
+  PROJECT, PROJECT_URL, RUN_ID, RUN_URL, SCAN_PROFILE, SNAPSHOT_ID,
   accepted, fillForm, openDemo, progress, snapshot,
 } from "./demo-fixtures.mjs";
 
@@ -11,7 +11,7 @@ const REVIEW_POST = `POST ${RUN_URL}/reviews`;
 const REVIEW_GET = `GET /api/v1/reviews/${REVIEW_ID}`;
 const scan = {
   project_id: PROJECT, run_id: RUN_ID, snapshot_id: SNAPSHOT_ID,
-  profile_id: "project-analysis", profile_version: 1,
+  ...SCAN_PROFILE,
 };
 const fileCounts = { expected: 1, checked: 1, skipped: 0, failed: 0 };
 const coverage = { unit: "file", ...fileCounts, reason_codes: [] };
@@ -36,11 +36,12 @@ const results = [
   reportResult("3", "trivy.config", "SECOND-RULE"),
 ];
 const report = {
-  run_id: RUN_ID, snapshot_id: SNAPSHOT_ID, profile_id: "project-analysis", profile_version: 1,
+  run_id: RUN_ID, snapshot_id: SNAPSHOT_ID, ...SCAN_PROFILE,
   outcome: "completed", results, omissions: [],
 };
 const result = {
-  schema_version: 1, review_id: REVIEW_ID, scan, workflow_version: 1,
+  schema_version: 1, review_id: REVIEW_ID, workflow_version: 1,
+  scan: { ...scan, profile_id: "project-analysis", profile_version: 1 },
   coverage_summary: {
     outcome: "completed", omissions: [],
     executions: results.map(({ execution_id, result_id, analyzer_key, target_id, outcome, reason_code }) => ({
@@ -130,7 +131,11 @@ test("retries an empty Review POST with its own key and keeps Scan visible on fa
 test("resumes a timed out Review by ID and renders a finished result without recommendations", async ({ page, baseURL }) => {
   await page.addInitScript(() => {
     const timeout = AbortSignal.timeout.bind(AbortSignal);
-    AbortSignal.timeout = (milliseconds) => timeout(milliseconds > 60_000 ? 400 : milliseconds);
+    window.demoTimeouts = [];
+    AbortSignal.timeout = (milliseconds) => {
+      window.demoTimeouts.push(milliseconds);
+      return timeout(milliseconds > 60_000 ? 400 : milliseconds);
+    };
   });
   let submissions = 0;
   let finished = false;
@@ -143,6 +148,9 @@ test("resumes a timed out Review by ID and renders a finished result without rec
       ? reviewStatus(route, "finished", { result })
       : reviewStatus(route, "running"),
   });
+  await expect(page.locator("#scan-submit")).toBeEnabled();
+  const scanTimeouts = await page.evaluate(() => window.demoTimeouts);
+  expect(scanTimeouts).toContain(120_000);
   await start.click();
   await expect(review).toContainText("Опрос Review остановлен.");
   await expect(page.getByText("Исход анализа: completed")).toBeVisible();
@@ -151,6 +159,8 @@ test("resumes a timed out Review by ID and renders a finished result without rec
   await expect(review).toContainText("Review завершён.");
   await expect(review.getByText("Рекомендаций нет.")).toBeVisible();
   await expect(review).toContainText("Групп за пределами бюджета: 0");
+  expect(await page.evaluate((offset) => window.demoTimeouts.slice(offset), scanTimeouts.length))
+    .toEqual([20_000, 300_000, 300_000]);
   expect(submissions).toBe(1);
   expect(unexpected).toEqual([]);
 });
@@ -257,10 +267,16 @@ test("renders a finished Review v2 with partial assessments and recommendation g
     ],
     recommendations: [{ group_id: "config-a", priority: "high", action: "Обновить конфигурацию.",
       rationale: "Снизить риск.", finding_refs: [recommended], excerpt_refs: [excerpt(recommended)] }],
-    recommendation_gaps: [{ finding_ref: gap, reason: "review_token_budget_exhausted" }],
+    recommendation_gaps: [{ finding_ref: gap, reason: "review_request_budget_exhausted" }],
     over_budget_groups: ["deferred"], role_provenance: [],
   };
   const { review, start, unexpected } = await openReport(page, baseURL, {
+    [`POST ${PROJECT_URL}/runs`]: (route, request) => {
+      expect(request.postDataJSON()).toMatchObject({
+        snapshot_id: SNAPSHOT_ID, profile_id: "project-pilot", profile_version: 1,
+      });
+      return accepted(route);
+    },
     [`GET ${RUN_URL}/report`]: (route) => route.fulfill({ json: { ...report, results: reviewedResults } }),
     [REVIEW_POST]: (route) => acceptReview(route),
     [REVIEW_GET]: (route) => reviewStatus(route, "finished", { workflow_version: 2, result: partialResult }),
@@ -271,6 +287,10 @@ test("renders a finished Review v2 with partial assessments and recommendation g
   await expect(review).toContainText("Групп за пределами бюджета: 1");
   await expect(review.getByRole("heading", { name: "Проверенные находки без рекомендации" })).toBeVisible();
   await expect(review.getByRole("heading", { name: "supported", exact: true })).toHaveCount(2);
+  const verdict = review.getByRole("article").filter({ hasText: "Требуется исправление." });
+  await expect(verdict.getByRole("heading", { name: "supported", exact: true })).toBeVisible();
+  const recommendations = review.getByRole("article").filter({ hasText: "Приоритет:" });
+  await expect(recommendations.getByRole("link", { name: /THIRD-RULE/ })).toHaveCount(0);
   await expect(review.locator("i")).toHaveCount(0);
 
   for (const [label, rule] of [
@@ -278,7 +298,7 @@ test("renders a finished Review v2 with partial assessments and recommendation g
     [rationale, "FIRST-RULE"],
     ["Недостаточно свидетельств", "SECOND-RULE"],
     ["Требуется исправление.", "THIRD-RULE"],
-    ["Исчерпан лимит токенов.", "THIRD-RULE"],
+    ["Исчерпан лимит запросов модели.", "THIRD-RULE"],
     ["Не обработано", "FOURTH-RULE"],
   ]) {
     const entry = review.getByRole("article").filter({ has: page.getByText(label, { exact: true }) });
@@ -291,7 +311,7 @@ test("renders a finished Review v2 with partial assessments and recommendation g
     .toContainText("Файл недоступен в снимке.");
   await expect(review.getByRole("article").filter({ hasText: "Не обработано" }))
     .toContainText("Истекло время, отведённое на ревью.");
-  await review.getByRole("article").filter({ hasText: "Исчерпан лимит токенов." }).getByRole("link").click();
+  await review.getByRole("article").filter({ hasText: "Исчерпан лимит запросов модели." }).getByRole("link").click();
   await expect(page.locator("tr:target")).toContainText("THIRD-RULE");
   expect(unexpected).toEqual([]);
 });

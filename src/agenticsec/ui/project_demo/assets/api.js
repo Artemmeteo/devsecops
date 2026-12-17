@@ -3,6 +3,9 @@ const RUN_PATH = /^\/api\/v1\/runs\/[^/?#\\]+(?:\/report(?:\/coverage)?|\/review
 const REVIEW_PATH = /^\/api\/v1\/reviews\/[^/?#\\]+$/;
 const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const DIGEST = /^[0-9a-f]{64}$/;
+const IMAGE_DIGEST_REF = /^(?:[^\s/@]+\/)*[^\s/:@]+@sha256:[0-9a-f]{64}$/;
+const SBOM_MEDIA_TYPES = new Set(["application/spdx+json", "application/vnd.cyclonedx+json"]);
+const SBOM_PART_NAME = "sbom";
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const ERRORS_BY_STATUS = new Map([
   [400, "API отклонил запрос."],
@@ -22,9 +25,11 @@ const ERRORS_BY_CODE = {
   invalid_archive: "Не удалось прочитать архив .tar.gz.",
   archive_sha256_mismatch: "Контрольная сумма архива не совпала.",
   invalid_snapshot_metadata: "API отклонил метаданные снимка.",
+  invalid_sbom: "API отклонил формат или содержимое SBOM.",
+  sbom_sha256_mismatch: "Контрольная сумма SBOM не совпала.",
   upload_limit_exceeded: "Превышен лимит загрузки.",
   snapshot_not_found: "Снимок проекта не найден.",
-  profile_not_found: "Профиль project-analysis v1 недоступен.",
+  profile_not_found: "Выбранный профиль анализа недоступен.",
   run_not_found: "Запуск не найден или недоступен для этого токена.",
   report_not_ready: "Отчёт ещё не готов.",
   idempotency_conflict: "Этот ключ запуска уже использован для другого запроса.",
@@ -112,23 +117,54 @@ export function archiveIssue(archive, limits) {
   return "";
 }
 
-export async function registerSnapshot({ projectId, repositoryId, revision, archive }, limits, token, signal) {
+export async function registerSnapshot(
+  { projectId, repositoryId, revision, archive, sbom, image }, limits, token, signal,
+) {
   const issue = archiveIssue(archive, limits);
   if (issue) throw new DemoError(issue);
   if (!REVISION.test(revision)) throw new DemoError("Укажите полный хеш ревизии Git.");
 
-  const archive_sha256 = await sha256Hex(archive);
+  const sbomFile = sbom?.file;
+  if (sbomFile) {
+    if (sbomFile.size > limits.max_sbom_bytes) throw new DemoError("Размер SBOM превышает лимит загрузки.");
+    if (sbomFile.size === 0) throw new DemoError("Выберите непустой файл SBOM.");
+    if (!SBOM_MEDIA_TYPES.has(sbom.mediaType)) throw new DemoError("Выберите формат SBOM.");
+  }
+  const metadataFields = { repository_id: repositoryId, revision };
+  if (image?.reference) {
+    const { reference, os, architecture, variant } = image;
+    if (!IMAGE_DIGEST_REF.test(reference)) {
+      throw new DemoError("Укажите ссылку на OCI-образ с @sha256 и 64 шестнадцатеричными символами.");
+    }
+    if (!os || !architecture) throw new DemoError("Для OCI-образа укажите ОС и архитектуру.");
+    const platform = { os, architecture };
+    if (variant) platform.variant = variant;
+    metadataFields.image = { image: { reference }, platform };
+  }
+
   signal.throwIfAborted();
-  const metadata = new Blob([JSON.stringify({ repository_id: repositoryId, revision, archive_sha256 })],
-    { type: "application/json" });
+  metadataFields.archive_sha256 = await sha256Hex(archive);
+  signal.throwIfAborted();
+  if (sbomFile) {
+    const sha256 = await sha256Hex(sbomFile);
+    signal.throwIfAborted();
+    metadataFields.sboms = [{
+      part_name: SBOM_PART_NAME, media_type: sbom.mediaType, sha256, subject: { kind: "revision", revision },
+    }];
+  }
+  const metadata = new Blob([JSON.stringify(metadataFields)], { type: "application/json" });
   // The server also checks the multipart framing, whose boundary is set by the browser.
-  if (metadata.size > limits.max_metadata_bytes || archive.size + metadata.size >= limits.max_body_bytes) {
+  const payloadSize = archive.size + metadata.size + (sbomFile?.size ?? 0);
+  if (metadata.size > limits.max_metadata_bytes || payloadSize >= limits.max_body_bytes) {
     throw new DemoError("Размер данных снимка превышает лимит загрузки.");
   }
 
   const body = new FormData();
   body.append("archive", archive, "archive.tar.gz");
   body.append("metadata", metadata, "metadata.json");
+  if (sbomFile) {
+    body.append(SBOM_PART_NAME, new Blob([sbomFile], { type: sbom.mediaType }), "sbom.json");
+  }
   const data = await requestJson(`/api/v1/projects/${encodeURIComponent(projectId)}/snapshots`,
     { method: "POST", body, token, signal });
   if (typeof data.snapshot_id !== "string" || !DIGEST.test(data.snapshot_id)) {
